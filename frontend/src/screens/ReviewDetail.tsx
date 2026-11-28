@@ -1,6 +1,8 @@
 // One review item. The analyst sees why it was not Trusted and the attempt groups,
 // edits and re-runs the SQL (same read-only verifier), then approves, fixes or rejects.
 // Approvals become approved examples; optionally a meaning or a known number too.
+// Unsaved edits and a running SQL check live in the workspace (lib/workspace.tsx), keyed by
+// the review id, so they are still here after visiting another page.
 
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
@@ -10,24 +12,36 @@ import { GROUP_COLORS, groupLetter } from '../lib/groups'
 import { ResultTable } from '../components/ResultTable'
 import { api, notifyChanged } from '../lib/api'
 import { formatCell, seconds, timeAgo } from '../lib/format'
-import type { ResolveBody, ReviewDetail as Detail, SqlRunResult } from '../lib/types'
+import { useNow } from '../lib/useNow'
+import { elapsedSeconds, useWorkspace, type ReviewDraft } from '../lib/useWorkspace'
+import type { ResolveBody, ReviewDetail as Detail } from '../lib/types'
 
 export default function ReviewDetail() {
   const { id = '' } = useParams()
   const [item, setItem] = useState<Detail | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const [sql, setSql] = useState('')
-  const [run, setRun] = useState<SqlRunResult | null>(null)
-  const [running, setRunning] = useState(false)
-  const [ranSql, setRanSql] = useState<string | null>(null)
+  const w = useWorkspace()
+  const draftState: ReviewDraft = w.ws.reviewDrafts[id] ?? {}
+  const task = w.ws.reviewRuns[id] ?? null
+  const edit = (patch: ReviewDraft) => w.setReviewDraft(id, patch)
 
-  const [knownOn, setKnownOn] = useState(false)
-  const [knownName, setKnownName] = useState('')
-  const [meaningOn, setMeaningOn] = useState(false)
-  const [term, setTerm] = useState('')
-  const [definition, setDefinition] = useState('')
-  const [note, setNote] = useState('')
+  const sql = draftState.sql ?? (item ? (item.final_sql ?? item.ask.sql ?? item.ask.groups[0]?.sql ?? '') : '')
+  const knownOn = draftState.knownOn ?? false
+  const knownName = draftState.knownName ?? (item ? item.ask.question.replace(/\?$/, '') : '')
+  const meaningOn = draftState.meaningOn ?? false
+  const term = draftState.term ?? ''
+  const definition = draftState.definition ?? ''
+  const note = draftState.note ?? ''
+  const running = task?.status === 'running'
+  const run = task && task.status !== 'running' ? task.result : null
+  const ranSql = task?.result ? task.sql : null
+  const now = useNow(running)
+
+  const setSql = (v: string) => edit({ sql: v })
+  const setRun = (r: null) => {
+    if (r === null) w.clearReviewRun(id)
+  }
   const [busy, setBusy] = useState(false)
   const [actionErr, setActionErr] = useState<string | null>(null)
   const [receipt, setReceipt] = useState(false)
@@ -35,12 +49,7 @@ export default function ReviewDetail() {
   useEffect(() => {
     api
       .reviewGet(id)
-      .then((d) => {
-        setItem(d)
-        const start = d.final_sql ?? d.ask.sql ?? d.ask.groups[0]?.sql ?? ''
-        setSql(start)
-        setKnownName(d.ask.question.replace(/\?$/, ''))
-      })
+      .then((d) => setItem(d))
       .catch((e) => setError(e instanceof Error ? e.message : 'Could not load this item'))
   }, [id])
 
@@ -53,17 +62,8 @@ export default function ReviewDetail() {
   const fixReady = edited && run?.status === 'ok' && ranSql === sql
   const open = item.status === 'open'
 
-  async function runIt() {
-    setRunning(true)
-    try {
-      const r = await api.runSql(sql, ask.database_id)
-      setRun(r)
-      setRanSql(sql)
-    } catch (e) {
-      setRun({ status: 'error', columns: [], rows: [], row_count: 0, truncated: false, error: e instanceof Error ? e.message : 'Failed', elapsed_ms: 0 })
-    } finally {
-      setRunning(false)
-    }
+  function runIt() {
+    w.runReviewSql(id, sql, ask.database_id)
   }
 
   async function resolve(action: ResolveBody['action']) {
@@ -78,6 +78,8 @@ export default function ReviewDetail() {
     }
     try {
       setItem(await api.resolve(item!.review_id, body))
+      // decided: the draft and its SQL run are no longer needed
+      w.clearReview(id)
       notifyChanged()
     } catch (e) {
       setActionErr(e instanceof Error ? e.message : 'Could not save this')
@@ -175,9 +177,15 @@ export default function ReviewDetail() {
             />
             <div className="mt-3 flex items-center gap-3">
               <button onClick={runIt} disabled={running || !sql.trim()} className="rounded-xl bg-brand px-6 py-2 text-sm font-bold text-on-brand disabled:opacity-50">
-                {running ? 'Running...' : 'Run'}
+                {running ? `Running... ${elapsedSeconds(task?.startedAt ?? null, now)} s` : 'Run'}
               </button>
-              <span className="text-xs text-muted">Runs read-only through the same safe verifier as every attempt.</span>
+              {running ? (
+                <button onClick={() => w.cancelReviewSql(id)} className="rounded-xl border border-line px-4 py-2 text-xs text-muted hover:border-lv-red hover:text-lv-red">
+                  Cancel
+                </button>
+              ) : (
+                <span className="text-xs text-muted">Runs read-only through the same safe verifier as every attempt.</span>
+              )}
             </div>
           </div>
 
@@ -214,31 +222,31 @@ export default function ReviewDetail() {
           <div className="mb-5 grid gap-4 md:grid-cols-2">
             <div className="rounded-xl border border-line bg-surface-2 p-4">
               <label className="flex items-center gap-2 text-sm font-semibold">
-                <input type="checkbox" checked={meaningOn} onChange={(e) => setMeaningOn(e.target.checked)} className="h-4 w-4 accent-[var(--color-accent)]" />
+                <input type="checkbox" checked={meaningOn} onChange={(e) => edit({ meaningOn: e.target.checked })} className="h-4 w-4 accent-[var(--color-accent)]" />
                 Save a meaning
               </label>
               <p className="mt-1 mb-2 text-xs text-muted">Teaches Verdict what a word means here. Used on future questions.</p>
               {meaningOn && (
                 <div className="flex flex-wrap gap-2">
-                  <input value={term} onChange={(e) => setTerm(e.target.value)} placeholder="Word, e.g. late order" className="w-40 rounded-lg border border-line bg-surface px-3 py-1.5 text-sm focus:border-brand focus:outline-none" />
-                  <input value={definition} onChange={(e) => setDefinition(e.target.value)} placeholder="Meaning, e.g. delivered after the estimated date" className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 py-1.5 text-sm focus:border-brand focus:outline-none" />
+                  <input value={term} onChange={(e) => edit({ term: e.target.value })} placeholder="Word, e.g. late order" className="w-40 rounded-lg border border-line bg-surface px-3 py-1.5 text-sm focus:border-brand focus:outline-none" />
+                  <input value={definition} onChange={(e) => edit({ definition: e.target.value })} placeholder="Meaning, e.g. delivered after the estimated date" className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 py-1.5 text-sm focus:border-brand focus:outline-none" />
                 </div>
               )}
             </div>
             <div className="rounded-xl border border-line bg-surface-2 p-4">
               <label className="flex items-center gap-2 text-sm font-semibold">
-                <input type="checkbox" checked={knownOn} onChange={(e) => setKnownOn(e.target.checked)} className="h-4 w-4 accent-[var(--color-accent)]" />
+                <input type="checkbox" checked={knownOn} onChange={(e) => edit({ knownOn: e.target.checked })} className="h-4 w-4 accent-[var(--color-accent)]" />
                 Save as a known number
               </label>
               <p className="mt-1 mb-2 text-xs text-muted">Later answers that disagree with it go to review.</p>
               {knownOn && (
-                <input value={knownName} onChange={(e) => setKnownName(e.target.value)} placeholder="Name" className="w-full rounded-lg border border-line bg-surface px-3 py-1.5 text-sm focus:border-brand focus:outline-none" />
+                <input value={knownName} onChange={(e) => edit({ knownName: e.target.value })} placeholder="Name" className="w-full rounded-lg border border-line bg-surface px-3 py-1.5 text-sm focus:border-brand focus:outline-none" />
               )}
             </div>
           </div>
           <input
             value={note}
-            onChange={(e) => setNote(e.target.value)}
+            onChange={(e) => edit({ note: e.target.value })}
             placeholder="Note (optional). For a reject, say why."
             className="mb-4 w-full rounded-xl border border-line bg-surface-2 px-4 py-2 text-sm focus:border-brand focus:outline-none"
           />

@@ -3,18 +3,21 @@
 // One model failing or being off never hides the others. Arena runs are not saved as asks.
 // Saved runs of scripted questions come from GET /api/arena and /api/arena/{key}.
 // Below, the scoreboard from the full evaluation (GET /api/arena/models); a missing number stays missing.
+// A run lives in the workspace (lib/workspace.tsx): leaving the page does not lose it, and
+// since the server does not save Arena runs, that is the only place the result is kept.
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { LevelBadge, ReasonChip } from '../components/LevelBadge'
 import { ResultTable, SqlBlock } from '../components/ResultTable'
 import { Robot, type RobotKind, type RobotMood } from '../components/Robot'
-import { api, notifyChanged } from '../lib/api'
+import { api } from '../lib/api'
 import { useDatabase } from '../lib/useDatabase'
 import { DatabasePicker } from '../components/DatabasePicker'
-import { describeError } from '../lib/errors'
 import { formatDate, seconds } from '../lib/format'
+import { useNow } from '../lib/useNow'
 import { useSession } from '../lib/useSession'
-import type { ArenaRunResponse, ArenaRunResult, ArenaScore, ModelInfo } from '../lib/types'
+import { elapsedSeconds, useWorkspace } from '../lib/useWorkspace'
+import type { ArenaRunResult, ArenaScore, ModelInfo } from '../lib/types'
 
 const MAX_MODELS = 3
 
@@ -60,18 +63,19 @@ function mood(r: ArenaRunResult | undefined, running: boolean): RobotMood {
 
 export default function Arena() {
   const { me } = useSession()
-  const { current: db } = useDatabase()
+  const { current: db, databases } = useDatabase()
+  const w = useWorkspace()
+  const { setArenaPicked } = w
+  const { question, task } = w.ws.arena
+  const pickedRef = useRef(w.ws.arena.picked)
+  useEffect(() => {
+    pickedRef.current = w.ws.arena.picked
+  }, [w.ws.arena.picked])
   const [keys, setKeys] = useState<string[] | null>(null)
   const [cached, setCached] = useState<{ key: string; data: unknown } | null>(null)
   const [cachedError, setCachedError] = useState<string | null>(null)
   const [models, setModels] = useState<ModelInfo[] | null>(null)
   const [modelsError, setModelsError] = useState<string | null>(null)
-  const [picked, setPicked] = useState<string[]>([])
-  const [question, setQuestion] = useState('')
-  const [running, setRunning] = useState(false)
-  const [runModels, setRunModels] = useState<ModelInfo[]>([])
-  const [run, setRun] = useState<ArenaRunResponse | null>(null)
-  const [error, setError] = useState<{ title: string; text: string } | null>(null)
   const [scores, setScores] = useState<ArenaScore[] | null>(null)
   const [scoresError, setScoresError] = useState<string | null>(null)
 
@@ -81,7 +85,8 @@ export default function Arena() {
       .then((list) => {
         const three = arenaThree(list)
         setModels(three)
-        setPicked(three.map((m) => m.id))
+        // keep the user's earlier choice when coming back to the page
+        if (pickedRef.current === null) setArenaPicked(three.map((m) => m.id))
       })
       .catch((e) => setModelsError(e instanceof Error ? e.message : 'Could not load the models'))
     api
@@ -92,7 +97,15 @@ export default function Arena() {
       .arenaScores()
       .then(setScores)
       .catch((e) => setScoresError(e instanceof Error ? e.message : 'Could not load the scoreboard'))
-  }, [])
+  }, [setArenaPicked])
+
+  const running = task?.status === 'running'
+  const runModels = task?.models ?? []
+  const run = task?.status === 'done' ? task.result : null
+  const error = task?.status === 'error' ? task.error : null
+  const picked = w.ws.arena.picked ?? []
+  const now = useNow(running)
+  const taskDb = task ? (databases?.find((d) => d.id === task.databaseId)?.name ?? task.databaseId) : null
 
   const isAdmin = me?.user.role === 'admin'
   const price = me?.prices.arena_outside_model ?? 0
@@ -101,32 +114,21 @@ export default function Arena() {
   const cannotPay = !!me && !isAdmin && cost > me.credits.balance
 
   function toggle(id: string) {
-    setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : p.length >= MAX_MODELS ? p : [...p, id]))
+    setArenaPicked(picked.includes(id) ? picked.filter((x) => x !== id) : picked.length >= MAX_MODELS ? picked : [...picked, id])
   }
 
-  async function start(q: string) {
+  // One run at a time; the other pages stay free to use meanwhile.
+  function start(q: string) {
     const text = q.trim()
     if (!text || running || picked.length === 0 || !db) return
-    setQuestion(text)
-    setRunning(true)
-    setError(null)
-    setRun(null)
     setCached(null)
-    setRunModels((models ?? []).filter((m) => picked.includes(m.id)))
-    try {
-      setRun(await api.arenaRun(text, picked, db.id))
-    } catch (e) {
-      setError(describeError(e, 'Could not run the Arena'))
-    } finally {
-      setRunning(false)
-      notifyChanged()
-    }
+    w.runArena(text, (models ?? []).filter((m) => picked.includes(m.id)), db.id)
   }
 
   async function openCached(key: string) {
+    if (running) return
     setCachedError(null)
-    setRun(null)
-    setError(null)
+    w.clearArenaResult()
     try {
       setCached({ key, data: await api.arenaCached(key) })
     } catch (e) {
@@ -164,7 +166,7 @@ export default function Arena() {
         <div className="flex gap-3">
           <input
             value={question}
-            onChange={(e) => setQuestion(e.target.value)}
+            onChange={(e) => w.setArenaQuestion(e.target.value)}
             placeholder="How many orders were delivered late in 2018?"
             aria-label="Question for the Arena"
             className="min-w-0 flex-1 rounded-md border border-line bg-surface px-4 py-2.5 text-ink placeholder:text-muted/60 focus:border-brand focus:outline-none"
@@ -234,7 +236,19 @@ export default function Arena() {
         </div>
       )}
 
-      {running && <p className="mt-8 text-sm text-muted">Each model writes 8 attempts and every one is checked. This can take a minute.</p>}
+      {running && task && (
+        <div className="mt-8 flex flex-wrap items-center gap-3 text-sm text-muted">
+          <span>
+            Running "{task.question}"{taskDb ? ` on ${taskDb}` : ''}.{' '}
+            <span className="font-mono tabular-nums text-ink">{elapsedSeconds(task.startedAt, now)} s</span>. Each model writes 8 attempts and every one is
+            checked. This can take a minute; you can open other pages meanwhile.
+          </span>
+          <button type="button" onClick={w.cancelArena} className="rounded-md border border-line px-3 py-1 text-xs hover:border-lv-red hover:text-lv-red">
+            Cancel
+          </button>
+        </div>
+      )}
+      {task?.status === 'cancelled' && task.note && <p className="mt-8 text-sm text-muted">"{task.question}": {task.note}</p>}
 
       {columns.length > 0 && !error && (
         <div className={`mt-6 grid grid-cols-1 gap-6 ${columns.length >= 3 ? 'lg:grid-cols-3' : columns.length === 2 ? 'md:grid-cols-2' : ''} ${columns.length === 4 ? 'xl:grid-cols-4' : ''}`}>

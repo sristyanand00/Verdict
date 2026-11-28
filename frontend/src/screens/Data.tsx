@@ -8,7 +8,9 @@ import { ResultTable } from '../components/ResultTable'
 import { api, notifyChanged } from '../lib/api'
 import { useDatabase } from '../lib/useDatabase'
 import { describeError } from '../lib/errors'
+import { useNow } from '../lib/useNow'
 import { useSession } from '../lib/useSession'
+import { elapsedSeconds, useWorkspace } from '../lib/useWorkspace'
 import type { DatabaseProfile, DatabaseSchema, ModelInfo, Settings, SqlRunResult } from '../lib/types'
 
 export default function Data() {
@@ -111,12 +113,7 @@ export default function Data() {
         </ul>
       )}
 
-      <Upload
-        onDone={async (id) => {
-          await reload()
-          choose(id)
-        }}
-      />
+      <Upload />
 
       <SqlWorkbench />
 
@@ -192,41 +189,41 @@ function Schema({ id }: { id: string }) {
   )
 }
 
-function Upload({ onDone }: { onDone: (id: string) => Promise<void> }) {
+// The upload runs in the workspace (lib/workspace.tsx): leaving the page does not stop it, and
+// when it finishes the new database becomes the one in use.
+function Upload() {
   const input = useRef<HTMLInputElement>(null)
-  const [busy, setBusy] = useState(false)
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const w = useWorkspace()
+  const task = w.ws.upload
+  const busy = task?.status === 'running'
+  const now = useNow(busy)
 
-  async function pick(file: File | undefined) {
+  function pick(file: File | undefined) {
     if (!file) return
-    setBusy(true)
-    setMsg(null)
-    try {
-      const r = await api.upload(file)
-      setMsg({ ok: true, text: `Uploaded ${r.name}: ${r.tables_count} ${r.tables_count === 1 ? 'table' : 'tables'}. It is now the database in use.` })
-      await onDone(r.id)
-    } catch (e) {
-      const d = describeError(e, 'Could not upload the file')
-      setMsg({ ok: false, text: `${d.title}. ${d.text}` })
-    } finally {
-      setBusy(false)
-      if (input.current) input.current.value = ''
-    }
+    w.uploadFile(file)
+    if (input.current) input.current.value = ''
   }
 
   return (
     <section className="mt-12">
       <h2 className="text-sm font-semibold">Upload your own data</h2>
       <p className="mt-1 text-sm text-muted">A CSV, Excel (XLSX), Parquet or SQLite file, up to 50 MB. Only you and the provider can see it. The server may delete old uploads.</p>
-      <input ref={input} type="file" accept=".csv,.xlsx,.parquet,.sqlite,.db,.sqlite3" className="hidden" onChange={(e) => void pick(e.target.files?.[0])} />
-      <button
-        onClick={() => input.current?.click()}
-        disabled={busy}
-        className="mt-3 rounded-md border border-line px-4 py-1.5 text-sm text-ink hover:border-brand disabled:opacity-50"
-      >
-        {busy ? 'Uploading...' : 'Choose a file'}
-      </button>
-      {msg && <p className={`mt-2 text-sm ${msg.ok ? 'text-lv-green' : 'text-lv-red'}`}>{msg.text}</p>}
+      <input ref={input} type="file" accept=".csv,.xlsx,.parquet,.sqlite,.db,.sqlite3" className="hidden" onChange={(e) => pick(e.target.files?.[0])} />
+      <div className="mt-3 flex items-center gap-3">
+        <button
+          onClick={() => input.current?.click()}
+          disabled={busy}
+          className="rounded-md border border-line px-4 py-1.5 text-sm text-ink hover:border-brand disabled:opacity-50"
+        >
+          {busy ? `Uploading ${task?.fileName}... ${elapsedSeconds(task?.startedAt ?? null, now)} s` : 'Choose a file'}
+        </button>
+        {busy && (
+          <button onClick={w.cancelUpload} className="rounded-md border border-line px-3 py-1.5 text-xs text-muted hover:border-lv-red hover:text-lv-red">
+            Cancel
+          </button>
+        )}
+      </div>
+      {task?.message && !busy && <p className={`mt-2 text-sm ${task.message.ok ? 'text-lv-green' : 'text-lv-red'}`}>{task.message.text}</p>}
     </section>
   )
 }

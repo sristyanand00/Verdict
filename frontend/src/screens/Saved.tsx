@@ -1,12 +1,15 @@
 // Saved: answers the analyst named and kept, upgraded with scheduled anomaly monitoring.
 // Monitors can run manually, hourly, daily, or weekly and flag significant metric shifts.
+// The list and any running re-run or check live in the workspace (lib/workspace.tsx),
+// so leaving the page does not stop or lose them.
 
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { LevelBadge } from '../components/LevelBadge'
-import { api, notifyChanged } from '../lib/api'
 import { formatDate, timeAgo } from '../lib/format'
-import type { MonitorCadence, SavedHistoryPoint, SavedItem } from '../lib/types'
+import { useNow } from '../lib/useNow'
+import { elapsedSeconds, useWorkspace } from '../lib/useWorkspace'
+import type { MonitorCadence, SavedHistoryPoint } from '../lib/types'
 
 const CADENCES: { value: MonitorCadence; label: string }[] = [
   { value: 'manual', label: 'Manual only' },
@@ -16,66 +19,19 @@ const CADENCES: { value: MonitorCadence; label: string }[] = [
 ]
 
 export default function Saved() {
-  const [items, setItems] = useState<SavedItem[] | null>(null)
-  const [busy, setBusy] = useState<string | null>(null)
-  const [checkingDue, setCheckingDue] = useState(false)
-  const [statusMsg, setStatusMsg] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const w = useWorkspace()
+  const { loadSaved } = w
+  const { items, busy, checkDue: due, error: actionError, loadError } = w.ws.saved
   const [expandedId, setExpandedId] = useState<string | null>(null)
+  const checkingDue = due?.status === 'running'
+  const statusMsg = due?.status === 'done' ? due.message : due?.status === 'cancelled' ? due.note : null
+  const error = actionError ?? loadError
+  const now = useNow(checkingDue || Object.keys(busy).length > 0)
 
+  // Always load the list fresh; re-runs that finished meanwhile are already in it.
   useEffect(() => {
-    api.saved().then(setItems).catch((e) => setError(e instanceof Error ? e.message : 'Could not load saved answers'))
-  }, [])
-
-  async function rerun(id: string) {
-    setBusy(id)
-    try {
-      setError(null)
-      const s = await api.rerunSaved(id)
-      setItems((list) => (list ?? []).map((x) => (x.id === id ? { ...s } : x)))
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not run it again')
-    } finally {
-      notifyChanged()
-      setBusy(null)
-    }
-  }
-
-  async function changeCadence(id: string, cadence: MonitorCadence) {
-    setBusy(id)
-    try {
-      setError(null)
-      const s = await api.scheduleSaved(id, cadence)
-      setItems((list) => (list ?? []).map((x) => (x.id === id ? { ...s } : x)))
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not update monitor schedule')
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  async function checkDue() {
-    setCheckingDue(true)
-    setError(null)
-    setStatusMsg(null)
-    try {
-      const res = await api.checkDueMonitors()
-      if (res.items.length > 0) {
-        const byId = new Map(res.items.map((x) => [x.id, x]))
-        setItems((list) => (list ?? []).map((x) => byId.get(x.id) ?? x))
-      }
-      setStatusMsg(`Checked ${res.checked} due monitor${res.checked === 1 ? '' : 's'}; ${res.anomalies} anomal${res.anomalies === 1 ? 'y' : 'ies'} flagged.`)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not check scheduled monitors')
-    } finally {
-      setCheckingDue(false)
-    }
-  }
-
-  async function remove(id: string) {
-    await api.deleteSaved(id)
-    setItems((list) => (list ?? []).filter((x) => x.id !== id))
-  }
+    loadSaved()
+  }, [loadSaved])
 
   return (
     <div className="mx-auto max-w-[72rem]">
@@ -87,13 +43,20 @@ export default function Saved() {
           </p>
         </div>
         {items && items.length > 0 && (
-          <button
-            onClick={() => void checkDue()}
-            disabled={checkingDue}
-            className="rounded-full border border-line px-4 py-2 text-sm text-ink hover:border-brand disabled:opacity-50"
-          >
-            {checkingDue ? 'Checking monitors...' : 'Run due monitors now'}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={w.checkDue}
+              disabled={checkingDue}
+              className="rounded-full border border-line px-4 py-2 text-sm text-ink hover:border-brand disabled:opacity-50"
+            >
+              {checkingDue ? `Checking monitors... ${elapsedSeconds(due?.startedAt ?? null, now)} s` : 'Run due monitors now'}
+            </button>
+            {checkingDue && (
+              <button onClick={w.cancelCheckDue} className="rounded-full border border-line px-3 py-2 text-xs text-muted hover:border-lv-red hover:text-lv-red">
+                Cancel
+              </button>
+            )}
+          </div>
         )}
       </div>
 
@@ -145,17 +108,22 @@ export default function Saved() {
                 <select
                   aria-label={`Schedule for ${s.name}`}
                   value={s.cadence}
-                  disabled={busy === s.id}
-                  onChange={(e) => void changeCadence(s.id, e.target.value as MonitorCadence)}
+                  disabled={!!busy[s.id]}
+                  onChange={(e) => w.scheduleSaved(s.id, e.target.value as MonitorCadence)}
                   className="rounded-full border border-line bg-surface-2 px-3 py-1.5 text-xs text-ink focus:border-brand focus:outline-none"
                 >
                   {CADENCES.map((c) => (
                     <option key={c.value} value={c.value}>{c.label}</option>
                   ))}
                 </select>
-                <button onClick={() => void rerun(s.id)} disabled={busy === s.id} className="rounded-full bg-brand px-4 py-1.5 text-sm font-bold text-on-brand disabled:opacity-50">
-                  {busy === s.id ? 'Running...' : 'Re-run'}
+                <button onClick={() => w.rerunSaved(s.id)} disabled={!!busy[s.id]} className="rounded-full bg-brand px-4 py-1.5 text-sm font-bold text-on-brand disabled:opacity-50">
+                  {busy[s.id] ? `Running... ${elapsedSeconds(busy[s.id].startedAt, now)} s` : 'Re-run'}
                 </button>
+                {busy[s.id] && (
+                  <button onClick={() => w.cancelSaved(s.id)} className="rounded-full border border-line px-3 py-1.5 text-xs text-muted hover:border-lv-red hover:text-lv-red">
+                    Cancel
+                  </button>
+                )}
                 {s.history.length > 0 && (
                   <button
                     onClick={() => setExpandedId((cur) => (cur === s.id ? null : s.id))}
@@ -165,7 +133,7 @@ export default function Saved() {
                   </button>
                 )}
                 <Link to={`/ask?id=${s.ask_id}`} className="rounded-full border border-line px-4 py-1.5 text-sm hover:border-brand">Open</Link>
-                <button onClick={() => void remove(s.id)} className="rounded-full border border-line px-4 py-1.5 text-sm text-muted hover:border-lv-red hover:text-lv-red">Delete</button>
+                <button onClick={() => w.deleteSaved(s.id)} disabled={!!busy[s.id]} className="rounded-full border border-line px-4 py-1.5 text-sm text-muted hover:border-lv-red hover:text-lv-red">Delete</button>
               </div>
             </div>
             {expandedId === s.id && s.history.length > 0 && (

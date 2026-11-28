@@ -1,6 +1,8 @@
 // Ask: the main page. The verdict and its reasons come first, the answer and SQL below,
 // and the receipt one click away. The analyst can flag a Trusted answer as wrong.
 // Follow-up questions stay in the same thread; the stages of a running check are shown live.
+// The question, the thread and a running check live in the workspace (lib/workspace.tsx),
+// so they are still here after visiting another page.
 
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -10,14 +12,15 @@ import { DatabasePicker } from '../components/DatabasePicker'
 import { Receipt } from '../components/Receipt'
 import { Replay } from '../components/Replay'
 import { ResultTable, SqlBlock } from '../components/ResultTable'
-import { api, ApiError, notifyChanged } from '../lib/api'
-import { replayOn, setReplay } from '../lib/replay'
+import { api, notifyChanged } from '../lib/api'
+import { setReplay } from '../lib/replay'
 import { useDatabase } from '../lib/useDatabase'
 import { download, downloadThreadBrief } from '../lib/export'
 import { formatCell, formatDate, seconds } from '../lib/format'
-import { describeError } from '../lib/errors'
+import { useNow } from '../lib/useNow'
 import { useSession } from '../lib/useSession'
-import type { AskResponse, AskStageEvent, Level, MeaningOption, VerifiedCitation } from '../lib/types'
+import { elapsedSeconds, useWorkspace, type AskTask } from '../lib/useWorkspace'
+import type { AskResponse, Level, MeaningOption, VerifiedCitation } from '../lib/types'
 
 // Example questions, only for databases we know. Other databases show none.
 const TRY: Record<string, string[]> = {
@@ -41,8 +44,6 @@ const LEVEL_BORDER: Record<Level, string> = {
   reject: 'border-lv-red/50',
 }
 
-type Mode = 'auto' | 'investigation'
-
 export default function Ask() {
   const [params, setParams] = useSearchParams()
   const dbParam = params.get('db')
@@ -51,27 +52,13 @@ export default function Ask() {
   const threadParam = params.get('thread')
   const replayParam = params.get('replay')
 
-  const [question, setQuestion] = useState(() => qParam ?? '')
-  // /ask?db=...&q=... (from "Ask a similar question") fills in the question
-  const [prevQParam, setPrevQParam] = useState<string | null>(qParam)
-  if (qParam !== prevQParam) {
-    setPrevQParam(qParam)
-    if (qParam) setQuestion(qParam)
-  }
-  const [followUp, setFollowUp] = useState('')
-  const [pending, setPending] = useState('')
-  const [mode, setMode] = useState<Mode>('auto')
-  const [loading, setLoading] = useState(false)
-  const [stages, setStages] = useState<AskStageEvent[]>([])
-  const [error, setError] = useState<{ title: string; text: string } | null>(null)
-  const [noCredits, setNoCredits] = useState<string | null>(null)
   const { me } = useSession()
   const { current: db, databases, choose } = useDatabase()
-  // the questions of this thread, oldest first; the last one is the current answer
-  const [thread, setThread] = useState<AskResponse[]>([])
+  const w = useWorkspace()
+  const { draft, followUp, mode, thread, task, replay } = w.ws.ask
+  const { setAskDraft, openThread } = w
   const [receiptFor, setReceiptFor] = useState<AskResponse | null>(null)
-  // a stored answer being shown step by step (recordings only, see Replay.tsx)
-  const [replaying, setReplaying] = useState<{ ask: AskResponse; followUp: boolean } | null>(null)
+  const [openError, setOpenError] = useState<{ title: string; text: string } | null>(null)
 
   useEffect(() => {
     if (replayParam === '1') setReplay(true)
@@ -81,6 +68,11 @@ export default function Ask() {
   useEffect(() => {
     if (dbParam) choose(dbParam)
   }, [dbParam, choose])
+
+  // /ask?db=...&q=... (from "Ask a similar question") fills in the question
+  useEffect(() => {
+    if (qParam) setAskDraft(qParam)
+  }, [qParam, setAskDraft])
 
   // /ask?id=... opens a past question (from History, Saved or the review queue),
   // /ask?thread=... a whole thread (from History)
@@ -94,75 +86,42 @@ export default function Ask() {
       .then((turns) => {
         if (cancelled) return
         if (turns[0]) choose(turns[0].database_id)
-        setThread(turns)
-        setError(null)
+        openThread(turns)
+        setOpenError(null)
       })
       .catch((e) => {
-        if (!cancelled) setError({ title: 'Could not open that question', text: e instanceof Error ? e.message : '' })
+        if (!cancelled) setOpenError({ title: 'Could not open that question', text: e instanceof Error ? e.message : '' })
       })
     return () => {
       cancelled = true
     }
-  }, [idParam, threadParam, choose])
+  }, [idParam, threadParam, choose, openThread])
 
-  function show(res: AskResponse, isFollowUp: boolean) {
-    setThread((prev) => (isFollowUp ? [...prev, res] : [res]))
-  }
+  const checking = task?.status === 'running'
+  const busy = checking || !!replay
 
-  async function submit(q: string, isFollowUp = false) {
-    const text = q.trim()
-    if (!text || loading || replaying || !db) return
-    if (isFollowUp) setFollowUp('')
-    else setQuestion(text)
-    setPending(text)
-    setStages([])
-    setLoading(true)
-    setError(null)
-    setNoCredits(null)
-    if (!isFollowUp) setThread([])
+  function submit(q: string, isFollowUp = false) {
+    if (!q.trim() || busy || !db) return
+    setOpenError(null)
     if (idParam || threadParam || dbParam || qParam) setParams({}, { replace: true })
-
-    const last = thread[thread.length - 1]
-    try {
-      const res = await api.askStream(text, db.id, {
-        threadId: isFollowUp ? (last?.thread_id ?? last?.ask_id) : undefined,
-        parentAskId: isFollowUp ? last?.ask_id : undefined,
-        mode,
-        onStage: (ev) => setStages((prev) => [...prev, ev]),
-      })
-      if (res.cache_hit && replayOn()) setReplaying({ ask: res, followUp: isFollowUp })
-      else show(res, isFollowUp)
-      notifyChanged()
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 402) setNoCredits(e.message)
-      else setError(describeError(e))
-      notifyChanged()
-    } finally {
-      setPending('')
-      setStages([])
-      setLoading(false)
-    }
+    w.ask(q, db.id, isFollowUp)
   }
 
   function onSubmit(e: FormEvent) {
     e.preventDefault()
-    void submit(question)
+    submit(draft)
   }
 
   function onFollowUp(e: FormEvent) {
     e.preventDefault()
-    void submit(followUp, true)
-  }
-
-  function newThread() {
-    setThread([])
-    setQuestion('')
-    setFollowUp('')
-    setError(null)
+    submit(followUp, true)
   }
 
   const latest = thread[thread.length - 1] ?? null
-  const busy = loading || !!replaying
+  const error = openError ?? (task?.status === 'error' ? task.error : null)
+  const noCredits = task?.status === 'error' ? task.noCredits : null
+  const stoppedNote = task?.status === 'cancelled' ? task.note : null
+  const taskDb = task ? (databases?.find((d) => d.id === task.databaseId)?.name ?? task.databaseId) : null
 
   return (
     <div className="mx-auto max-w-4xl">
@@ -179,7 +138,7 @@ export default function Ask() {
                   Download thread (.md)
                 </button>
               )}
-              <button type="button" onClick={newThread} disabled={busy} className="rounded-full border border-line px-4 py-1.5 text-xs text-muted hover:border-brand hover:text-ink disabled:opacity-50">
+              <button type="button" onClick={w.newThread} disabled={busy} className="rounded-full border border-line px-4 py-1.5 text-xs text-muted hover:border-brand hover:text-ink disabled:opacity-50">
                 New question
               </button>
             </div>
@@ -192,7 +151,7 @@ export default function Ask() {
               <button
                 key={m}
                 type="button"
-                onClick={() => setMode(m)}
+                onClick={() => w.setAskMode(m)}
                 disabled={busy}
                 title={m === 'auto' ? 'Write the SQL 8 times and compare the answers' : 'Several SQL and Python steps for "why" questions. Always goes to review.'}
                 className={`rounded-full px-3 py-1 ${mode === m ? 'bg-brand text-on-brand' : 'text-muted hover:text-ink'}`}
@@ -206,13 +165,13 @@ export default function Ask() {
         {/* question box */}
         <form onSubmit={onSubmit} className="mb-3 flex gap-3 rounded-2xl border border-brand/40 bg-surface p-3 focus-within:border-brand">
           <input
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
+            value={draft}
+            onChange={(e) => setAskDraft(e.target.value)}
             placeholder="How many orders were canceled?"
             aria-label="Your question"
             className="min-w-0 flex-1 bg-transparent px-3 text-lg text-ink placeholder:text-muted/60 focus:outline-none"
           />
-          <button type="submit" disabled={busy || !question.trim() || !db} className="rounded-xl bg-brand px-7 py-3 font-bold text-on-brand disabled:opacity-50">
+          <button type="submit" disabled={busy || !draft.trim() || !db} className="rounded-xl bg-brand px-7 py-3 font-bold text-on-brand disabled:opacity-50">
             {busy ? 'Checking...' : 'Ask'}
           </button>
         </form>
@@ -227,7 +186,7 @@ export default function Ask() {
         <div className="mb-8 flex flex-wrap items-center gap-2 text-xs text-muted">
           Try:
           {TRY[db.id].map((t) => (
-            <button key={t} type="button" onClick={() => void submit(t)} disabled={busy || !db} className="rounded-full border border-line bg-surface-2 px-3 py-1 text-ink hover:border-brand disabled:opacity-50">
+            <button key={t} type="button" onClick={() => submit(t)} disabled={busy || !db} className="rounded-full border border-line bg-surface-2 px-3 py-1 text-ink hover:border-brand disabled:opacity-50">
               {t}
             </button>
           ))}
@@ -250,6 +209,11 @@ export default function Ask() {
             <p className="text-sm text-ink">{error.text}</p>
           </div>
         )}
+        {stoppedNote && !checking && (
+          <div className="mb-6 rounded-2xl border border-line bg-surface p-5 text-sm text-muted">
+            "{task?.question}": {stoppedNote} If it finished on the server, it is in <Link to="/history" className="text-brand-text hover:underline">History</Link>.
+          </div>
+        )}
 
         <div className="space-y-6">
           {thread.map((turn, idx) => (
@@ -268,27 +232,21 @@ export default function Ask() {
                   rows: opt.rows,
                   answer_text: opt.answer_text,
                 }
-                setThread((prev) => prev.map((t) => (t.ask_id === askId ? updated : t)))
+                w.updateTurn(updated)
                 setReceiptFor((cur) => (cur?.ask_id === askId ? updated : cur))
               }}
             />
           ))}
         </div>
 
-        {loading && (
+        {checking && task && (
           <div className={thread.length > 0 ? 'mt-6' : ''}>
-            <Loading question={pending || question} stages={stages} investigation={mode === 'investigation'} />
+            <Loading task={task} databaseName={taskDb} onCancel={w.cancelAsk} />
           </div>
         )}
-        {replaying && !loading && (
+        {replay && !checking && (
           <div className={thread.length > 0 ? 'mt-6' : ''}>
-            <Replay
-              ask={replaying.ask}
-              onDone={() => {
-                show(replaying.ask, replaying.followUp)
-                setReplaying(null)
-              }}
-            />
+            <Replay ask={replay.ask} onDone={w.finishReplay} />
           </div>
         )}
 
@@ -296,7 +254,7 @@ export default function Ask() {
           <div className="mt-5 flex flex-wrap items-center gap-2">
             <span className="text-xs text-muted">Ask next:</span>
             {latest.suggested_followups.map((q) => (
-              <button key={q} type="button" onClick={() => void submit(q, true)} className="rounded-full border border-line bg-surface px-3 py-1 text-xs text-ink hover:border-brand">
+              <button key={q} type="button" onClick={() => submit(q, true)} className="rounded-full border border-line bg-surface px-3 py-1 text-xs text-ink hover:border-brand">
                 {q}
               </button>
             ))}
@@ -307,7 +265,7 @@ export default function Ask() {
           <form onSubmit={onFollowUp} className="mt-6 flex gap-3 rounded-2xl border border-line bg-surface p-3 focus-within:border-brand">
             <input
               value={followUp}
-              onChange={(e) => setFollowUp(e.target.value)}
+              onChange={(e) => w.setAskFollowUp(e.target.value)}
               placeholder="Ask a follow-up about this answer..."
               aria-label="Follow-up question"
               className="min-w-0 flex-1 bg-transparent px-3 text-sm text-ink placeholder:text-muted/60 focus:outline-none"
@@ -318,7 +276,7 @@ export default function Ask() {
           </form>
         )}
 
-        {thread.length === 0 && !busy && !error && !noCredits && (
+        {thread.length === 0 && !busy && !error && !noCredits && !stoppedNote && (
           <div className="rounded-2xl border border-dashed border-line p-10 text-center text-muted">
             Your answer will appear here, with its verdict first.
           </div>
@@ -341,34 +299,45 @@ const STAGES: { key: string; label: string; investigation?: boolean }[] = [
   { key: 'narrating', label: 'Writing the summary' },
 ]
 
-function Loading({ question, stages, investigation }: { question: string; stages: AskStageEvent[]; investigation: boolean }) {
+function Loading({ task, databaseName, onCancel }: { task: AskTask; databaseName: string | null; onCancel: () => void }) {
+  const { stages } = task
+  const investigation = task.mode === 'investigation'
+  const now = useNow(true)
   const seen = new Set(stages.map((s) => s.stage))
-  const now = stages[stages.length - 1]?.stage
+  const current = stages[stages.length - 1]?.stage
   // optional steps are shown only once the server reports them
   const shown = STAGES.filter((s) => (s.key === 'repairing' ? seen.has(s.key) : s.investigation ? investigation : true))
   return (
     <div className="rounded-2xl border border-brand/40 bg-surface p-6">
-      <div className="mb-4 text-sm text-muted">"{question}"</div>
+      <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2 text-sm text-muted">
+        <span>"{task.question}"</span>
+        {databaseName && <span className="text-xs">on {databaseName}</span>}
+      </div>
       <div className="flex items-center gap-3">
         <svg viewBox="0 0 24 24" className="anim-spin h-5 w-5" fill="none" stroke="var(--color-accent)" strokeWidth={2.5}>
           <path d="M12 3a9 9 0 1 0 9 9" strokeLinecap="round" />
         </svg>
         <span className="font-semibold">Checking your question</span>
+        <span className="font-mono text-sm tabular-nums text-muted">{elapsedSeconds(task.startedAt, now)} s</span>
+        <button type="button" onClick={onCancel} className="ml-auto rounded-full border border-line px-4 py-1 text-xs text-muted hover:border-lv-red hover:text-lv-red">
+          Cancel
+        </button>
       </div>
       <p className="mt-2 text-sm text-muted">
         {investigation
           ? 'Planning a few SQL and Python steps, running each one safely and checking the result. On a laptop this can take a minute.'
-          : 'Writing 8 SQL attempts, running each one safely, comparing the results and running the checks. On a laptop this can take a minute.'}
+          : 'Writing 8 SQL attempts, running each one safely, comparing the results and running the checks. On a laptop this can take a minute.'}{' '}
+        You can open other pages meanwhile; this keeps running.
       </p>
       {stages.length > 0 && (
         <ol className="mt-4 flex flex-wrap gap-2">
           {shown.map((s) => {
-            const current = now === s.key
-            const done = seen.has(s.key) && !current
+            const active = current === s.key
+            const done = seen.has(s.key) && !active
             return (
               <li
                 key={s.key}
-                className={`rounded-full border px-2.5 py-0.5 text-xs ${current ? 'border-brand bg-brand/15 text-ink' : done ? 'border-lv-green/40 text-lv-green' : 'border-line text-muted'}`}
+                className={`rounded-full border px-2.5 py-0.5 text-xs ${active ? 'border-brand bg-brand/15 text-ink' : done ? 'border-lv-green/40 text-lv-green' : 'border-line text-muted'}`}
               >
                 {s.label}
               </li>

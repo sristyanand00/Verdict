@@ -12,7 +12,9 @@ import { api } from '../lib/api'
 import { useDatabase } from '../lib/useDatabase'
 import { describeError } from '../lib/errors'
 import { formatCell, formatDate } from '../lib/format'
+import { useNow } from '../lib/useNow'
 import { useSession } from '../lib/useSession'
+import { elapsedSeconds, useWorkspace } from '../lib/useWorkspace'
 import type { Knowledge as KnowledgeData, MeaningSuggestion } from '../lib/types'
 
 type Mode = 'meanings' | 'learned'
@@ -27,6 +29,9 @@ export default function Knowledge({ mode }: { mode: Mode }) {
   const [error, setError] = useState<string | null>(null)
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [reloadTick, setReloadTick] = useState(0)
+  const w = useWorkspace()
+  const { rechecks, message: recheckMsg, version: recheckVersion } = w.ws.knowledge
+  const now = useNow(Object.keys(rechecks).length > 0)
 
   const data = loaded && db && loaded.dbId === db.id ? loaded.knowledge : null
   const load = useCallback(() => setReloadTick((n) => n + 1), [])
@@ -58,7 +63,8 @@ export default function Knowledge({ mode }: { mode: Mode }) {
     return () => {
       cancelled = true
     }
-  }, [db, mode, reloadTick])
+    // recheckVersion: a "Check again" finished, maybe while another page was open
+  }, [db, mode, reloadTick, recheckVersion])
 
   async function confirmSuggestion(s: MeaningSuggestion) {
     if (!db) return
@@ -90,21 +96,14 @@ export default function Knowledge({ mode }: { mode: Mode }) {
     }
   }
 
-  async function recheck(id: string) {
+  // runs in the workspace, so it keeps going when another page is opened
+  function recheck(id: string) {
+    if (!db) return
     setActionMsg(null)
-    try {
-      const r = await api.recheckKnown(id)
-      setActionMsg(
-        r.changed
-          ? { ok: false, text: `The number changed: saved ${formatCell(r.saved_value)}, now ${formatCell(r.value_now)}.` }
-          : { ok: true, text: `Still the same: ${formatCell(r.value_now)}.` },
-      )
-      load()
-    } catch (e) {
-      const d = describeError(e, 'Could not check it again')
-      setActionMsg({ ok: false, text: `${d.title}. ${d.text}` })
-    }
+    w.recheckKnown(id, db.id)
   }
+
+  const shownMsg = actionMsg ?? recheckMsg
 
   return (
     <div className="max-w-[64rem]">
@@ -119,7 +118,7 @@ export default function Knowledge({ mode }: { mode: Mode }) {
         <DatabasePicker />
       </div>
 
-      {actionMsg && <p className={`mt-4 text-sm ${actionMsg.ok ? 'text-lv-green' : 'text-lv-red'}`}>{actionMsg.text}</p>}
+      {shownMsg && <p className={`mt-4 text-sm ${shownMsg.ok ? 'text-lv-green' : 'text-lv-red'}`}>{shownMsg.text}</p>}
       {databases && !db && <p className="mt-8 text-sm text-muted">Pick a database to see what Verdict has learned about it.</p>}
       {error && <p className="mt-8 text-sm text-lv-red">{error}</p>}
       {db && !data && !error && <p className="mt-8 text-sm text-muted">Loading...</p>}
@@ -212,9 +211,18 @@ export default function Knowledge({ mode }: { mode: Mode }) {
                         {k.last_ok === false && <span className="ml-2 text-lv-yellow">changed</span>}
                       </td>
                       <td className="whitespace-nowrap py-2.5 text-right">
-                        <button onClick={() => void recheck(k.id)} className="text-sm text-brand-text hover:underline">
-                          Check again
-                        </button>
+                        {rechecks[k.id] ? (
+                          <>
+                            <span className="text-sm text-muted">Checking... {elapsedSeconds(rechecks[k.id].startedAt, now)} s</span>
+                            <button onClick={() => w.cancelRecheck(k.id)} className="ml-3 text-sm text-muted hover:text-lv-red">
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <button onClick={() => recheck(k.id)} className="text-sm text-brand-text hover:underline">
+                            Check again
+                          </button>
+                        )}
                         {isAdmin && <DeleteBtn onClick={() => void remove('known', k.id)} />}
                       </td>
                     </tr>
