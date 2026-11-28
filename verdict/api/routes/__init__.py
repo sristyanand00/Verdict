@@ -1,1 +1,1 @@
-"""API routes — /query, /schema, /results, /metrics, /health."""
+"""API route handlers for asks, threads, review queue, knowledge, saved monitors, datasets, models, results, and arena."""

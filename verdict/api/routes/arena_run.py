@@ -106,7 +106,12 @@ def arena_run(body: ArenaRunRequest, request: Request, user: dict = Depends(admi
             continue
         start = time.perf_counter()
         try:
-            resp = _run_fresh(s, db, m, None, body.question, start, n=n)
+            # The Arena compares models on the same plain flow: no planner,
+            # no repair, so every robot gets exactly the same chance.
+            resp = _run_fresh(
+                s, db, m, None, body.question, start, n=n,
+                mode="direct", auto_repair=False,
+            )
         except HTTPException as e:
             log_failure(s, "arena", user, db.id, m.id, e, start)
             # Model down or too slow: show its answer from before the last

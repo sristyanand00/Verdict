@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -31,16 +32,48 @@ from verdict.config import REPO_ROOT
 from verdict.engine.trust import THRESHOLDS_FILE
 
 DEFAULT_CORS = "http://localhost:5173,http://127.0.0.1:5173"
-FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
+
+
+def _resolve_frontend_dist() -> Path:
+    env_dist = os.environ.get("VERDICT_FRONTEND_DIST", "").strip()
+    if env_dist:
+        return Path(env_dist).expanduser()
+    repo_dist = REPO_ROOT / "frontend" / "dist"
+    if repo_dist.is_dir():
+        return repo_dist
+    return Path.cwd() / "frontend" / "dist"
+
+
+FRONTEND_DIST = _resolve_frontend_dist()
 
 
 def create_app(app_state: AppState | None = None, frontend_dist: Path | None = FRONTEND_DIST) -> FastAPI:
-    app = FastAPI(title="Verdict API", version="0.1.0")
-    app.state.verdict = app_state or AppState.from_env()
+    state_obj = app_state or AppState.from_env()
+    stop_event = threading.Event()
+    monitor_thread: threading.Thread | None = None
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        nonlocal monitor_thread
+        if app_state is None and os.environ.get("VERDICT_WARM_DATABASES", "on").strip().lower() != "off":
+            threading.Thread(target=warm_databases, args=(state_obj,), daemon=True).start()
+        if state_obj.monitor_loop_enabled:
+            monitor_thread = threading.Thread(
+                target=_monitor_loop, args=(state_obj, 60.0, stop_event), daemon=True
+            )
+            monitor_thread.start()
+        try:
+            yield
+        finally:
+            stop_event.set()
+            if monitor_thread is not None and monitor_thread.is_alive():
+                monitor_thread.join(timeout=2.0)
+            state_obj.ask_pool.shutdown(wait=False, cancel_futures=True)
+
+    app = FastAPI(title="Verdict API", version="1.1.0", lifespan=lifespan)
+    app.state.verdict = state_obj
     app.state.auth_limiter = RateLimiter(app.state.verdict.auth_rate_per_minute)
     ensure_admin(app.state.verdict)
-    if app_state is None and os.environ.get("VERDICT_WARM_DATABASES", "on").strip().lower() != "off":
-        threading.Thread(target=warm_databases, args=(app.state.verdict,), daemon=True).start()
 
     origins = [o.strip() for o in os.environ.get("VERDICT_CORS_ORIGINS", DEFAULT_CORS).split(",") if o.strip()]
     app.add_middleware(
@@ -80,6 +113,18 @@ def create_app(app_state: AppState | None = None, frontend_dist: Path | None = F
     return app
 
 
+def _monitor_loop(
+    s: AppState, interval_s: float = 60.0, stop_event: threading.Event | None = None
+) -> None:
+    """Periodically check due scheduled monitors and detect metric anomalies."""
+    ev = stop_event or threading.Event()
+    while not ev.wait(interval_s):
+        try:
+            saved.run_due_monitors(s)
+        except Exception:
+            continue
+
+
 def warm_databases(s: AppState) -> None:
     """Read every preloaded database file once, in the background.
 
@@ -89,7 +134,7 @@ def warm_databases(s: AppState) -> None:
     inside the per-query time limit.
     """
     for d in s.preloaded:
-        if not d.available:
+        if d.engine != "sqlite" or not d.available:
             continue
         try:
             with open(d.path, "rb") as f:

@@ -13,11 +13,16 @@ ask ids do not leak. The provider (admin) sees all.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
+import queue
+import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import TimeoutError as FutureTimeout
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 
 from verdict.api.auth import current_user, is_admin
 from verdict.api.deps import get_database, state, tested_trust
@@ -57,18 +62,22 @@ def earlier_cached(s, db_id: str, key_for) -> dict | None:
     return None
 
 
-def perform_ask(
-    s, user: dict, question: str, database_id: str | None, model_id: str | None, fresh: bool = False,
-) -> dict:
-    """Run one ask for ``user``, charge for it, and return the response.
-
-    A repeated question is answered from the cache (``cache_hit: true``) when
-    nothing that could change the answer has changed. It is still saved as the
-    user's own ask and charged like any answer. The provider's own asks are free.
-    ``fresh=True`` skips the cache (asking a saved question again).
-    """
+def _prepare_ask(
+    s,
+    user: dict,
+    question: str,
+    database_id: str | None,
+    model_id: str | None,
+    thread_id: str | None = None,
+):
+    """Validate ask inputs, build thread context, enforce limits, and reserve credits."""
     settings = s.settings()
     db = get_database(s, database_id or settings["database_id"], user)
+    if db.engine != "sqlite":
+        raise HTTPException(
+            400,
+            "Ask currently supports SQLite and uploaded files; use /api/sql/run for external PostgreSQL databases.",
+        )
     model = s.model(model_id or settings["model"])
     if model is None:
         raise HTTPException(400, f"Unknown model: {model_id}")
@@ -82,54 +91,146 @@ def perform_ask(
         m2 = s.model(settings.get("second_model_id") or "")
         if m2 is not None and m2.id == model.id:
             m2 = None
+
+    owner = None if is_admin(user) else user["id"]
+    conversation_context: str | None = None
+    if thread_id:
+        prior = s.store.list_thread_asks(thread_id, owner, limit=6)
+        if prior:
+            ctx_lines = ["Previous turns in this analysis thread:"]
+            for p in prior[-3:]:
+                ctx_lines.append(f"- Q: {p['question']}")
+                if p.get("sql"):
+                    ctx_lines.append(f"  SQL: {p['sql']}")
+                if p.get("answer_text"):
+                    ctx_lines.append(f"  Answer: {p['answer_text']}")
+            conversation_context = "\n".join(ctx_lines)
+
     key = cache_key(s, db.id, question, model.id, m2.id if m2 else "")
     s.ask_limiter.check(user["id"])
 
     price = 0 if is_admin(user) else s.price_ask
     if not s.reserve_credits(user["id"], price):
         raise HTTPException(402, NO_CREDITS)
-    try:
-        start = time.perf_counter()
-        cached = s.store.cache_get(key) if s.cache_enabled and not fresh else None
-        stale = False
-        if cached is None:
-            try:
-                resp = _run_fresh(s, db, model, m2, question, start)
-            except HTTPException as e:
-                log_failure(s, "ask", user, db.id, model.id, e, start)
-                # The model is down or too slow: fall back to the answer saved
-                # before the last knowledge change, if there is one.
-                if s.cache_enabled and not fresh and outcome_of(e) in ("model_down", "timeout"):
-                    cached = earlier_cached(
-                        s, db.id, lambda v: cache_key(s, db.id, question, model.id, m2.id if m2 else "", v))
-                if cached is None:
-                    raise
-                stale = True
-            else:
-                if s.cache_enabled:
-                    s.store.cache_put(key, db.id, question, resp)
-        if cached is not None:
-            resp = dict(cached["response"])
-            resp.update(
-                ask_id=new_id("a"), question=question, created_at=now(),
-                latency_ms=int((time.perf_counter() - start) * 1000),
-                cache_hit=True, cached_at=cached["created_at"], cache_stale=stale,
-                review_id=None, flagged=False, flag_note=None,
-            )
-            resp["usage"] = dict(NO_USAGE)
-        try:
-            s.store.save_ask_and_charge(resp, user["id"], price)
-        except NotEnoughCredits:
-            # Only if the provider took credits back while this ask ran.
-            raise HTTPException(402, NO_CREDITS) from None
-        log_success(s, "ask", user, db.id, model.id, resp)
-    finally:
-        s.release_credits(user["id"], price)
+    return db, model, m2, key, price, conversation_context
 
+
+def _cached_response(
+    cached: dict, question: str, start: float, thread_id: str | None, parent_ask_id: str | None,
+    stale: bool = False,
+) -> dict:
+    """A cached answer as a new ask. ``stale``: it was checked before the last
+    knowledge change and is shown only because the model is down right now."""
+    new_id_val = new_id("a")
+    resp = dict(cached["response"])
+    resp.update(
+        ask_id=new_id_val,
+        thread_id=thread_id or new_id_val,
+        parent_ask_id=parent_ask_id,
+        question=question,
+        created_at=now(),
+        latency_ms=int((time.perf_counter() - start) * 1000),
+        cache_hit=True,
+        cached_at=cached["created_at"],
+        cache_stale=stale,
+        review_id=None,
+        flagged=False,
+        flag_note=None,
+    )
+    resp["usage"] = dict(NO_USAGE)
+    return resp
+
+
+def _stale_fallback(s, user, db, model, m2, question: str, e: HTTPException, start: float,
+                    *, allowed: bool) -> dict | None:
+    """Log a failed fresh run. If the model is down or too slow, return the
+    answer cached before the last knowledge change (or None)."""
+    log_failure(s, "ask", user, db.id, model.id, e, start)
+    if not (allowed and s.cache_enabled and outcome_of(e) in ("model_down", "timeout")):
+        return None
+    return earlier_cached(
+        s, db.id, lambda v: cache_key(s, db.id, question, model.id, m2.id if m2 else "", v))
+
+
+def _finalize_ask(
+    s,
+    user: dict,
+    db,
+    model,
+    question: str,
+    resp: dict,
+    key: str,
+    price: int,
+    *,
+    fresh_run: bool,
+    cacheable: bool,
+) -> dict:
+    """Save to the cache (when eligible), charge, log usage, and queue anything
+    that is not trusted for review."""
+    if fresh_run and cacheable:
+        s.store.cache_put(key, db.id, question, resp)
+    try:
+        s.store.save_ask_and_charge(resp, user["id"], price)
+    except NotEnoughCredits:
+        # Only if the provider took credits back while this ask ran.
+        raise HTTPException(402, NO_CREDITS) from None
+    log_success(s, "ask", user, db.id, model.id, resp)
     # Everything that is not trusted goes to the review queue.
     if resp["level"] != "trusted":
         resp["review_id"] = s.store.add_review_item(resp["ask_id"], "auto")["id"]
     return resp
+
+
+def _cacheable(s, parent_ask_id: str | None, conversation_context: str | None, mode: str) -> bool:
+    """Follow-up turns and explicit modes depend on more than the question, so
+    they are neither read from nor written to the answer cache."""
+    return s.cache_enabled and not parent_ask_id and not conversation_context and mode == "auto"
+
+
+def perform_ask(
+    s, user: dict, question: str, database_id: str | None, model_id: str | None, fresh: bool = False,
+    thread_id: str | None = None, parent_ask_id: str | None = None, mode: str = "auto",
+) -> dict:
+    """Run one ask for ``user``, charge for it, and return the response.
+
+    A repeated question is answered from the cache (``cache_hit: true``) when
+    nothing that could change the answer has changed. It is still saved as the
+    user's own ask and charged like any answer. The provider's own asks are free.
+    ``fresh=True`` skips the cache (asking a saved question again). If the model
+    is down, an answer cached before the last knowledge change is shown with
+    ``cache_stale: true``.
+    """
+    db, model, m2, key, price, conversation_context = _prepare_ask(
+        s, user, question, database_id, model_id, thread_id=thread_id
+    )
+    try:
+        start = time.perf_counter()
+        cacheable = _cacheable(s, parent_ask_id, conversation_context, mode)
+        cached = s.store.cache_get(key) if cacheable and not fresh else None
+        if cached is not None:
+            resp = _cached_response(cached, question, start, thread_id, parent_ask_id)
+            fresh_run = False
+        else:
+            try:
+                resp = _run_fresh(
+                    s, db, model, m2, question, start,
+                    thread_id=thread_id, parent_ask_id=parent_ask_id, mode=mode,
+                    conversation_context=conversation_context,
+                )
+                fresh_run = True
+            except HTTPException as e:
+                old = _stale_fallback(s, user, db, model, m2, question, e, start,
+                                      allowed=cacheable and not fresh)
+                if old is None:
+                    raise
+                resp = _cached_response(old, question, start, thread_id, parent_ask_id, stale=True)
+                fresh_run = False
+        return _finalize_ask(
+            s, user, db, model, question, resp, key, price,
+            fresh_run=fresh_run, cacheable=cacheable,
+        )
+    finally:
+        s.release_credits(user["id"], price)
 
 
 BUSY = "The server is busy with other questions. Try again in a minute. You were not charged."
@@ -183,31 +284,66 @@ class _Metered:
         self.prompt_tokens = 0
         self.completion_tokens = 0
 
-    def write(self, prompt: str, n: int) -> list[str]:
+    def _measure(self, call):
         t = time.perf_counter()
         try:
-            return self._w.write(prompt, n)
+            return call()
         finally:
             self.ms += (time.perf_counter() - t) * 1000
             u = getattr(self._w, "last_usage", None) or {}
             self.prompt_tokens += int(u.get("prompt_tokens") or 0)
             self.completion_tokens += int(u.get("completion_tokens") or 0)
 
+    def write(self, prompt: str, n: int, cancel_event=None, deadline=None) -> list[str]:
+        kw = _supported_kwargs(self._w.write, cancel_event=cancel_event, deadline=deadline)
+        return self._measure(lambda: self._w.write(prompt, n, **kw))
+
     def __getattr__(self, name):
-        return getattr(self._w, name)
+        attr = getattr(self._w, name)
+        if name == "write_batch" and callable(attr):
+            return lambda prompts, **kw: self._measure(lambda: attr(prompts, **kw))
+        return attr
 
 
-def _run_fresh(s, db, model, m2, question: str, start: float, n: int | None = None) -> dict:
+def _supported_kwargs(fn, **kwargs) -> dict:
+    """The keyword arguments ``fn`` accepts, leaving out None values. Test
+    writers only take (prompt, n)."""
+    import inspect
+
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return {}
+    return {k: v for k, v in kwargs.items() if v is not None and k in params}
+
+
+def _run_fresh(
+    s, db, model, m2, question: str, start: float, n: int | None = None,
+    thread_id: str | None = None, parent_ask_id: str | None = None, mode: str = "auto",
+    conversation_context: str | None = None, auto_repair: bool | None = None,
+    on_stage: Callable[[str, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> dict:
     """Run the pipeline in a worker thread, at most max_concurrent_asks at a
     time, and stop waiting after ask_timeout_s.
 
-    A stopped ask keeps its slot until its thread really ends, so a slow
-    model cannot be flooded by retries.
+    A stopped ask sets ``cancel_event`` so remaining LLM/SQL attempts stop
+    immediately, while keeping its slot until the worker thread exits.
+
+    ``cancel_event`` may be supplied by callers (e.g. the SSE stream endpoint)
+    so they can signal cancellation independently of the timeout mechanism.
     """
+    if auto_repair is None:
+        auto_repair = bool(getattr(s, "auto_repair", False))
     if not s.ask_slots.acquire(timeout=s.queue_wait_s):
         raise HTTPException(503, BUSY)
+    cancel_event = cancel_event if cancel_event is not None else threading.Event()
+    deadline = time.monotonic() + s.ask_timeout_s
     try:
-        future = s.ask_pool.submit(_pipeline, s, db, model, m2, question, start, n)
+        future = s.ask_pool.submit(
+            _pipeline, s, db, model, m2, question, start, n, cancel_event, deadline,
+            thread_id, parent_ask_id, mode, conversation_context, auto_repair, on_stage,
+        )
     except Exception:
         s.ask_slots.release()
         raise
@@ -215,11 +351,18 @@ def _run_fresh(s, db, model, m2, question: str, start: float, n: int | None = No
     try:
         return future.result(timeout=s.ask_timeout_s)
     except FutureTimeout:
+        cancel_event.set()
         log.warning("ask stopped after %.0f s", s.ask_timeout_s)
         raise HTTPException(504, TOO_SLOW) from None
 
 
-def _pipeline(s, db, model, m2, question: str, start: float, n: int | None = None) -> dict:
+def _pipeline(
+    s, db, model, m2, question: str, start: float, n: int | None = None,
+    cancel_event: threading.Event | None = None, deadline: float | None = None,
+    thread_id: str | None = None, parent_ask_id: str | None = None, mode: str = "auto",
+    conversation_context: str | None = None, auto_repair: bool = False,
+    on_stage: Callable[[str, str], None] | None = None,
+) -> dict:
     second = None
     if m2 is not None:
         try:
@@ -237,6 +380,13 @@ def _pipeline(s, db, model, m2, question: str, start: float, n: int | None = Non
         answer = run_ask(
             db.path, question, writer=writer, n=n or s.attempts, thresholds=s.thresholds,
             knowledge=s.store.knowledge(db.id), second_writer=second,
+            prompt_style=getattr(model, "prompt_style", "standard"),
+            allow_sample_values=bool(getattr(model, "private", False)),
+            mode=mode, conversation_context=conversation_context,
+            thread_id=thread_id, parent_ask_id=parent_ask_id,
+            auto_repair=auto_repair,
+            cancel_event=cancel_event, deadline=deadline,
+            on_stage=on_stage,
         )
     except LLMError:
         # The details (server address, error) go to the log, not to the user.
@@ -246,10 +396,12 @@ def _pipeline(s, db, model, m2, question: str, start: float, n: int | None = Non
         # Any other failure is the server's, not the question's.
         log.exception("ask failed")
         raise HTTPException(500, "Something went wrong on the server. You were not charged.") from None
+    ask_id = new_id("a")
     resp = ask_response(
-        answer, ask_id=new_id("a"), database_id=db.id, model_id=model.id,
+        answer, ask_id=ask_id, database_id=db.id, model_id=model.id,
         model_label=model.label, latency_ms=int((time.perf_counter() - start) * 1000),
         created_at=now(), tested_trust=tested_trust(s),
+        thread_id=thread_id or ask_id, parent_ask_id=parent_ask_id,
     )
     resp["cache_hit"] = False
     resp["cached_at"] = None
@@ -262,9 +414,131 @@ def _pipeline(s, db, model, m2, question: str, start: float, n: int | None = Non
     return resp
 
 
+def _sse_event(event: str, data: object) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
 @router.post("/ask")
 def ask(body: AskRequest, request: Request, user: dict = Depends(current_user)) -> dict:
-    return perform_ask(state(request), user, body.question, body.database_id, body.model)
+    return perform_ask(
+        state(request), user, body.question, body.database_id, body.model,
+        thread_id=body.thread_id, parent_ask_id=body.parent_ask_id, mode=body.mode,
+    )
+
+
+@router.post("/ask/stream")
+def ask_stream(body: AskRequest, request: Request, user: dict = Depends(current_user)) -> StreamingResponse:
+    """Stream real-time Ask stages as Server-Sent Events (stage, done, error)."""
+    s = state(request)
+
+    def _generate():
+        reserved_price = 0
+        stream_cancel = threading.Event()
+        try:
+            db, model, m2, key, reserved_price, conversation_context = _prepare_ask(
+                s, user, body.question, body.database_id, body.model, thread_id=body.thread_id
+            )
+            start = time.perf_counter()
+            cacheable = _cacheable(s, body.parent_ask_id, conversation_context, body.mode)
+            cached = s.store.cache_get(key) if cacheable else None
+            if cached is not None:
+                yield _sse_event("stage", {"stage": "cache", "detail": "Matched verified cache"})
+                resp = _cached_response(
+                    cached, body.question, start, body.thread_id, body.parent_ask_id
+                )
+                resp = _finalize_ask(
+                    s, user, db, model, body.question, resp, key, reserved_price,
+                    fresh_run=False, cacheable=cacheable,
+                )
+                yield _sse_event("done", resp)
+                return
+
+            events_q: queue.Queue[tuple[str, object]] = queue.Queue()
+
+            def _worker() -> None:
+                try:
+                    result = _run_fresh(
+                        s, db, model, m2, body.question, start,
+                        thread_id=body.thread_id, parent_ask_id=body.parent_ask_id,
+                        mode=body.mode, conversation_context=conversation_context,
+                        on_stage=lambda st, detail: events_q.put(
+                            ("stage", {"stage": st, "detail": detail})
+                        ),
+                        cancel_event=stream_cancel,
+                    )
+                    events_q.put(("result", result))
+                except BaseException as exc:  # pragma: no cover - forwarded to stream
+                    events_q.put(("exc", exc))
+
+            threading.Thread(target=_worker, daemon=True).start()
+            resp = None
+            fresh_run = True
+            while True:
+                kind, payload = events_q.get()
+                if kind == "stage":
+                    yield _sse_event("stage", payload)
+                elif kind == "exc":
+                    if not isinstance(payload, HTTPException):
+                        raise payload  # type: ignore[misc]
+                    old = _stale_fallback(s, user, db, model, m2, body.question, payload, start,
+                                          allowed=cacheable)
+                    if old is None:
+                        raise payload
+                    yield _sse_event("stage", {"stage": "cache",
+                                               "detail": "Model unavailable; showing an earlier checked answer"})
+                    resp = _cached_response(old, body.question, start, body.thread_id,
+                                            body.parent_ask_id, stale=True)
+                    fresh_run = False
+                    break
+                else:
+                    resp = payload  # type: ignore[assignment]
+                    break
+
+            resp = _finalize_ask(
+                s, user, db, model, body.question, resp, key, reserved_price,
+                fresh_run=fresh_run, cacheable=cacheable,
+            )
+            yield _sse_event("done", resp)
+        except HTTPException as exc:
+            yield _sse_event("error", {"status": exc.status_code, "detail": exc.detail})
+        except Exception:
+            log.exception("ask stream failed")
+            yield _sse_event(
+                "error",
+                {"status": 500, "detail": "Something went wrong on the server. You were not charged."},
+            )
+        finally:
+            stream_cancel.set()
+            if reserved_price:
+                s.release_credits(user["id"], reserved_price)
+
+    return StreamingResponse(
+        _generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/threads")
+def list_threads(
+    request: Request,
+    limit: int = 50,
+    database_id: str | None = None,
+    user: dict = Depends(current_user),
+) -> list[dict]:
+    s = state(request)
+    owner = None if is_admin(user) else user["id"]
+    return s.store.list_threads(min(max(limit, 1), 200), database_id, owner)
+
+
+@router.get("/threads/{thread_id}")
+def get_thread(thread_id: str, request: Request, user: dict = Depends(current_user)) -> list[dict]:
+    s = state(request)
+    owner = None if is_admin(user) else user["id"]
+    turns = s.store.list_thread_asks(thread_id, owner)
+    if not turns:
+        raise HTTPException(404, f"Unknown thread: {thread_id}")
+    return turns
 
 
 @router.get("/asks")

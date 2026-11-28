@@ -14,6 +14,9 @@ class AskRequest(BaseModel):
     database_id: str | None = None
     #: omitted: the current model from settings
     model: str | None = None
+    thread_id: str | None = None
+    parent_ask_id: str | None = None
+    mode: Literal["auto", "direct", "investigation"] = "auto"
 
 
 class FlagRequest(BaseModel):
@@ -79,6 +82,10 @@ class ActiveRequest(BaseModel):
 class SaveRequest(BaseModel):
     ask_id: str
     name: str = Field(min_length=1, max_length=200)
+
+
+class ScheduleRequest(BaseModel):
+    cadence: Literal["manual", "hourly", "daily", "weekly"]
 
 
 class SettingsIn(BaseModel):

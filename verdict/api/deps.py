@@ -26,6 +26,11 @@ def get_database(s: AppState, db_id: str, user: dict | None = None) -> Database:
 
 def run_sql(db: Database, sql: str) -> ExecutionResult:
     """Every query from the API goes through the same isolated, read-only verifier."""
+    if db.engine != "sqlite":
+        from verdict.connectors import get_connector
+
+        target = db.dsn or db.path
+        return get_connector(target, engine=db.engine).execute(sql, timeout_s=QUERY_TIMEOUT_S)
     return execute_isolated(sql, db.path, QUERY_TIMEOUT_S)
 
 

@@ -10,8 +10,22 @@ from verdict.api.deps import get_database, run_sql, state
 from verdict.api.present import json_rows, result_json
 from verdict.api.schemas import NewMeaningRequest
 from verdict.engine.knowledge import same_answer
+from verdict.engine.profiler import profile_database
+from verdict.engine.semantic import discover_metrics
 
 router = APIRouter()
+
+
+@router.get("/knowledge/suggestions")
+def suggest_metrics(database_id: str, request: Request, user: dict = Depends(current_user)) -> list[dict]:
+    """Propose canonical domain metrics and join hints from the profiled database schema."""
+    s = state(request)
+    db = get_database(s, database_id, user)
+    if db.engine != "sqlite":
+        return []
+    prof = profile_database(db.path)
+    existing = s.store.knowledge(db.id).get("meanings", [])
+    return discover_metrics(prof, existing_meanings=existing)
 
 
 @router.get("/knowledge")

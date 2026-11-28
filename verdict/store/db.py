@@ -110,9 +110,21 @@ CREATE INDEX IF NOT EXISTS ask_log_created ON ask_log(created_at);
 
 #: Columns added after the first release. Old app.db files get them on open.
 _ADDED_COLUMNS = {
-    "asks": [("user_id", "TEXT")],
+    "asks": [("user_id", "TEXT"), ("thread_id", "TEXT"), ("parent_ask_id", "TEXT")],
     "review_items": [("user_id", "TEXT")],
     "databases": [("user_id", "TEXT")],
+    "saved": [
+        ("database_id", "TEXT"),
+        ("question", "TEXT"),
+        ("analysis_mode", "TEXT NOT NULL DEFAULT 'direct'"),
+        ("cadence", "TEXT NOT NULL DEFAULT 'manual'"),
+        ("next_run_at", "TEXT"),
+        ("baseline_mean", "REAL"),
+        ("baseline_std", "REAL"),
+        ("history", "TEXT"),
+        ("anomaly_detected", "INTEGER NOT NULL DEFAULT 0"),
+        ("anomaly_detail", "TEXT"),
+    ],
 }
 
 #: Ledger kinds. "ask" and "arena" spend credits; the rest are the provider's
@@ -138,7 +150,7 @@ def _public_user(row: dict | None) -> dict | None:
     }
 
 #: Columns stored as JSON text, decoded on the way out.
-_JSON_COLS = {"response", "final_columns", "final_rows", "columns", "rows", "value"}
+_JSON_COLS = {"response", "final_columns", "final_rows", "columns", "rows", "value", "history"}
 
 
 def default_path() -> Path:
@@ -164,12 +176,14 @@ class Store:
         self.path = Path(path) if path else default_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as con, con:
+            con.execute("PRAGMA journal_mode = WAL")
             con.executescript(SCHEMA)
             for table, cols in _ADDED_COLUMNS.items():
                 have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
                 for name, typ in cols:
                     if name not in have:
                         con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
+        self.cleanup_expired_sessions()
 
     # -- plumbing ----------------------------------------------------------
 
@@ -196,6 +210,7 @@ class Store:
     def _connect(self) -> sqlite3.Connection:
         con = sqlite3.connect(self.path, timeout=10)
         con.row_factory = sqlite3.Row
+        con.execute("PRAGMA busy_timeout = 10000")
         con.execute("PRAGMA foreign_keys = ON")
         return con
 
@@ -262,12 +277,13 @@ class Store:
     def _insert_ask(con: sqlite3.Connection, response: dict, user_id: str | None) -> None:
         con.execute(
             "INSERT INTO asks (id, database_id, question, model, level, answer_text, response,"
-            " latency_ms, created_at, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " latency_ms, created_at, user_id, thread_id, parent_ask_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 response["ask_id"], response["database_id"], response["question"],
                 response["model"], response["level"], response.get("answer_text"),
                 _dump(response), int(response.get("latency_ms", 0)), response["created_at"],
-                user_id,
+                user_id, response.get("thread_id") or response["ask_id"], response.get("parent_ask_id"),
             ),
         )
         con.execute(
@@ -294,6 +310,30 @@ class Store:
                 con, user_id, "ask", -price, ask_id=response["ask_id"], question=response["question"]
             )
 
+    def _attach_review_meta(self, resp: dict) -> dict:
+        """Attach current review_id, review_status, and chosen_option to an ask response."""
+        ask_id = resp["ask_id"]
+        item = self._one(
+            "SELECT id, status, final_sql FROM review_items WHERE ask_id = ?"
+            " ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END, created_at DESC, rowid DESC LIMIT 1",
+            (ask_id,),
+        )
+        if item is not None:
+            resp["review_id"] = item["id"]
+            resp["review_status"] = item["status"]
+            chosen = resp.get("chosen_option")
+            if chosen is None and item["status"] in ("approved", "fixed") and resp.get("options"):
+                final_sql = item.get("final_sql")
+                for idx, opt in enumerate(resp["options"]):
+                    if final_sql and opt.get("sql") == final_sql:
+                        chosen = idx
+                        break
+            resp["chosen_option"] = chosen
+        else:
+            resp.setdefault("review_status", None)
+            resp.setdefault("chosen_option", None)
+        return resp
+
     def get_ask(self, ask_id: str) -> dict | None:
         row = self._one("SELECT * FROM asks WHERE id = ?", (ask_id,))
         if row is None:
@@ -301,7 +341,7 @@ class Store:
         resp = row["response"]
         resp["flagged"] = bool(row["flagged"])
         resp["flag_note"] = row["flag_note"]
-        return resp
+        return self._attach_review_meta(resp)
 
     def ask_owner(self, ask_id: str) -> tuple[bool, str | None]:
         """(exists, user_id) for one ask."""
@@ -334,6 +374,93 @@ class Store:
 
     def flag_ask(self, ask_id: str, note: str) -> None:
         self._run("UPDATE asks SET flagged = 1, flag_note = ? WHERE id = ?", (note, ask_id))
+
+    def list_thread_asks(
+        self, thread_id: str, user_id: str | None = None, limit: int = 20
+    ) -> list[dict]:
+        """Full ask responses for one analysis thread, oldest first."""
+        sql = "SELECT * FROM asks WHERE (thread_id = ? OR id = ?)"
+        args: list = [thread_id, thread_id]
+        if user_id:
+            sql += " AND user_id = ?"
+            args.append(user_id)
+        sql += " ORDER BY created_at ASC, rowid ASC LIMIT ?"
+        args.append(int(limit))
+        rows = self._all(sql, tuple(args))
+        out = []
+        for row in rows:
+            resp = row["response"]
+            resp["flagged"] = bool(row["flagged"])
+            resp["flag_note"] = row["flag_note"]
+            out.append(self._attach_review_meta(resp))
+        return out
+
+    def list_threads(
+        self, limit: int = 50, database_id: str | None = None, user_id: str | None = None
+    ) -> list[dict]:
+        """Grouped multi-turn conversation threads, newest first."""
+        conds, args = [], []
+        if database_id:
+            conds.append("database_id = ?")
+            args.append(database_id)
+        if user_id:
+            conds.append("user_id = ?")
+            args.append(user_id)
+        where = ("WHERE " + " AND ".join(conds)) if conds else ""
+        sql = f"""
+            WITH scoped AS (
+                SELECT
+                    COALESCE(thread_id, id) AS tid,
+                    database_id,
+                    question,
+                    level,
+                    answer_text,
+                    created_at,
+                    rowid AS rid
+                FROM asks
+                {where}
+            ),
+            ranked AS (
+                SELECT
+                    tid,
+                    database_id,
+                    question,
+                    level,
+                    answer_text,
+                    created_at,
+                    COUNT(*) OVER (PARTITION BY tid) AS turn_count,
+                    MAX(created_at) OVER (PARTITION BY tid) AS updated_at,
+                    ROW_NUMBER() OVER (PARTITION BY tid ORDER BY created_at ASC, rid ASC) AS rn_first,
+                    ROW_NUMBER() OVER (PARTITION BY tid ORDER BY created_at DESC, rid DESC) AS rn_last
+                FROM scoped
+            )
+            SELECT
+                f.tid AS thread_id,
+                f.database_id AS database_id,
+                f.question AS root_question,
+                l.level AS latest_level,
+                f.turn_count AS turn_count,
+                l.answer_text AS latest_answer_text,
+                f.updated_at AS updated_at
+            FROM ranked f
+            JOIN ranked l ON l.tid = f.tid AND l.rn_last = 1
+            WHERE f.rn_first = 1
+            ORDER BY f.updated_at DESC
+            LIMIT ?
+        """
+        rows = self._all(sql, (*args, int(limit)))
+        return [
+            {
+                "thread_id": r["thread_id"],
+                "database_id": r["database_id"],
+                "root_question": r["root_question"],
+                "latest_level": r["latest_level"],
+                "turn_count": int(r["turn_count"]),
+                "latest_answer_text": r["latest_answer_text"],
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
 
     def count_asks_since(self, since: str, user_id: str | None = None) -> dict[str, int]:
         sql, args = "SELECT level, COUNT(*) AS n FROM asks WHERE created_at >= ?", [since]
@@ -418,7 +545,11 @@ class Store:
             sql += " AND r.user_id = ?"
             args.append(user_id)
         rows = self._all(sql + " GROUP BY a.level", tuple(args))
-        return {r["level"]: r["n"] for r in rows}
+        counts = {"review": 0, "reject": 0}
+        for r in rows:
+            if r["level"] in counts:
+                counts[r["level"]] = r["n"]
+        return counts
 
     # -- knowledge -----------------------------------------------------------
 
@@ -606,12 +737,18 @@ class Store:
             if not active:
                 con.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
 
+    def cleanup_expired_sessions(self) -> int:
+        """Delete expired rows from ``sessions``."""
+        return self._run("DELETE FROM sessions WHERE expires_at <= ?", (now(),))
+
     def create_session(self, user_id: str, token_hash: str, ttl_hours: float) -> None:
         expires = (datetime.now(timezone.utc) + timedelta(hours=ttl_hours)).isoformat(timespec="seconds")
-        self._run(
-            "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
-            (token_hash, user_id, now(), expires),
-        )
+        with closing(self._connect()) as con, con:
+            con.execute("DELETE FROM sessions WHERE expires_at <= ?", (now(),))
+            con.execute(
+                "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (token_hash, user_id, now(), expires),
+            )
 
     def session_user(self, token_hash: str) -> dict | None:
         """The user behind a token, or None if the token is unknown or expired."""
@@ -708,25 +845,45 @@ class Store:
             for r in rows
         ]
 
-    # -- saved answers -------------------------------------------------------------
+    # -- saved answers & scheduled monitors ----------------------------------------
 
     @staticmethod
     def _saved_json(r: dict | None) -> dict | None:
         if r is None:
             return None
+        hist = r.get("history") or []
         return {
             "id": r["id"], "ask_id": r["ask_id"], "name": r["name"], "sql": r["sql"],
             "level": r["level"], "last_value": r["last_value"], "last_run_at": r["last_run_at"],
             "changed": bool(r["changed"]),
+            "database_id": r.get("database_id"),
+            "question": r.get("question"),
+            "analysis_mode": r.get("analysis_mode") or "direct",
+            "cadence": r.get("cadence") or "manual",
+            "next_run_at": r.get("next_run_at"),
+            "baseline_mean": r.get("baseline_mean"),
+            "baseline_std": r.get("baseline_std"),
+            "anomaly_detected": bool(r.get("anomaly_detected")),
+            "anomaly_detail": r.get("anomaly_detail"),
+            "history": hist if isinstance(hist, list) else [],
         }
 
     def add_saved(self, user_id: str, ask: dict, name: str) -> dict:
+        from verdict.engine.monitor import parse_numeric_text
+
         sid = new_id("s")
+        val = ask.get("answer_text")
+        num = parse_numeric_text(val)
+        init_hist = [{"at": ask["created_at"], "value": val, "numeric_value": num, "level": ask["level"]}]
+        mode = ask.get("analysis_mode") or "direct"
         self._run(
             "INSERT INTO saved (id, user_id, ask_id, name, sql, level, last_value, last_run_at,"
-            " changed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+            " changed, created_at, database_id, question, analysis_mode, cadence, next_run_at,"
+            " baseline_mean, baseline_std, history, anomaly_detected, anomaly_detail)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'manual', NULL, ?, NULL, ?, 0, NULL)",
             (sid, user_id, ask["ask_id"], name.strip(), ask.get("sql") or "", ask["level"],
-             ask.get("answer_text"), ask["created_at"], now()),
+             val, ask["created_at"], now(), ask.get("database_id"), ask.get("question"),
+             mode, num, _dump(init_hist)),
         )
         return self.get_saved(sid)
 
@@ -746,6 +903,23 @@ class Store:
             rows = self._all("SELECT * FROM saved ORDER BY created_at DESC, rowid DESC")
         return [self._saved_json(r) for r in rows]
 
+    def list_due_saved(self, user_id: str | None = None, as_of: str | None = None) -> list[dict]:
+        cutoff = as_of or now()
+        sql = "SELECT * FROM saved WHERE cadence != 'manual' AND next_run_at IS NOT NULL AND next_run_at <= ?"
+        args: list = [cutoff]
+        if user_id:
+            sql += " AND user_id = ?"
+            args.append(user_id)
+        sql += " ORDER BY next_run_at ASC"
+        return [self._saved_json(r) for r in self._all(sql, tuple(args))]
+
+    def set_saved_schedule(self, saved_id: str, cadence: str, next_run_at: str | None) -> dict | None:
+        self._run(
+            "UPDATE saved SET cadence = ?, next_run_at = ? WHERE id = ?",
+            (cadence, next_run_at, saved_id),
+        )
+        return self.get_saved(saved_id)
+
     def delete_saved(self, saved_id: str, user_id: str | None = None) -> bool:
         sql, args = "DELETE FROM saved WHERE id = ?", [saved_id]
         if user_id:
@@ -754,14 +928,31 @@ class Store:
         return self._run(sql, tuple(args)) > 0
 
     def update_saved_run(self, saved_id: str, ask: dict) -> dict | None:
-        """Point a saved answer at a fresh run, and note whether the answer changed."""
+        """Point a saved answer at a fresh run, update history, and flag anomalies."""
+        from verdict.engine.monitor import (
+            MAX_HISTORY_POINTS, compute_next_run, evaluate_anomaly, parse_numeric_text,
+        )
+
         old = self.get_saved(saved_id)
         new_value = ask.get("answer_text")
         changed = old is not None and (old["last_value"] != new_value or old["level"] != ask["level"])
+        history = list(old.get("history") or []) if old else []
+        new_num = parse_numeric_text(new_value)
+        anomaly, detail, mean, std = evaluate_anomaly(
+            history, new_value, new_num,
+            old["level"] if old else ask["level"], ask["level"], changed,
+        )
+        history.append({
+            "at": ask["created_at"], "value": new_value, "numeric_value": new_num, "level": ask["level"]
+        })
+        history = history[-MAX_HISTORY_POINTS:]
+        cadence = (old.get("cadence") or "manual") if old else "manual"
+        next_run = compute_next_run(cadence) if cadence != "manual" else None
         self._run(
             "UPDATE saved SET ask_id = ?, sql = ?, level = ?, last_value = ?, last_run_at = ?,"
-            " changed = ? WHERE id = ?",
+            " changed = ?, next_run_at = ?, baseline_mean = ?, baseline_std = ?,"
+            " history = ?, anomaly_detected = ?, anomaly_detail = ? WHERE id = ?",
             (ask["ask_id"], ask.get("sql") or "", ask["level"], new_value, ask["created_at"],
-             int(changed), saved_id),
+             int(changed), next_run, mean, std, _dump(history), int(anomaly), detail, saved_id),
         )
         return self.get_saved(saved_id)
