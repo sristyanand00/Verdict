@@ -4,6 +4,7 @@ import { AppShell } from './components/AppShell'
 import { DatabaseProvider } from './lib/database'
 import { SessionProvider } from './lib/session'
 import { useSession } from './lib/useSession'
+import { WorkspaceProvider } from './lib/workspace'
 import Account from './screens/Account'
 import Admin from './screens/Admin'
 import Arena from './screens/Arena'
@@ -36,6 +37,8 @@ function RequireAdmin({ children }: { children: ReactNode }) {
 export default function App() {
   return (
     <SessionProvider>
+      {/* above the router, so running work and drafts survive every page change */}
+      <WorkspaceProvider>
       <BrowserRouter>
         <Routes>
           <Route path="/" element={<Landing />} />
@@ -79,6 +82,7 @@ export default function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </BrowserRouter>
+      </WorkspaceProvider>
     </SessionProvider>
   )
 }

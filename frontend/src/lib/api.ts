@@ -87,8 +87,14 @@ async function request<T>(path: string, init: RequestInit = {}, json = true): Pr
 }
 
 const get = <T>(path: string) => request<T>(path)
-const post = <T>(path: string, body?: unknown) => request<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) })
-const put = <T>(path: string, body: unknown) => request<T>(path, { method: 'PUT', body: JSON.stringify(body) })
+const post = <T>(path: string, body?: unknown, signal?: AbortSignal) =>
+  request<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body), signal })
+const put = <T>(path: string, body: unknown, signal?: AbortSignal) => request<T>(path, { method: 'PUT', body: JSON.stringify(body), signal })
+
+// True when a request was stopped on purpose (Cancel, logout), not because it failed.
+export function isAbort(e: unknown): boolean {
+  return e instanceof DOMException ? e.name === 'AbortError' : e instanceof Error && e.name === 'AbortError'
+}
 const del = <T>(path: string) => request<T>(path, { method: 'DELETE' })
 const q = (v: string) => encodeURIComponent(v)
 
@@ -116,15 +122,19 @@ export const api = {
   ask: (
     question: string,
     databaseId: string,
-    opts?: { threadId?: string; parentAskId?: string; mode?: 'auto' | 'direct' | 'investigation' },
+    opts?: { threadId?: string; parentAskId?: string; mode?: 'auto' | 'direct' | 'investigation'; signal?: AbortSignal },
   ) =>
-    post<AskResponse>('/ask', {
-      question,
-      database_id: databaseId,
-      thread_id: opts?.threadId,
-      parent_ask_id: opts?.parentAskId,
-      mode: opts?.mode ?? 'auto',
-    }),
+    post<AskResponse>(
+      '/ask',
+      {
+        question,
+        database_id: databaseId,
+        thread_id: opts?.threadId,
+        parent_ask_id: opts?.parentAskId,
+        mode: opts?.mode ?? 'auto',
+      },
+      opts?.signal,
+    ),
   async askStream(
     question: string,
     databaseId: string,
@@ -133,6 +143,8 @@ export const api = {
       parentAskId?: string
       mode?: 'auto' | 'direct' | 'investigation'
       onStage?: (event: AskStageEvent) => void
+      // aborting it also stops the work on the server (the stream is closed)
+      signal?: AbortSignal
     },
   ): Promise<AskResponse> {
     const token = getToken()
@@ -153,8 +165,11 @@ export const api = {
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: payload,
+        signal: opts?.signal,
       })
-    } catch {
+    } catch (e) {
+      // A stopped request must not turn into a second, plain ask.
+      if (isAbort(e) || opts?.signal?.aborted) throw e
       return api.ask(question, databaseId, opts)
     }
     if (res.status === 404 || res.status === 405 || !res.body) {
@@ -235,7 +250,8 @@ export const api = {
   resolve: (id: string, body: ResolveBody) => post<ReviewDetail>(`/review/${q(id)}/resolve`, body),
 
   // SQL
-  runSql: (sql: string, databaseId: string) => post<SqlRunResult>('/sql/run', { database_id: databaseId, sql }),
+  runSql: (sql: string, databaseId: string, signal?: AbortSignal) =>
+    post<SqlRunResult>('/sql/run', { database_id: databaseId, sql }, signal),
 
   // databases, models, settings
   databases: () => get<DatabaseInfo[]>('/databases'),
@@ -243,10 +259,10 @@ export const api = {
   health: () => get<HealthStatus>('/health'),
   schema: (id: string) => get<DatabaseSchema>(`/databases/${q(id)}/schema`),
   profile: (id: string) => get<DatabaseProfile>(`/databases/${q(id)}/profile`),
-  upload(file: File): Promise<UploadResult> {
+  upload(file: File, signal?: AbortSignal): Promise<UploadResult> {
     const form = new FormData()
     form.append('file', file)
-    return request<UploadResult>('/databases/upload', { method: 'POST', body: form }, false)
+    return request<UploadResult>('/databases/upload', { method: 'POST', body: form, signal }, false)
   },
   models: () => get<ModelInfo[]>('/models'),
   settings: () => get<Settings>('/settings'),
@@ -259,16 +275,21 @@ export const api = {
   addMeaning: (m: { term: string; definition: string; sql_hint?: string }, databaseId: string) =>
     post<Meaning>('/knowledge/meanings', { database_id: databaseId, ...m }),
   deleteKnowledge: (kind: 'meanings' | 'examples' | 'known', id: string) => del<{ ok: true }>(`/knowledge/${kind}/${q(id)}`),
-  recheckKnown: (id: string) =>
-    post<{ ok: boolean; changed: boolean; saved_value: unknown; value_now: unknown; result: SqlRunResult }>(`/knowledge/known/${q(id)}/recheck`),
+  recheckKnown: (id: string, signal?: AbortSignal) =>
+    post<{ ok: boolean; changed: boolean; saved_value: unknown; value_now: unknown; result: SqlRunResult }>(
+      `/knowledge/known/${q(id)}/recheck`,
+      undefined,
+      signal,
+    ),
 
   // saved answers and scheduled monitors; rerun costs prices.ask
   saved: () => get<SavedItem[]>('/saved'),
   save: (askId: string, name: string) => post<SavedItem>('/saved', { ask_id: askId, name }),
   deleteSaved: (id: string) => del<{ ok: true }>(`/saved/${q(id)}`),
-  rerunSaved: (id: string) => post<SavedItem>(`/saved/${q(id)}/rerun`),
-  scheduleSaved: (id: string, cadence: MonitorCadence) => put<SavedItem>(`/saved/${q(id)}/schedule`, { cadence }),
-  checkDueMonitors: () => post<CheckDueResult>('/saved/check-due'),
+  rerunSaved: (id: string, signal?: AbortSignal) => post<SavedItem>(`/saved/${q(id)}/rerun`, undefined, signal),
+  scheduleSaved: (id: string, cadence: MonitorCadence, signal?: AbortSignal) =>
+    put<SavedItem>(`/saved/${q(id)}/schedule`, { cadence }, signal),
+  checkDueMonitors: (signal?: AbortSignal) => post<CheckDueResult>('/saved/check-due', undefined, signal),
 
   // proof pages and the Model Arena
   results: () => get<Record<string, unknown>>('/results'), // 404 until the evaluation writes results.json
@@ -276,8 +297,8 @@ export const api = {
   arenaKeys: () => get<string[]>('/arena'),
   arenaCached: (key: string) => get<unknown>(`/arena/${q(key)}`), // shape not fixed in docs/API.md yet
   // own model free, each outside model costs prices.arena_outside_model; 402 before anything runs
-  arenaRun: (question: string, models: string[], databaseId: string) =>
-    post<ArenaRunResponse>('/arena/run', { question, database_id: databaseId, models }),
+  arenaRun: (question: string, models: string[], databaseId: string, signal?: AbortSignal) =>
+    post<ArenaRunResponse>('/arena/run', { question, database_id: databaseId, models }, signal),
 }
 
 // Tell other parts of the page (review count, credits) that something changed.

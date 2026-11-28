@@ -55,10 +55,14 @@ export function DatabaseProvider({ children }: { children: ReactNode }) {
       .catch((e) => {
         if (!cancelled) setError(e instanceof Error ? e.message : 'Could not load the databases')
       })
+    // an upload finished (possibly while another page was open): load the list and the choice again
+    const onUploaded = () => void reload()
+    window.addEventListener('verdict:databases', onUploaded)
     return () => {
       cancelled = true
+      window.removeEventListener('verdict:databases', onUploaded)
     }
-  }, [])
+  }, [reload])
 
   const choose = useCallback((id: string) => {
     localStorage.setItem(KEY, id)
