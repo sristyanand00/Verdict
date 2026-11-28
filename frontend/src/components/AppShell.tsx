@@ -3,10 +3,11 @@
 // its credits. The provider (role "admin") also sees the Model Arena and Accounts pages.
 
 import { useEffect, useState } from 'react'
-import { NavLink, Outlet } from 'react-router-dom'
+import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { api } from '../lib/api'
 import { useDatabase } from '../lib/useDatabase'
 import { useSession } from '../lib/useSession'
+import { AREA_PATH, useWorkspace, type Area } from '../lib/useWorkspace'
 import type { HealthStatus } from '../lib/types'
 import { Logo } from './Logo'
 
@@ -20,6 +21,25 @@ const PAGES: { to: string; label: string }[] = [
   { to: '/knowledge', label: 'Knowledge' },
 ]
 
+// The sidebar page whose background work a path belongs to.
+function areaOf(path: string): Area | null {
+  const hit = (Object.entries(AREA_PATH) as [Area, string][]).find(([, p]) => path === p || path.startsWith(p + '/'))
+  return hit ? hit[0] : null
+}
+
+// Running: a pulsing dot. Finished while the user was on another page: a solid dot.
+function Activity({ area }: { area: Area | null }) {
+  const { running, ws } = useWorkspace()
+  if (!area) return null
+  if (running(area)) {
+    return <span className="ml-auto mr-1 h-2 w-2 shrink-0 animate-pulse rounded-full bg-accent" role="status" aria-label="Running" title="Running" />
+  }
+  if (ws.unread.includes(area)) {
+    return <span className="ml-auto mr-1 h-2 w-2 shrink-0 rounded-full bg-accent ring-2 ring-accent/30" role="status" aria-label="Finished" title="Finished while you were on another page" />
+  }
+  return null
+}
+
 const linkClass = ({ isActive }: { isActive: boolean }) =>
   `flex items-center justify-between rounded-md px-3 py-2 text-sm ${isActive ? 'bg-brand text-on-brand' : 'text-muted hover:bg-surface-2 hover:text-ink'}`
 
@@ -29,6 +49,14 @@ export function AppShell() {
   const [reviewCount, setReviewCount] = useState<number | null>(null)
   const [modelLabel, setModelLabel] = useState<string | null>(null)
   const [health, setHealth] = useState<HealthStatus | null>(null)
+  const { markSeen } = useWorkspace()
+  const { pathname } = useLocation()
+
+  // Opening a page clears its "finished" mark.
+  useEffect(() => {
+    const area = areaOf(pathname)
+    if (area) markSeen(area)
+  }, [pathname, markSeen])
 
   // the model the server uses for Ask (GET /api/settings), refreshed when settings change
   useEffect(() => {
@@ -68,6 +96,7 @@ export function AppShell() {
           {PAGES.map((p) => (
             <NavLink key={p.to} to={p.to} className={linkClass}>
               {p.label}
+              <Activity area={areaOf(p.to)} />
               {p.to === '/review' && reviewCount !== null && reviewCount > 0 && (
                 <span className="rounded-full bg-accent px-1.5 text-[0.6875rem] font-bold text-on-accent">{reviewCount}</span>
               )}
@@ -78,6 +107,7 @@ export function AppShell() {
               <div className="mx-3 my-3 h-px bg-line" />
               <NavLink to="/arena" className={linkClass}>
                 Model Arena
+                <Activity area="arena" />
               </NavLink>
               <NavLink to="/admin" className={linkClass}>
                 Accounts
