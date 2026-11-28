@@ -30,11 +30,6 @@ function arenaThree(list: ModelInfo[]): ModelInfo[] {
   return [strong, base, own].filter((m): m is ModelInfo => !!m)
 }
 
-// Example questions, only for databases we know. Other databases show none.
-const TRY: Record<string, string[]> = {
-  olist: ['How many orders were canceled?', 'Which payment type is used most often?', 'How many orders were delivered late in 2018?'],
-}
-
 // GET /api/arena/{key} is not described field by field in docs/API.md. This page shows it only
 // when it has the same shape as a live run (a "results" list); anything else is reported, not guessed.
 function asRun(x: unknown): { question?: string; results: ArenaRunResult[] } | null {
@@ -177,17 +172,6 @@ export default function Arena() {
             {running ? 'Running...' : `Run ${picked.length} ${picked.length === 1 ? 'model' : 'models'}`}
           </button>
         </div>
-        {db && TRY[db.id] && (
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
-          Try:
-          {TRY[db.id].map((t) => (
-            <button key={t} type="button" onClick={() => void start(t)} disabled={running || cannotPay} className="text-ink/80 hover:text-ink hover:underline disabled:opacity-50">
-              {t}
-            </button>
-          ))}
-        </div>
-        )}
-
         <fieldset className="mt-6">
           <legend className="text-xs text-muted">Models (up to {MAX_MODELS})</legend>
           {modelsError && <p className="mt-2 text-sm text-lv-red">{modelsError}</p>}
