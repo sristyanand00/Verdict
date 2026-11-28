@@ -38,17 +38,83 @@ TOP_EXAMPLES = 3
 #: Similar enough that the approved answer should be the same answer.
 NEAR_IDENTICAL = 0.9
 
+_TIME_RELATIVE_RE = re.compile(
+    r"\b("
+    r"today|yesterday|tomorrow|now|current|currently|"
+    r"this\s+(week|month|quarter|year)|"
+    r"last\s+(week|month|quarter|year|day|\d+\s+(days?|weeks?|months?|years?))|"
+    r"past\s+(week|month|quarter|year|\d+\s+(days?|weeks?|months?|years?))|"
+    r"previous\s+(week|month|quarter|year)|"
+    r"next\s+(week|month|quarter|year)|"
+    r"ytd|mtd|qtd|wtd|"
+    r"(year|month|quarter)\s+to\s+date|"
+    r"recent|recently|latest|so\s+far|to\s+date"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_DYNAMIC_SQL_TIME_RE = re.compile(
+    r"(\bcurrent_(date|time|timestamp)\b|\b(date|datetime|time|julianday|strftime)\s*\([^)]*'now')",
+    re.IGNORECASE,
+)
+
+
+def is_time_relative(question: str) -> bool:
+    """True if ``question`` uses relative-time wording whose answer changes over time."""
+    return bool(_TIME_RELATIVE_RE.search(question or ""))
+
+
+def _uses_dynamic_time(sql: str) -> bool:
+    return bool(_DYNAMIC_SQL_TIME_RE.search(sql or ""))
+
 
 def normalize(question: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", question.lower())).strip()
 
 
-def similarities(question: str, others: list[str]) -> list[float]:
+_SYNONYM_MAP: dict[str, str] = {
+    "sales": "revenue",
+    "income": "revenue",
+    "earnings": "revenue",
+    "turnover": "revenue",
+    "client": "customer",
+    "clients": "customer",
+    "buyer": "customer",
+    "buyers": "customer",
+    "customers": "customer",
+    "purchase": "order",
+    "purchases": "order",
+    "transaction": "order",
+    "transactions": "order",
+    "orders": "order",
+    "margin": "profit",
+    "profits": "profit",
+    "cost": "expense",
+    "costs": "expense",
+    "expenses": "expense",
+    "vendor": "seller",
+    "vendors": "seller",
+    "merchant": "seller",
+    "merchants": "seller",
+    "item": "product",
+    "items": "product",
+    "products": "product",
+    "merchandise": "product",
+}
+
+
+def _normalize_with_synonyms(text: str) -> str:
+    tokens = normalize(text).split()
+    return " ".join(_SYNONYM_MAP.get(tok, tok) for tok in tokens)
+
+
+def similarities(question: str, others: list[str], *, use_synonyms: bool = False) -> list[float]:
     """Cosine similarity of ``question`` to each of ``others``, 0.0 to 1.0."""
     if not others:
         return []
-    q = normalize(question)
-    docs = [normalize(o) for o in others]
+    norm_fn = _normalize_with_synonyms if use_synonyms else normalize
+    q = norm_fn(question)
+    docs = [norm_fn(o) for o in others]
     try:
         from sklearn.feature_extraction.text import TfidfVectorizer
         from sklearn.metrics.pairwise import cosine_similarity
@@ -67,18 +133,24 @@ def similar_examples(
     min_similarity: float = EXAMPLE_MIN_SIMILARITY,
 ) -> list[tuple[dict, float]]:
     """The approved examples most like ``question``, most similar first."""
-    sims = similarities(question, [e["question"] for e in examples])
+    sims = similarities(question, [e["question"] for e in examples], use_synonyms=True)
     ranked = sorted(zip(examples, sims), key=lambda p: -p[1])
     return [(e, s) for e, s in ranked if s >= min_similarity][:top_k]
 
 
 def matching_meanings(question: str, meanings: list[dict]) -> list[dict]:
-    """Meanings whose term appears in the question as a word (plural allowed)."""
+    """Meanings whose term appears in the question (plural or domain synonym allowed)."""
     q = normalize(question)
+    q_syn = _normalize_with_synonyms(question)
     out = []
     for m in meanings:
         term = normalize(m["term"])
-        if term and re.search(rf"\b{re.escape(term)}(s|es)?\b", q):
+        term_syn = _normalize_with_synonyms(m["term"])
+        if not term:
+            continue
+        if re.search(rf"\b{re.escape(term)}(s|es)?\b", q) or (
+            term_syn and re.search(rf"\b{re.escape(term_syn)}(s|es)?\b", q_syn)
+        ):
             out.append(m)
     return out
 
@@ -153,6 +225,8 @@ def find_conflict(
     """Check the answer against approved answers to near-identical questions.
 
     Returns (the first conflict or None, how many approved answers were compared).
+    Every near-identical approved answer is compared, also for time-relative
+    wording: skipping them could turn a Review into a Trusted.
     """
     if result is None:
         return None, 0

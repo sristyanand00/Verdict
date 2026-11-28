@@ -71,6 +71,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-schema-chars", type=int, default=DEFAULTS.max_schema_chars,
                    help="schema text limit in characters; use the same value for SFT, pass rate, GRPO and evaluation")
     p.add_argument("--checkpoint-dir", default="checkpoints")
+    p.add_argument("--reward-timeout", type=float, default=DEFAULTS.reward_timeout_s,
+                   help="seconds each SQL execution may run during reward scoring (default 5; eval uses 30)")
     p.add_argument("--num-tasks", type=int, default=None, help="use only N tasks (sampled across databases)")
     p.add_argument("--seed", type=int, default=DEFAULTS.seed)
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -169,6 +171,7 @@ def main() -> int:
         lora_alpha=args.lora_alpha,
         init_adapter=args.init_adapter,
         schemas_file=args.train_dir / "schemas.json" if args.train_dir else None,
+        reward_timeout_s=args.reward_timeout,
     )
     trainer = GRPOTrainer(config=config, db_root=db_root)
 

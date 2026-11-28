@@ -50,6 +50,8 @@ def build_checks(
     conflict: str | None,
     n_compared: int,
     second_model: tuple[Status, str],
+    sanity: object | None = None,
+    force_not_in_data: str | None = None,
 ) -> list[Check]:
     n = grouping.n_attempts
     top = grouping.top
@@ -78,8 +80,13 @@ def build_checks(
 
     # Agreement
     need = needed_for_green(n, thresholds) if n else 0
-    agreement_passed = top is not None and top.size >= need
-    if top is None:
+    agreement_passed = (top is not None and top.size >= need) and not force_not_in_data
+    if force_not_in_data:
+        checks.append(Check(
+            "agreement", "Agreement", "fail",
+            f"Rejected because the schema lacks '{force_not_in_data}' required to answer this question.",
+        ))
+    elif top is None:
         checks.append(Check("agreement", "Agreement", "fail", "No two attempts gave a usable answer."))
     else:
         status = "pass" if agreement_passed else "fail"
@@ -88,8 +95,18 @@ def build_checks(
         ))
 
     # Not empty
-    if top is None:
+    if force_not_in_data:
+        checks.append(Check(
+            "not_empty", "Not empty", "off",
+            f"Skipped value check because '{force_not_in_data}' is missing from the schema.",
+        ))
+    elif top is None:
         checks.append(Check("not_empty", "Not empty", "off", "There is no answer to check."))
+    elif getattr(top, "is_zero_filtered_count", False):
+        checks.append(Check(
+            "not_empty", "Not empty", "fail",
+            "Filtered COUNT query returned 0; check filter values for casing or spelling.",
+        ))
     elif top.is_empty_answer:
         checks.append(Check("not_empty", "Not empty", "fail", "The answer is empty or only NULL."))
     elif top.is_zero_answer:
@@ -99,7 +116,9 @@ def build_checks(
         checks.append(Check("not_empty", "Not empty", "pass", "The answer has values."))
 
     # No split
-    if split:
+    if force_not_in_data:
+        checks.append(Check("no_split", "No split", "off", "Skipped because the schema lacks required concepts."))
+    elif split:
         a, b = split
         checks.append(Check(
             "no_split", "No split", "fail",
@@ -117,7 +136,7 @@ def build_checks(
     # Matches approved answers
     if conflict:
         checks.append(Check("known_numbers", "Matches approved answers", "fail", conflict))
-    elif top is None:
+    elif force_not_in_data or top is None:
         checks.append(Check("known_numbers", "Matches approved answers", "off", "There is no answer to check."))
     elif n_compared:
         checks.append(Check(
@@ -132,4 +151,29 @@ def build_checks(
 
     status, detail = second_model
     checks.append(Check("second_model", "Second model", status, detail))
+
+    if sanity is not None:
+        if force_not_in_data:
+            checks.append(Check("sanity", "Sanity", "off", "Skipped because required schema concepts are missing."))
+        else:
+            sanity_failed = bool(
+                getattr(sanity, "should_repair", False)
+                or any(getattr(c, "status", None) == "fail" for c in getattr(sanity, "checks", ()))
+            )
+            sanity_warnings = list(getattr(sanity, "warnings", ()))
+            if sanity_failed:
+                checks.append(Check(
+                    "sanity",
+                    "Sanity",
+                    "fail",
+                    sanity_warnings[0] if sanity_warnings else "Deterministic sanity checks flagged an anomaly.",
+                ))
+            else:
+                checks.append(Check(
+                    "sanity",
+                    "Sanity",
+                    "pass",
+                    "Results passed non-empty, join fan-out, range, and grounding checks.",
+                ))
+
     return checks

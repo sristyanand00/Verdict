@@ -31,18 +31,25 @@ level.
 from __future__ import annotations
 
 import re
+import threading
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Callable, Literal
 
 from verdict.engine.ambiguity import find_split, label_meanings
 from verdict.engine.checks import Check, build_checks
-from verdict.engine.generate import CANNOT_ANSWER, Attempt, generate_attempts
+from verdict.engine.generate import CANNOT_ANSWER, Attempt, generate_attempts, missing_schema_concept
 from verdict.engine.group import AnswerGroup, Grouping, run_and_group
 from verdict.engine.knowledge import PromptKnowledge, find_conflict, pick_knowledge, same_answer
 from verdict.engine.llm import SQLWriter
-from verdict.engine.schema import describe_schema
-from verdict.engine.trust import Level, Reason, Verdict, decide, final_verdict, load_thresholds
+from verdict.engine.narrative import Narrative, build_narrative
+from verdict.engine.planner import AnalysisMode, AnalysisStep, classify_intent, run_investigation
+from verdict.engine.profiler import format_profile_for_prompt, profile_comments_by_table, profile_database
+from verdict.engine.repair import repair_if_needed
+from verdict.engine.sanity import SanityReport, check_sanity
+from verdict.engine.schema import describe_ddl, describe_schema
+from verdict.engine.trust import FinalVerdict, Level, Reason, Verdict, decide, final_verdict, load_thresholds
 
 DEFAULT_ATTEMPTS = 8
 
@@ -87,6 +94,16 @@ class Answer:
     missing: str | None = None
     tables: list[str] = field(default_factory=list)
     knowledge_used: list[str] = field(default_factory=list)
+    analysis_mode: AnalysisMode = "direct"
+    repair_attempts: int = 0
+    repair_notes: list[str] = field(default_factory=list)
+    sanity: SanityReport | None = None
+    steps: list[AnalysisStep] = field(default_factory=list)
+    narrative: Narrative | None = None
+    answer_text_override: str | None = None
+    thread_id: str | None = None
+    parent_ask_id: str | None = None
+    profile: Any = None
 
     @property
     def shown(self) -> bool:
@@ -95,8 +112,30 @@ class Answer:
 
 
 def table_names(schema: str) -> list[str]:
-    """Table names from describe_schema's ``table(col TYPE, ...)`` lines."""
-    return [line.split("(", 1)[0].strip('"') for line in schema.splitlines() if "(" in line]
+    """Table names from either compact ``table(col TYPE, ...)`` or ``CREATE TABLE`` DDL."""
+    names: list[str] = []
+    for line in schema.splitlines():
+        s = line.strip()
+        if not s or s.startswith("--"):
+            continue
+        m = re.match(r'^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"([^"]+)"|([A-Za-z_][\w]*))', s, re.IGNORECASE)
+        if m:
+            names.append(m.group(1) or m.group(2))
+        elif "(" in s and not s.upper().startswith(("PRIMARY ", "FOREIGN ", "UNIQUE ", "CHECK ", "CONSTRAINT ")):
+            names.append(s.split("(", 1)[0].strip().strip('"'))
+    return names
+
+
+def _missing_from_errors(grouping: Grouping) -> str | None:
+    """Extract missing column or table names from SQLite execution errors."""
+    found: list[str] = []
+    for r in grouping.results:
+        if r is None or r.ok or not r.error:
+            continue
+        m = re.search(r"no such (?:column|table):\s*([A-Za-z0-9_.`\"']+)", r.error, re.IGNORECASE)
+        if m:
+            found.append(m.group(1).strip("`\"'"))
+    return Counter(found).most_common(1)[0][0] if found else None
 
 
 def missing_from_replies(attempts: list[Attempt]) -> str | None:
@@ -151,12 +190,31 @@ def ask(
     thresholds: dict[str, float] | None = None,
     knowledge: dict[str, list[dict]] | None = None,
     second_writer: SQLWriter | None = None,
+    prompt_style: Literal["standard", "qwen"] = "standard",
+    allow_sample_values: bool = False,
+    mode: Literal["auto", "direct", "investigation"] = "auto",
+    conversation_context: str | None = None,
+    thread_id: str | None = None,
+    parent_ask_id: str | None = None,
+    auto_repair: bool = False,
+    diverse_prompts: bool = False,
+    profile_in_prompt: bool = False,
+    cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
+    on_stage: Callable[[str, str], None] | None = None,
 ) -> Answer:
     """Answer ``question`` from the database at ``db_path``, with a trust level.
 
     ``knowledge``: {"meanings": [...], "examples": [...], "known_numbers": [...]}
     as saved by the store. ``second_writer``: optional second model.
     """
+    def _emit(stage: str, detail: str) -> None:
+        if on_stage is not None:
+            try:
+                on_stage(stage, detail)
+            except Exception:
+                pass
+
     if not question or not question.strip():
         raise ValueError("question is empty")
     if writer is None:
@@ -166,13 +224,259 @@ def ask(
     t = thresholds or load_thresholds()
     kn = knowledge or {}
 
-    schema = describe_schema(db_path)
+    _emit("profiling", "Profiling database schema, bounds, and foreign keys")
+    profile = profile_database(db_path)
     picked: PromptKnowledge = pick_knowledge(question, kn.get("meanings", []), kn.get("examples", []))
     block = picked.prompt_block()
-    attempts = generate_attempts(writer, schema, question, n, knowledge=block)
+
+    if prompt_style == "qwen":
+        schema = describe_ddl(
+            db_path,
+            sample_rows=2 if allow_sample_values else 0,
+            profile_comments=profile_comments_by_table(profile, include_values=allow_sample_values),
+        )
+        profile_ctx = None
+    else:
+        schema = describe_schema(db_path)
+        # Off by default so the prompt stays byte-identical to the one the
+        # thresholds were calibrated on.
+        profile_ctx = (
+            format_profile_for_prompt(profile, include_values=allow_sample_values)
+            if profile_in_prompt else None
+        )
+
+    concept_gap = missing_schema_concept(
+        question,
+        schema,
+        knowledge_terms=[str(m.get("term", "")) for m in kn.get("meanings", [])],
+    )
+    if concept_gap is not None:
+        empty_grp = Grouping(n_attempts=1, groups=[], n_cannot_answer=1, n_failed=0, results=[])
+        reasons = [Reason("not_in_data", f"Schema does not include '{concept_gap}' required to answer this question.")]
+        checks = build_checks(
+            empty_grp,
+            t,
+            None,
+            None,
+            0,
+            ("off", "Not checked because the schema lacks required concepts."),
+            force_not_in_data=concept_gap,
+        )
+        return Answer(
+            question=question,
+            level="red",
+            score=0.0,
+            reason=reasons[0].text,
+            rows=(),
+            columns=(),
+            sql="",
+            schema=schema,
+            attempts=[],
+            grouping=empty_grp,
+            verdict="reject",
+            reasons=reasons,
+            checks=checks,
+            missing=concept_gap,
+            tables=table_names(schema),
+            knowledge_used=picked.used,
+            analysis_mode="direct",
+            thread_id=thread_id,
+            parent_ask_id=parent_ask_id,
+            profile=profile,
+        )
+
+    # The multi-step planner runs only when asked for. "auto" stays on the
+    # 8-attempt agreement flow, so Trusted keeps meaning "attempts agreed".
+    analysis_mode = classify_intent(question, mode) if mode == "investigation" else "direct"
+    if analysis_mode == "investigation":
+        _emit("investigating", "Planning and executing SQL + Python analytical steps")
+        inv = run_investigation(
+            db_path,
+            question,
+            profile,
+            writer=writer,
+            schema=schema,
+            knowledge_block=block,
+            conversation_context=conversation_context,
+            prompt_style=prompt_style,
+            allow_sample_values=allow_sample_values,
+            cancel_event=cancel_event,
+            deadline=deadline,
+        )
+        if inv.cannot_answer:
+            missing_concept = inv.missing or "required column or table"
+            empty_grp = Grouping(n_attempts=1, groups=[], n_cannot_answer=1, n_failed=0, results=[])
+            reasons = [Reason("not_in_data", f"Schema does not include '{missing_concept}' required to answer this question.")]
+            checks = build_checks(
+                empty_grp,
+                t,
+                None,
+                None,
+                0,
+                ("off", "Not checked because the planner abstained."),
+                force_not_in_data=missing_concept,
+            )
+            return Answer(
+                question=question,
+                level="red",
+                score=0.0,
+                reason=reasons[0].text,
+                rows=(),
+                columns=(),
+                sql="",
+                schema=schema,
+                attempts=[],
+                grouping=empty_grp,
+                verdict="reject",
+                reasons=reasons,
+                checks=checks,
+                missing=missing_concept,
+                tables=table_names(schema),
+                knowledge_used=picked.used,
+                analysis_mode="investigation",
+                thread_id=thread_id,
+                parent_ask_id=parent_ask_id,
+                profile=profile,
+            )
+        if inv.steps and inv.rows:
+            _emit("narrating", "Synthesizing verified narrative and cell citations")
+            step_dicts = [st.to_dict() for st in inv.steps]
+            nar = build_narrative(question, inv.columns, inv.rows, steps=step_dicts, analysis_mode="investigation")
+            sql_steps = [st for st in inv.steps if st.kind == "sql" and st.status == "ok"]
+            rep_res = sql_steps[0] if sql_steps else inv.steps[0]
+            sanity = check_sanity(inv.primary_sql, ExecutionResult_from_step(rep_res), db_path) if inv.primary_sql else None
+            total_steps = len(inv.steps)
+            ok_steps = [st for st in inv.steps if st.status == "ok"]
+            failed_steps = [st for st in inv.steps if st.status != "ok"]
+            has_sanity_failure = sanity is not None and (
+                sanity.should_repair or any(c.status == "fail" for c in sanity.checks)
+            )
+            if failed_steps or has_sanity_failure:
+                inv_verdict: Literal["trusted", "review", "reject"] = "review"
+                inv_level: Literal["green", "yellow", "red"] = "yellow"
+                inv_score = 0.5
+                fail_msgs = [
+                    f"Step '{st.step_id}' failed ({st.error or st.status})."
+                    for st in failed_steps
+                ]
+                if has_sanity_failure and sanity is not None and sanity.warnings:
+                    fail_msgs.append(sanity.warnings[0])
+                inv_reason = fail_msgs[0] if fail_msgs else "One or more analytical steps failed."
+                inv_reasons = [
+                    Reason("sanity" if has_sanity_failure and not failed_steps else "not_empty", msg)
+                    for msg in fail_msgs[:3]
+                ]
+            else:
+                # Every step ran, but no independent attempts were compared,
+                # so this is never Trusted: a person checks it first.
+                inv_verdict = "review"
+                inv_level = "yellow"
+                inv_score = 0.5
+                inv_reason = (
+                    f"All {total_steps} analysis steps ran. A multi-step investigation is not "
+                    "checked by agreement, so a person should check it."
+                )
+                inv_reasons = [
+                    Reason("investigation", inv_reason),
+                    Reason("not_empty", "The investigation produced findings."),
+                ]
+            sanity_row = (
+                Check(
+                    "sanity",
+                    "Sanity",
+                    "fail" if has_sanity_failure else "pass",
+                    sanity.warnings[0] if has_sanity_failure and sanity and sanity.warnings else "Primary extraction passed sanity checks.",
+                )
+                if sanity is not None
+                else Check("sanity", "Sanity", "off", "No primary SQL sanity check applicable.")
+            )
+            checks = [
+                Check("safe", "Safe", "info", "Read-only SQL extraction and AST-guarded Python sandbox."),
+                Check(
+                    "ran",
+                    "Ran",
+                    "fail" if failed_steps else "pass",
+                    f"Executed {len(ok_steps)} of {total_steps} analytical step(s) successfully.",
+                ),
+                Check("agreement", "Agreement", "info", "Multi-step investigation plan executed deterministically."),
+                Check("not_empty", "Not empty", "pass", f"Produced {len(inv.rows)} analytical finding(s)."),
+                Check("no_split", "No split", "info", "Single structured investigation plan."),
+                Check("known_numbers", "Matches approved answers", "off", "Multi-step investigation; not compared with scalar history."),
+                Check("second_model", "Second model", "off", "Off for multi-step investigation."),
+                sanity_row,
+            ]
+            empty_grp = Grouping(n_attempts=1, groups=[], n_cannot_answer=0, n_failed=len(failed_steps), results=[])
+            return Answer(
+                question=question,
+                level=inv_level,
+                score=inv_score,
+                reason=inv_reason,
+                rows=inv.rows,
+                columns=inv.columns,
+                sql=inv.primary_sql,
+                schema=schema,
+                attempts=[Attempt("sql", sql=inv.primary_sql, raw=inv.primary_sql)],
+                grouping=empty_grp,
+                verdict=inv_verdict,
+                reasons=inv_reasons,
+                checks=checks,
+                tables=table_names(schema),
+                knowledge_used=picked.used,
+                analysis_mode="investigation",
+                sanity=sanity,
+                steps=inv.steps,
+                narrative=nar,
+                answer_text_override=inv.answer_text,
+                thread_id=thread_id,
+                parent_ask_id=parent_ask_id,
+                profile=profile,
+            )
+        analysis_mode = "direct"
+
+    _emit("generating", f"Generating {n} SQL candidate(s)")
+    use_diverse = diverse_prompts and (len(profile.tables) > 1 or prompt_style != "qwen")
+    attempts = generate_attempts(
+        writer, schema, question, n, knowledge=block, style=prompt_style,
+        profile_context=profile_ctx, conversation_context=conversation_context,
+        diverse_prompts=use_diverse,
+        cancel_event=cancel_event, deadline=deadline,
+    )
+    _emit("executing", "Executing SQL queries in isolated read-only sandbox")
     grouping = run_and_group(attempts, db_path)
+    repair_attempts = 0
+    repair_notes: list[str] = []
+    sanity: SanityReport | None = None
+
+    if auto_repair:
+        if grouping.top is None or grouping.top.is_empty_answer or grouping.top.is_zero_filtered_count:
+            _emit("repairing", "Probing filter literals and repairing failed or empty SQL")
+        repaired = repair_if_needed(
+            db_path=db_path,
+            question=question,
+            writer=writer,
+            schema=schema,
+            attempts=attempts,
+            grouping=grouping,
+            knowledge_block=block,
+            profile=profile,
+            prompt_style=prompt_style,
+            allow_sample_values=allow_sample_values,
+            profile_context=profile_ctx,
+            conversation_context=conversation_context,
+            cancel_event=cancel_event,
+            deadline=deadline,
+        )
+        attempts = repaired.attempts
+        grouping = repaired.grouping
+        sanity = repaired.sanity
+        repair_attempts = repaired.repair_attempts
+        repair_notes = repaired.repair_notes
+
+    _emit("verifying", "Running sanity checks, sensitivity probe, and agreement scoring")
     decision = decide(grouping, t)
     top = grouping.top
+    if sanity is None and top is not None:
+        sanity = check_sanity(top.sqls[0], top.result, db_path)
 
     split = find_split(grouping)
     conflict, n_compared = find_conflict(
@@ -187,7 +491,39 @@ def ask(
         second_agrees, second_check = _second_opinion(second_writer, schema, question, block, db_path, top)
 
     final = final_verdict(grouping, t, split, conflict_text, second_agrees)
-    checks = build_checks(grouping, t, split, conflict_text, n_compared, second_check)
+    # Deterministic schema-coverage guard for explicit ungrounded domain concepts (e.g. "satisfaction").
+    concept_gap = missing_schema_concept(
+        question,
+        schema,
+        knowledge_terms=[str(m.get("term", "")) for m in kn.get("meanings", [])],
+        generated_sql=top.sqls[0] if top is not None else "",
+    )
+    if concept_gap is not None and not any(r.code == "not_in_data" for r in final.reasons):
+        final = FinalVerdict(
+            "reject",
+            [Reason("not_in_data", f"Schema does not include '{concept_gap}' required to answer this question.")],
+            "unanswerable",
+        )
+        options = None
+        split = None
+    # Downgrade trusted -> review if deterministic sanity check flagged join fan-out or range bounds.
+    if final.level == "trusted" and sanity is not None and sanity.should_repair and sanity.warnings:
+        final = FinalVerdict(
+            "review",
+            [Reason("sanity", sanity.warnings[0])],
+            final.agreement_level,
+        )
+
+    checks = build_checks(
+        grouping,
+        t,
+        split,
+        conflict_text,
+        n_compared,
+        second_check,
+        sanity=sanity,
+        force_not_in_data=concept_gap,
+    )
 
     options = None
     if split:
@@ -202,6 +538,32 @@ def ask(
     # answers instead, so neither is shown as "the" answer.
     show = final.level != "reject" and top is not None and not split
     not_in_data = any(r.code == "not_in_data" for r in final.reasons)
+    missing_val = (
+        (concept_gap or missing_from_replies(attempts)) if not_in_data
+        else (_missing_from_errors(grouping) if final.level == "reject" else None)
+    )
+
+    steps: list[AnalysisStep] = []
+    narrative: Narrative | None = None
+    if show and top is not None:
+        _emit("narrating", "Synthesizing verified narrative and chart spec")
+        main_step = AnalysisStep(
+            step_id="main",
+            title="Primary SQL query",
+            kind="sql",
+            sql=top.sqls[0],
+            status=top.result.status,
+            columns=top.result.columns,
+            rows=top.result.rows,
+            row_count=len(top.result.rows),
+            elapsed_ms=top.result.elapsed_ms,
+        )
+        steps = [main_step]
+        narrative = build_narrative(
+            question, top.result.columns, top.result.rows,
+            steps=[main_step.to_dict()], analysis_mode="direct",
+        )
+
     return Answer(
         question=question,
         level=decision.level,
@@ -217,7 +579,28 @@ def ask(
         reasons=final.reasons,
         checks=checks,
         options=options,
-        missing=missing_from_replies(attempts) if not_in_data else None,
+        missing=missing_val,
         tables=table_names(schema),
         knowledge_used=picked.used,
+        analysis_mode="direct",
+        repair_attempts=repair_attempts,
+        repair_notes=repair_notes,
+        sanity=sanity,
+        steps=steps,
+        narrative=narrative,
+        thread_id=thread_id,
+        parent_ask_id=parent_ask_id,
+        profile=profile,
+    )
+
+
+def ExecutionResult_from_step(st: AnalysisStep):
+    from verdict.verifier.types import ExecutionResult
+
+    return ExecutionResult(
+        status=st.status,
+        rows=st.rows,
+        columns=st.columns,
+        error=st.error,
+        elapsed_ms=st.elapsed_ms,
     )

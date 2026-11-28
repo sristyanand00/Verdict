@@ -13,16 +13,11 @@ from pathlib import Path
 
 from verdict.data.loaders import BirdTask
 from verdict.data.schema import get_schema, get_schema_cached
+from verdict.engine.generate import QWEN_SYSTEM_INSTRUCTION
 
 logger = logging.getLogger(__name__)
 
-SYSTEM_INSTRUCTION = """You are an expert SQL assistant. Given a database schema and a question, write a single SQLite SELECT query that answers the question.
-
-Rules:
-- Use ONLY the tables and columns shown in the schema
-- Return ONLY the SQL query inside a ```sql code block
-- Do not include explanations or comments
-- Make sure the query is syntactically correct"""
+SYSTEM_INSTRUCTION = QWEN_SYSTEM_INSTRUCTION
 
 
 @dataclass

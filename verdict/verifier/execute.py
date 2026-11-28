@@ -72,12 +72,16 @@ def execute_query(
                 status="timeout", error=f"deadline of {timeout_s}s exceeded", elapsed_ms=ms()
             )
         # SQLite reports a refused operation with different messages:
-        #   "not authorized"       authorizer, most actions
-        #   "authorization denied" authorizer, e.g. VACUUM
-        #   "readonly"             the read-only connection refused a write
+        #   "not authorized"          authorizer, most actions
+        #   "authorization denied"    authorizer, e.g. VACUUM
+        #   "readonly"                the read-only connection refused a write
+        #   "one statement at a time" sqlite3 refuses stacked multi-statements
         # Missing one would record an attack as an ordinary SQL error and
         # distort the audit counts.
-        denied = any(w in msg for w in ("not authorized", "authorization denied", "readonly"))
+        denied = any(
+            w in msg
+            for w in ("not authorized", "authorization denied", "readonly", "one statement at a time")
+        )
         return ExecutionResult(
             status="blocked" if denied else "error",
             error=f"{type(e).__name__}: {msg}",

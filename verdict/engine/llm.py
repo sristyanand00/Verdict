@@ -20,11 +20,12 @@ the cache off, so users always get fresh attempts.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as wait_futures
 from pathlib import Path
 from typing import Protocol
 
@@ -118,15 +119,23 @@ class GeminiWriter(_CountsTokens):
 
     # -- one call ----------------------------------------------------------
 
-    def _one(self, prompt: str, i: int) -> tuple[str, str | None]:
+    def _one(
+        self, prompt: str, i: int,
+        cancel_event: threading.Event | None = None,
+        deadline: float | None = None,
+    ) -> tuple[str, str | None]:
         """Return (reply, error). Never raises."""
+        if _is_cancelled(cancel_event, deadline):
+            return "", "cancelled"
         cache = self._cache_file(prompt, i)
         if cache is not None and cache.exists():
             return json.loads(cache.read_text(encoding="utf-8"))["reply"], None
 
         from google.genai import types
 
-        for wait in (*RETRY_WAITS_S, None):
+        for wait_s in (*RETRY_WAITS_S, None):
+            if _is_cancelled(cancel_event, deadline):
+                return "", "cancelled"
             try:
                 resp = self._client.models.generate_content(
                     model=self.model,
@@ -142,27 +151,119 @@ class GeminiWriter(_CountsTokens):
             except Exception as e:  # network, quota, safety block
                 err = f"{type(e).__name__}: {e}"
                 # Only "too many requests" and "server busy" are worth waiting for.
-                if wait is None or not any(code in err for code in ("429", "503")):
+                if wait_s is None or not any(code in err for code in ("429", "503")):
                     return "", err
-                time.sleep(wait)
+                sleep_s = float(wait_s)
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return "", "timed out"
+                    sleep_s = min(sleep_s, remaining)
+                if cancel_event is not None:
+                    if cancel_event.wait(sleep_s):
+                        return "", "cancelled"
+                else:
+                    time.sleep(sleep_s)
 
         if cache is not None:
             cache.parent.mkdir(parents=True, exist_ok=True)
             cache.write_text(json.dumps({"model": self.model, "reply": reply}), encoding="utf-8")
         return reply, None
 
-    def write(self, prompt: str, n: int) -> list[str]:
-        self._reset_usage()
-        # The n calls are independent, so they run at the same time.
-        with ThreadPoolExecutor(max_workers=min(n, self.max_parallel)) as pool:
-            results = list(pool.map(lambda i: self._one(prompt, i), range(n)))
+    def write(
+        self,
+        prompt: str,
+        n: int,
+        cancel_event: threading.Event | None = None,
+        deadline: float | None = None,
+    ) -> list[str]:
+        return self.write_batch([prompt] * n, cancel_event=cancel_event, deadline=deadline)
 
+    def write_batch(
+        self,
+        prompts: list[str],
+        cancel_event: threading.Event | None = None,
+        deadline: float | None = None,
+    ) -> list[str]:
+        self._reset_usage()
+        n = len(prompts)
+        results = _run_parallel_attempts(
+            n, self.max_parallel,
+            lambda i: _call_one(self._one, prompts[i], i, cancel_event=cancel_event, deadline=deadline),
+            cancel_event=cancel_event, deadline=deadline,
+        )
         errors = [err for _, err in results if err]
         # A failed call counts against agreement. If most calls failed, the
         # trust level would describe the API outage, not the answer, so stop.
         if len(errors) > n // 2:
             raise LLMError(f"{len(errors)} of {n} Gemini calls failed; first error: {errors[0][:300]}")
         return [reply for reply, _ in results]
+
+
+def _is_cancelled(cancel_event: threading.Event | None, deadline: float | None) -> bool:
+    if cancel_event is not None and cancel_event.is_set():
+        return True
+    if deadline is not None and time.monotonic() >= deadline:
+        return True
+    return False
+
+
+def _call_one(one_fn, *args, cancel_event: threading.Event | None, deadline: float | None):
+    """Invoke ``_one`` passing cancel/deadline only when supported (test fakes may omit them)."""
+    params = inspect.signature(one_fn).parameters
+    kwargs = {}
+    if "cancel_event" in params:
+        kwargs["cancel_event"] = cancel_event
+    if "deadline" in params:
+        kwargs["deadline"] = deadline
+    return one_fn(*args, **kwargs)
+
+
+def _run_parallel_attempts(
+    n: int,
+    max_parallel: int,
+    fn,
+    cancel_event: threading.Event | None = None,
+    deadline: float | None = None,
+) -> list[tuple[str, str | None]]:
+    """Run ``n`` attempts up to ``max_parallel`` at a time, stopping early on cancel/deadline."""
+    if n <= 0:
+        return []
+    workers = max(1, min(n, max_parallel))
+    if workers == 1:
+        out: list[tuple[str, str | None]] = []
+        for i in range(n):
+            if _is_cancelled(cancel_event, deadline):
+                raise LLMError("Request cancelled or timed out before completing attempts.")
+            out.append(fn(i))
+        return out
+
+    pool = ThreadPoolExecutor(max_workers=workers)
+    results: list[tuple[str, str | None]] = [("", "not started")] * n
+    next_idx = 0
+    in_flight: dict = {}
+    try:
+        while next_idx < n or in_flight:
+            if _is_cancelled(cancel_event, deadline):
+                for fut in in_flight:
+                    fut.cancel()
+                raise LLMError("Request cancelled or timed out before completing attempts.")
+            while next_idx < n and len(in_flight) < workers:
+                if _is_cancelled(cancel_event, deadline):
+                    for fut in in_flight:
+                        fut.cancel()
+                    raise LLMError("Request cancelled or timed out before completing attempts.")
+                fut = pool.submit(fn, next_idx)
+                in_flight[fut] = next_idx
+                next_idx += 1
+            if in_flight:
+                done, _ = wait_futures(in_flight.keys(), timeout=0.25, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    idx = in_flight.pop(fut)
+                    results[idx] = fut.result()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    return results
 
 
 class OpenAICompatWriter(_CountsTokens):
@@ -208,10 +309,25 @@ class OpenAICompatWriter(_CountsTokens):
             h["Authorization"] = f"Bearer {self.api_key}"
         return h
 
-    def _one(self, prompt: str) -> tuple[str, str | None]:
+    def _one(
+        self,
+        prompt: str,
+        cancel_event: threading.Event | None = None,
+        deadline: float | None = None,
+    ) -> tuple[str, str | None]:
         """Return (reply, error). Never raises."""
         import urllib.error
         import urllib.request
+
+        if _is_cancelled(cancel_event, deadline):
+            return "", "cancelled"
+
+        timeout = self.timeout_s
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return "", "timed out"
+            timeout = min(timeout, max(0.2, remaining))
 
         messages = [{"role": "user", "content": prompt}]
         if self.system_prompt:
@@ -226,7 +342,7 @@ class OpenAICompatWriter(_CountsTokens):
             f"{self.base_url}/chat/completions", data=body, headers=self._headers(), method="POST"
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             usage = data.get("usage") or {}
             self._add_usage(usage.get("prompt_tokens"), usage.get("completion_tokens"))
@@ -237,10 +353,28 @@ class OpenAICompatWriter(_CountsTokens):
         except Exception as e:  # connection refused, timeout, bad JSON
             return "", f"{type(e).__name__}: {e}"
 
-    def write(self, prompt: str, n: int) -> list[str]:
+    def write(
+        self,
+        prompt: str,
+        n: int,
+        cancel_event: threading.Event | None = None,
+        deadline: float | None = None,
+    ) -> list[str]:
+        return self.write_batch([prompt] * n, cancel_event=cancel_event, deadline=deadline)
+
+    def write_batch(
+        self,
+        prompts: list[str],
+        cancel_event: threading.Event | None = None,
+        deadline: float | None = None,
+    ) -> list[str]:
         self._reset_usage()
-        with ThreadPoolExecutor(max_workers=max(1, min(n, self.max_parallel))) as pool:
-            results = list(pool.map(lambda _: self._one(prompt), range(n)))
+        n = len(prompts)
+        results = _run_parallel_attempts(
+            n, self.max_parallel,
+            lambda i: _call_one(self._one, prompts[i], cancel_event=cancel_event, deadline=deadline),
+            cancel_event=cancel_event, deadline=deadline,
+        )
 
         errors = [err for _, err in results if err]
         # Same rule as GeminiWriter: if most calls failed, the problem is the

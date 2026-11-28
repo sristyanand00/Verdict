@@ -62,3 +62,56 @@ def describe_schema(db_path: str | Path) -> str:
             lines.append(f"{_quote(table)}({', '.join(parts)})")
 
     return "\n".join(lines)
+
+
+def describe_ddl(
+    db_path: str | Path,
+    sample_rows: int = 0,
+    profile_comments: dict[str, list[str]] | None = None,
+) -> str:
+    """Return CREATE TABLE DDL statements for every table (aligned with training).
+
+    ``sample_rows`` and ``profile_comments`` must only be non-empty for private
+    local models (never for external cloud APIs).
+    """
+    db_path = Path(db_path)
+    if not db_path.is_file():
+        raise FileNotFoundError(f"database not found: {db_path}")
+
+    with closing(sqlite3.connect(read_only_uri(db_path, immutable=False), uri=True)) as con:
+        tables = con.execute(
+            "SELECT name, sql FROM sqlite_master "
+            "WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        ).fetchall()
+        if not tables:
+            raise ValueError(f"database has no tables: {db_path.name}")
+
+        parts: list[str] = []
+        for name, create_sql in tables:
+            stmt = (create_sql or "").strip()
+            if stmt and not stmt.endswith(";"):
+                stmt += ";"
+            if not stmt:
+                cols = con.execute(f"PRAGMA table_info({_quote(name)})").fetchall()
+                col_defs = ", ".join(f"{_quote(c[1])} {c[2] or 'TEXT'}".strip() for c in cols)
+                stmt = f"CREATE TABLE {_quote(name)} ({col_defs});"
+            parts.append(stmt)
+
+            if profile_comments and name in profile_comments:
+                parts.extend(profile_comments[name])
+
+            if sample_rows > 0:
+                try:
+                    rows = con.execute(
+                        f"SELECT * FROM {_quote(name)} LIMIT ?", (sample_rows,)
+                    ).fetchall()
+                except sqlite3.Error:
+                    rows = []
+                if rows:
+                    parts.append("-- Sample rows:")
+                    parts.extend(f"-- {row}" for row in rows)
+                else:
+                    parts.append("-- (empty table)")
+            parts.append("")
+
+    return "\n".join(parts).strip()

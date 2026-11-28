@@ -46,6 +46,18 @@ def find_split(grouping: Grouping) -> list[AnswerGroup] | None:
     return None
 
 
+def _flatten_and(cond) -> list:
+    from sqlglot import exp
+
+    if cond is None:
+        return []
+    if isinstance(cond, exp.And):
+        return _flatten_and(cond.left) + _flatten_and(cond.right)
+    if isinstance(cond, exp.Paren):
+        return _flatten_and(cond.this) if isinstance(cond.this, exp.And) else [cond]
+    return [cond]
+
+
 def _features(sql: str) -> dict[str, set[str]] | None:
     """The parts of a query worth naming in a label. None if it cannot be read."""
     try:
@@ -61,49 +73,135 @@ def _features(sql: str) -> dict[str, set[str]] | None:
     columns = {c.name for c in tree.find_all(exp.Column) if c.name}
     conditions: set[str] = set()
     for where in tree.find_all(exp.Where):
-        cond = where.this
-        parts = list(cond.flatten()) if isinstance(cond, exp.And) else [cond]
-        for p in parts:
+        for p in _flatten_and(where.this):
             conditions.add(p.sql(dialect="sqlite"))
+
+    having: set[str] = set()
+    for hav in tree.find_all(exp.Having):
+        for p in _flatten_and(hav.this):
+            having.add(p.sql(dialect="sqlite"))
+
     functions = {f.key.upper() for f in tree.find_all(exp.AggFunc)}
     if any(d for d in tree.find_all(exp.Distinct)):
         functions.add("DISTINCT")
-    return {"columns": columns, "conditions": conditions, "functions": functions}
+
+    joins: set[str] = set()
+    for j in tree.find_all(exp.Join):
+        side = (j.side or "").upper()
+        kind = (j.kind or "").upper()
+        jtype = f"{side} JOIN" if side else (f"{kind} JOIN" if kind else "INNER JOIN")
+        target = j.this.name if isinstance(j.this, exp.Table) and j.this.name else ""
+        joins.add(f"{jtype} {target}".strip())
+
+    group_by = {
+        g.sql(dialect="sqlite")
+        for grp in tree.find_all(exp.Group)
+        for g in grp.expressions
+    }
+    limits = {
+        lim.expression.sql(dialect="sqlite")
+        for lim in tree.find_all(exp.Limit)
+        if lim.expression is not None
+    }
+    arith_types = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Mod, exp.Case)
+    expressions = {e.sql(dialect="sqlite") for e in tree.find_all(*arith_types)}
+    order_by = {
+        o.sql(dialect="sqlite")
+        for ord_node in tree.find_all(exp.Order)
+        for o in ord_node.expressions
+    }
+
+    return {
+        "columns": columns,
+        "conditions": conditions,
+        "having": having,
+        "functions": functions,
+        "joins": joins,
+        "group_by": group_by,
+        "limits": limits,
+        "expressions": expressions,
+        "order_by": order_by,
+    }
 
 
-def _extra(own: dict[str, set[str]], other: dict[str, set[str]]) -> tuple[list, list, list]:
-    """(columns, conditions, functions) that ``own`` has and ``other`` does not."""
+def _extra(own: dict[str, set[str]], other: dict[str, set[str]]) -> dict[str, list[str]]:
+    """Features that ``own`` has and ``other`` does not."""
     conds = sorted(own["conditions"] - other["conditions"])
-    # A condition already names its columns; do not name them twice.
-    cond_text = " ".join(conds).lower()
-    cols = sorted(c for c in own["columns"] - other["columns"] if c.lower() not in cond_text)
+    having = sorted(own["having"] - other["having"])
+    joins = sorted(own["joins"] - other["joins"])
+    group_by = sorted(own["group_by"] - other["group_by"])
+    limits = sorted(own["limits"] - other["limits"])
+    # A condition/having/group_by already names its columns; do not name them twice.
+    mentioned = " ".join(conds + having + group_by).lower()
+    cols = sorted(c for c in own["columns"] - other["columns"] if c.lower() not in mentioned)
     funcs = sorted(own["functions"] - other["functions"])
-    return cols, conds, funcs
+    # Only surface arithmetic expressions if no simpler column/filter/clause difference exists.
+    exprs: list[str] = []
+    if not (cols or conds or having or funcs or joins or group_by or limits):
+        exprs = sorted(own["expressions"] - other["expressions"])
+    orders: list[str] = []
+    if not (cols or conds or having or funcs or joins or group_by or limits or exprs):
+        orders = sorted(own["order_by"] - other["order_by"])
+    return {
+        "columns": cols,
+        "conditions": conds,
+        "having": having,
+        "functions": funcs,
+        "joins": joins,
+        "group_by": group_by,
+        "limits": limits,
+        "expressions": exprs,
+        "order_by": orders,
+    }
 
 
 def _describe(own: dict[str, set[str]], other: dict[str, set[str]]) -> list[str]:
     """Plain phrases for what ``own`` has and ``other`` does not."""
-    cols, conds, funcs = _extra(own, other)
+    d = _extra(own, other)
     parts = []
-    if cols:
-        parts.append("uses " + ", ".join(cols))
-    if conds:
-        parts.append("only where " + " and ".join(conds))
-    if funcs:
-        parts.append("with " + ", ".join(funcs))
+    if d["columns"]:
+        parts.append("uses " + ", ".join(d["columns"]))
+    if d["joins"]:
+        parts.append("uses " + ", ".join(d["joins"]))
+    if d["conditions"]:
+        parts.append("only where " + " and ".join(d["conditions"]))
+    if d["group_by"]:
+        parts.append("grouped by " + ", ".join(d["group_by"]))
+    if d["having"]:
+        parts.append("having " + " and ".join(d["having"]))
+    if d["functions"]:
+        parts.append("with " + ", ".join(d["functions"]))
+    if d["limits"]:
+        parts.append("limit " + ", ".join(d["limits"]))
+    if d["expressions"]:
+        parts.append("uses " + ", ".join(d["expressions"]))
+    if d["order_by"]:
+        parts.append("ordered by " + ", ".join(d["order_by"]))
     return parts
 
 
 def _describe_missing(own: dict[str, set[str]], other: dict[str, set[str]]) -> list[str]:
     """Plain phrases for the query that lacks what ``own`` has."""
-    cols, conds, funcs = _extra(own, other)
+    d = _extra(own, other)
     parts = []
-    if cols:
-        parts.append("without " + ", ".join(cols))
-    if conds:
-        parts.append("does not filter on " + " and ".join(conds))
-    if funcs:
-        parts.append("without " + ", ".join(funcs))
+    if d["columns"]:
+        parts.append("without " + ", ".join(d["columns"]))
+    if d["joins"]:
+        parts.append("without " + ", ".join(d["joins"]))
+    if d["conditions"]:
+        parts.append("does not filter on " + " and ".join(d["conditions"]))
+    if d["group_by"]:
+        parts.append("not grouped by " + ", ".join(d["group_by"]))
+    if d["having"]:
+        parts.append("without having " + " and ".join(d["having"]))
+    if d["functions"]:
+        parts.append("without " + ", ".join(d["functions"]))
+    if d["limits"]:
+        parts.append("without limit " + ", ".join(d["limits"]))
+    if d["expressions"]:
+        parts.append("without " + ", ".join(d["expressions"]))
+    if d["order_by"]:
+        parts.append("not ordered by " + ", ".join(d["order_by"]))
     return parts
 
 

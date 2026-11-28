@@ -21,6 +21,8 @@ app = [
     "uvicorn>=0.29",
     "python-multipart>=0.0.9",
     "scikit-learn>=1.4",
+    "numpy>=1.24.0",
+    "scipy>=1.11.0",
     # Password hashing for analyst and provider accounts.
     "bcrypt>=4.1",
     # CPU, memory and disk figures for the provider's statistics page.
@@ -39,6 +41,12 @@ dev = [
     "pytest>=8.0",
     # FastAPI's TestClient runs on httpx.
     "httpx>=0.27",
+]
+duckdb = [
+    "duckdb>=1.0",
+]
+postgres = [
+    "psycopg[binary]>=3.1",
 ]
 
 [build-system]

@@ -57,11 +57,42 @@ class AnswerGroup:
         return len(self.members)
 
     @property
+    def is_zero_filtered_count(self) -> bool:
+        """True when a filtered COUNT/TOTAL query returned 0 (likely literal mismatch)."""
+        rows = self.result.rows
+        if not rows or len(rows) != 1:
+            return False
+        if not all(not isinstance(v, bool) and isinstance(v, (int, float)) and v == 0 for v in rows[0]):
+            return False
+        for sql in self.sqls:
+            try:
+                import sqlglot
+                from sqlglot import exp
+
+                tree = sqlglot.parse_one(sql, read="sqlite")
+            except Exception:
+                continue
+            if tree is None:
+                continue
+            has_filter = tree.find(exp.Where) is not None or tree.find(exp.Having) is not None
+            if not has_filter:
+                continue
+            has_count = tree.find(exp.Count) is not None or any(
+                isinstance(fn, exp.Anonymous) and str(fn.this).upper() == "TOTAL"
+                for fn in tree.find_all(exp.Anonymous)
+            )
+            if has_count:
+                return True
+        return False
+
+    @property
     def is_empty_answer(self) -> bool:
         """True when the answer says nothing: no rows, or only NULLs.
 
         SUM over zero matching rows returns one row holding NULL, so a filter
         on a misspelled value ("pune" instead of "Pune") looks like this.
+        A 0 from COUNT is handled by is_zero_answer, which keeps the agreement
+        level used for calibration unchanged.
         """
         rows = self.result.rows
         return not rows or all(v is None for row in rows for v in row)
@@ -104,6 +135,39 @@ def _same_answer(a: AnswerGroup, sql: str, result: ExecutionResult) -> bool:
     return compare_results(result, a.result, order_sql).verdict == "correct"
 
 
+def group_from_results(
+    attempts: list[Attempt], results: list[ExecutionResult | None]
+) -> Grouping:
+    """Group pre-executed SQL attempt results without re-running SQLite."""
+    groups: list[AnswerGroup] = []
+    n_failed = sum(1 for a in attempts if a.kind == "empty")
+    for i, a in enumerate(attempts):
+        if a.kind != "sql":
+            continue
+        r = results[i]
+        if r is None or not r.ok:
+            n_failed += 1
+            continue
+        for g in groups:
+            if _same_answer(g, a.sql, r):
+                g.members.append(i)
+                g.sqls.append(a.sql)
+                break
+        else:
+            groups.append(AnswerGroup(result=r, members=[i], sqls=[a.sql]))
+
+    # Largest group first; on a tie the group seen first wins, which keeps
+    # the output stable for the same input.
+    groups.sort(key=lambda g: -g.size)
+    return Grouping(
+        n_attempts=len(attempts),
+        groups=groups,
+        n_cannot_answer=sum(1 for a in attempts if a.kind == "cannot_answer"),
+        n_failed=n_failed,
+        results=results,
+    )
+
+
 def run_and_group(
     attempts: list[Attempt], db_path: str | Path, timeout_s: float = QUERY_TIMEOUT_S
 ) -> Grouping:
@@ -119,28 +183,4 @@ def run_and_group(
     for i, r in zip(sql_idx, ran):
         results[i] = r
 
-    groups: list[AnswerGroup] = []
-    n_failed = sum(1 for a in attempts if a.kind == "empty")
-    for i in sql_idx:
-        r = results[i]
-        if not r.ok:
-            n_failed += 1
-            continue
-        for g in groups:
-            if _same_answer(g, attempts[i].sql, r):
-                g.members.append(i)
-                g.sqls.append(attempts[i].sql)
-                break
-        else:
-            groups.append(AnswerGroup(result=r, members=[i], sqls=[attempts[i].sql]))
-
-    # Largest group first; on a tie the group seen first wins, which keeps
-    # the output stable for the same input.
-    groups.sort(key=lambda g: -g.size)
-    return Grouping(
-        n_attempts=len(attempts),
-        groups=groups,
-        n_cannot_answer=sum(1 for a in attempts if a.kind == "cannot_answer"),
-        n_failed=n_failed,
-        results=results,
-    )
+    return group_from_results(attempts, results)

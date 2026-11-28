@@ -3,6 +3,7 @@
 Accepted inputs:
   * CSV               -> one table, named after the file
   * Excel (.xlsx)     -> one table per non-empty sheet, named after the sheet
+  * Parquet (.parquet)-> one table, named after the file
   * SQLite            -> copied as-is
 
 Every upload becomes a new file in the uploads folder, so the original is never
@@ -27,6 +28,7 @@ from pathlib import Path
 import pandas as pd
 
 from verdict.config import uploads_root
+from verdict.verifier.safety import read_only_uri
 
 #: Largest upload accepted. Big enough for a real business spreadsheet, small
 #: enough that the free-tier backend does not run out of memory.
@@ -35,6 +37,7 @@ MAX_BYTES = 50 * 1024 * 1024
 CSV_EXTS = {".csv"}
 EXCEL_EXTS = {".xlsx", ".xlsm"}
 SQLITE_EXTS = {".sqlite", ".sqlite3", ".db"}
+PARQUET_EXTS = {".parquet"}
 
 #: Encodings tried in order. utf-8-sig drops the BOM Excel adds when it saves
 #: CSV; cp1252 covers files saved by older Windows tools.
@@ -124,6 +127,27 @@ def _read_excel(path: Path) -> dict[str, pd.DataFrame]:
         raise IngestError(f"Could not read {path.name} as an Excel file: {e}") from None
 
 
+def _read_parquet(path: Path) -> pd.DataFrame:
+    try:
+        return pd.read_parquet(path)
+    except ImportError:
+        try:
+            import duckdb
+
+            escaped = str(path.resolve()).replace("'", "''")
+            con = duckdb.connect(database=":memory:")
+            try:
+                return con.execute(f"SELECT * FROM read_parquet('{escaped}')").df()
+            finally:
+                con.close()
+        except Exception as e:
+            raise IngestError(
+                f"Could not read {path.name} as a Parquet file (install pyarrow or duckdb): {e}"
+            ) from None
+    except Exception as e:
+        raise IngestError(f"Could not read {path.name} as a Parquet file: {e}") from None
+
+
 def _write_tables(frames: dict[str, pd.DataFrame], db_path: Path) -> IngestResult:
     """Clean the names and write each non-empty frame as a table."""
     frames = {k: v for k, v in frames.items() if not v.dropna(how="all").empty}
@@ -156,20 +180,25 @@ def _copy_sqlite(src: Path, db_path: Path) -> IngestResult:
             raise IngestError(f"{src.name} is not a SQLite database.")
     shutil.copyfile(src, db_path)
 
-    con = sqlite3.connect(db_path)
+    con = sqlite3.connect(read_only_uri(db_path, immutable=False), uri=True)
     try:
         names = [r[0] for r in con.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
         )]
-        tables = {n: con.execute(f'SELECT COUNT(*) FROM "{n}"').fetchone()[0] for n in names}
-        columns = {
-            n: {row[1]: row[1] for row in con.execute(f'PRAGMA table_info("{n}")')}
-            for n in names
-        }
+        tables: dict[str, int] = {}
+        columns: dict[str, dict[str, str]] = {}
+        for n in names:
+            quoted = '"' + n.replace('"', '""') + '"'
+            tables[n] = con.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()[0]
+            columns[n] = {row[1]: row[1] for row in con.execute(f"PRAGMA table_info({quoted})")}
+    except sqlite3.Error as e:
+        con.close()
+        db_path.unlink(missing_ok=True)
+        raise IngestError(f"{src.name} could not be read as a SQLite database: {e}") from None
     finally:
         con.close()
     if not tables:
-        db_path.unlink()
+        db_path.unlink(missing_ok=True)
         raise IngestError(f"{src.name} has no tables.")
     return IngestResult(db_path=db_path, tables=tables, columns=columns)
 
@@ -197,6 +226,8 @@ def ingest(src: str | Path, out_dir: str | Path | None = None) -> IngestResult:
             return _write_tables({src.stem: _read_csv(src)}, db_path)
         if ext in EXCEL_EXTS:
             return _write_tables(_read_excel(src), db_path)
+        if ext in PARQUET_EXTS:
+            return _write_tables({src.stem: _read_parquet(src)}, db_path)
         if ext in SQLITE_EXTS:
             return _copy_sqlite(src, db_path)
     except IngestError:
@@ -204,4 +235,4 @@ def ingest(src: str | Path, out_dir: str | Path | None = None) -> IngestResult:
         raise
     if ext == ".xls":
         raise IngestError("Old .xls files are not supported. Save the file as .xlsx and upload again.")
-    raise IngestError(f"Unsupported file type '{ext}'. Upload a CSV, Excel (.xlsx) or SQLite file.")
+    raise IngestError(f"Unsupported file type '{ext}'. Upload a CSV, Excel (.xlsx), Parquet or SQLite file.")
