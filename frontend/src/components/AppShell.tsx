@@ -5,8 +5,9 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { api } from '../lib/api'
-import { useDatabase } from '../lib/database'
-import { useSession } from '../lib/session'
+import { useDatabase } from '../lib/useDatabase'
+import { useSession } from '../lib/useSession'
+import type { HealthStatus } from '../lib/types'
 import { Logo } from './Logo'
 
 const PAGES: { to: string; label: string }[] = [
@@ -27,21 +28,32 @@ export function AppShell() {
   const { current, databases } = useDatabase()
   const [reviewCount, setReviewCount] = useState<number | null>(null)
   const [modelLabel, setModelLabel] = useState<string | null>(null)
+  const [health, setHealth] = useState<HealthStatus | null>(null)
 
-  // the model the server uses for Ask (GET /api/settings), shown by its label from GET /api/models
+  // the model the server uses for Ask (GET /api/settings), refreshed when settings change
   useEffect(() => {
-    Promise.all([api.settings(), api.models()])
-      .then(([s, models]) => setModelLabel(models.find((m) => m.id === s.model)?.label ?? s.model))
-      .catch(() => setModelLabel(null))
+    const loadModel = () =>
+      Promise.all([api.settings(), api.models(), api.health().catch(() => null)])
+        .then(([s, models, h]) => {
+          setModelLabel(models.find((m) => m.id === s.model)?.label ?? s.model)
+          setHealth(h)
+        })
+        .catch(() => {
+          setModelLabel(null)
+          setHealth(null)
+        })
+    void loadModel()
+    window.addEventListener('verdict:changed', loadModel)
+    return () => window.removeEventListener('verdict:changed', loadModel)
   }, [])
 
   useEffect(() => {
     const load = () =>
       api
         .reviewList('open')
-        .then((d) => setReviewCount(d.open_counts.review + d.open_counts.reject + d.items.filter((i) => i.level === 'trusted').length))
+        .then((d) => setReviewCount((d.open_counts.review ?? 0) + (d.open_counts.reject ?? 0) + d.items.filter((i) => i.level === 'trusted').length))
         .catch(() => setReviewCount(null))
-    load()
+    void load()
     window.addEventListener('verdict:changed', load)
     return () => window.removeEventListener('verdict:changed', load)
   }, [])
@@ -81,6 +93,23 @@ export function AppShell() {
           {modelLabel && (
             <div className="mt-0.5 truncate" title={modelLabel}>
               Model <span className="text-ink">{modelLabel}</span>
+            </div>
+          )}
+          {health && (
+            <div className="mt-1.5 flex items-center gap-1.5 text-[0.7rem]" title="Server health status">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  health.ok && Object.values(health.models).some(Boolean)
+                    ? 'bg-lv-green'
+                    : health.app_db
+                      ? 'bg-lv-yellow'
+                      : 'bg-lv-red'
+                }`}
+              />
+              <span>
+                {Object.values(health.databases).filter(Boolean).length} DBs |{' '}
+                {Object.values(health.models).some(Boolean) ? 'Model online' : 'Model offline'}
+              </span>
             </div>
           )}
         </div>

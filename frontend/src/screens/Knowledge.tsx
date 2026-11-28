@@ -9,11 +9,11 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { DatabasePicker } from '../components/DatabasePicker'
 import { SqlBlock } from '../components/ResultTable'
 import { api } from '../lib/api'
-import { useDatabase } from '../lib/database'
+import { useDatabase } from '../lib/useDatabase'
 import { describeError } from '../lib/errors'
 import { formatCell, formatDate } from '../lib/format'
-import { useSession } from '../lib/session'
-import type { Knowledge as KnowledgeData } from '../lib/types'
+import { useSession } from '../lib/useSession'
+import type { Knowledge as KnowledgeData, MeaningSuggestion } from '../lib/types'
 
 type Mode = 'meanings' | 'learned'
 
@@ -21,21 +21,63 @@ export default function Knowledge({ mode }: { mode: Mode }) {
   const { me } = useSession()
   const { current: db, databases } = useDatabase()
   const isAdmin = me?.user.role === 'admin'
-  const [data, setData] = useState<KnowledgeData | null>(null)
+  const [loaded, setLoaded] = useState<{ dbId: string; knowledge: KnowledgeData } | null>(null)
+  const [suggestions, setSuggestions] = useState<MeaningSuggestion[]>([])
+  const [savingTerm, setSavingTerm] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [reloadTick, setReloadTick] = useState(0)
 
-  const load = useCallback(() => {
+  const data = loaded && db && loaded.dbId === db.id ? loaded.knowledge : null
+  const load = useCallback(() => setReloadTick((n) => n + 1), [])
+
+  useEffect(() => {
     if (!db) return
-    setData(null)
-    setError(null)
+    let cancelled = false
     api
       .knowledge(db.id)
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : 'Could not load the knowledge'))
-  }, [db])
+      .then((knowledge) => {
+        if (!cancelled) {
+          setLoaded({ dbId: db.id, knowledge })
+          setError(null)
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : 'Could not load the knowledge')
+      })
+    if (mode === 'meanings') {
+      api
+        .knowledgeSuggestions(db.id)
+        .then((s) => {
+          if (!cancelled) setSuggestions(s)
+        })
+        .catch(() => {
+          if (!cancelled) setSuggestions([])
+        })
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [db, mode, reloadTick])
 
-  useEffect(load, [load])
+  async function confirmSuggestion(s: MeaningSuggestion) {
+    if (!db) return
+    setSavingTerm(s.term)
+    setActionMsg(null)
+    try {
+      await api.addMeaning(
+        { term: s.term, definition: s.definition, sql_hint: s.sql_hint ?? undefined },
+        db.id,
+      )
+      setActionMsg({ ok: true, text: `Saved "${s.term}" to catalog.` })
+      load()
+    } catch (e) {
+      const d = describeError(e, 'Could not save metric suggestion')
+      setActionMsg({ ok: false, text: `${d.title}. ${d.text}` })
+    } finally {
+      setSavingTerm(null)
+    }
+  }
 
   async function remove(kind: 'meanings' | 'examples' | 'known', id: string) {
     setActionMsg(null)
@@ -84,6 +126,38 @@ export default function Knowledge({ mode }: { mode: Mode }) {
 
       {data && db && mode === 'meanings' && (
         <>
+          {suggestions.length > 0 && (
+            <section className="mt-8 rounded-2xl border border-brand/30 bg-brand/[0.04] p-5">
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <h2 className="text-sm font-semibold">Suggested metrics from your schema ({suggestions.length})</h2>
+                <span className="text-xs text-muted">Auto-discovered from profiled columns and keys</span>
+              </div>
+              <ul className="divide-y divide-line border-y border-line">
+                {suggestions.map((s) => (
+                  <li key={`${s.table}-${s.term}`} className="flex flex-wrap items-center justify-between gap-4 py-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-ink">{s.term}</span>
+                        <span className="rounded-full border border-line px-2 py-0.5 text-[10px] uppercase tracking-wider text-muted">
+                          {s.confidence}
+                        </span>
+                      </div>
+                      <div className="text-sm text-muted">{s.definition}</div>
+                      {s.sql_hint && <code className="mt-1 block font-mono text-xs text-brand-text">{s.sql_hint}</code>}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={savingTerm === s.term}
+                      onClick={() => void confirmSuggestion(s)}
+                      className="shrink-0 rounded-full bg-accent px-4 py-1.5 text-xs font-bold text-on-accent disabled:opacity-50"
+                    >
+                      {savingTerm === s.term ? 'Saving...' : 'Confirm & save'}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           <AddMeaning databaseId={db.id} onAdded={load} />
           <section className="mt-10">
             <h2 className="text-sm font-semibold">Saved meanings ({data.meanings.length})</h2>

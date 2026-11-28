@@ -4,16 +4,36 @@
 // The provider also sets the server defaults here (PUT /api/settings is admin only).
 
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../lib/api'
-import { useDatabase } from '../lib/database'
+import { ResultTable } from '../components/ResultTable'
+import { api, notifyChanged } from '../lib/api'
+import { useDatabase } from '../lib/useDatabase'
 import { describeError } from '../lib/errors'
-import { useSession } from '../lib/session'
-import type { DatabaseSchema, ModelInfo, Settings } from '../lib/types'
+import { useSession } from '../lib/useSession'
+import type { DatabaseProfile, DatabaseSchema, ModelInfo, Settings, SqlRunResult } from '../lib/types'
 
 export default function Data() {
   const { me } = useSession()
   const { databases, current, error, choose, reload } = useDatabase()
   const [openId, setOpenId] = useState<string | null>(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+
+  async function removeDatabase(id: string) {
+    setDeletingId(id)
+    setDeleteError(null)
+    try {
+      await api.deleteDatabase(id)
+      if (openId === id) setOpenId(null)
+      setConfirmDeleteId(null)
+      await reload()
+      notifyChanged()
+    } catch (e) {
+      setDeleteError(describeError(e, 'Could not delete the database').text)
+    } finally {
+      setDeletingId(null)
+    }
+  }
 
   return (
     <div className="max-w-[64rem]">
@@ -21,6 +41,7 @@ export default function Data() {
       <p className="mt-1 text-sm text-muted">The databases you can ask about. Verdict only reads them; it never changes your data.</p>
 
       {error && <p className="mt-6 text-sm text-lv-red">{error}</p>}
+      {deleteError && <p className="mt-4 text-sm text-lv-red">{deleteError}</p>}
       {!databases && !error && <p className="mt-6 text-sm text-muted">Loading...</p>}
       {databases && databases.length === 0 && <p className="mt-6 text-sm text-muted">The server lists no databases.</p>}
 
@@ -40,18 +61,49 @@ export default function Data() {
                     {d.available ? `${d.tables_count} ${d.tables_count === 1 ? 'table' : 'tables'}` : 'Not available: the file is not on the server.'}
                   </div>
                 </div>
-                {d.available && (
-                  <div className="flex shrink-0 gap-3 text-sm">
-                    <button onClick={() => setOpenId(openId === d.id ? null : d.id)} className="text-brand-text hover:underline">
-                      {openId === d.id ? 'Hide tables' : 'Show tables'}
-                    </button>
-                    {current?.id !== d.id && (
-                      <button onClick={() => choose(d.id)} className="text-muted hover:text-ink">
-                        Use this
+                <div className="flex shrink-0 items-center gap-3 text-sm">
+                  {d.available && (
+                    <>
+                      <button onClick={() => setOpenId(openId === d.id ? null : d.id)} className="text-brand-text hover:underline">
+                        {openId === d.id ? 'Hide tables' : 'Show tables'}
                       </button>
-                    )}
-                  </div>
-                )}
+                      {current?.id !== d.id && (
+                        <button onClick={() => choose(d.id)} className="text-muted hover:text-ink">
+                          Use this
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {d.source === 'upload' && (
+                    confirmDeleteId === d.id ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={deletingId === d.id}
+                          onClick={() => void removeDatabase(d.id)}
+                          className="font-semibold text-lv-red hover:underline disabled:opacity-50"
+                        >
+                          {deletingId === d.id ? 'Deleting...' : 'Confirm delete'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="text-muted hover:text-ink"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(d.id)}
+                        className="text-muted hover:text-lv-red"
+                      >
+                        Delete
+                      </button>
+                    )
+                  )}
+                </div>
               </div>
               {openId === d.id && <Schema id={d.id} />}
             </li>
@@ -66,6 +118,8 @@ export default function Data() {
         }}
       />
 
+      <SqlWorkbench />
+
       {me?.user.role === 'admin' && <ServerDefaults />}
     </div>
   )
@@ -73,36 +127,67 @@ export default function Data() {
 
 function Schema({ id }: { id: string }) {
   const [schema, setSchema] = useState<DatabaseSchema | null>(null)
+  const [profile, setProfile] = useState<DatabaseProfile | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    api
-      .schema(id)
-      .then(setSchema)
+    Promise.all([api.schema(id), api.profile(id).catch(() => null)])
+      .then(([s, p]) => {
+        setSchema(s)
+        setProfile(p)
+      })
       .catch((e) => setError(e instanceof Error ? e.message : 'Could not load the tables'))
   }, [id])
 
   if (error) return <p className="mt-3 text-sm text-lv-red">{error}</p>
   if (!schema) return <p className="mt-3 text-sm text-muted">Loading tables...</p>
   if (schema.tables.length === 0) return <p className="mt-3 text-sm text-muted">This database has no tables.</p>
+  const profByTable = new Map((profile?.tables ?? []).map((t) => [t.name, t]))
+
   return (
-    <div className="mt-3 grid gap-x-8 gap-y-4 md:grid-cols-2">
-      {schema.tables.map((t) => (
-        <div key={t.name} className="min-w-0">
-          <div className="text-sm">
-            <span className="font-mono text-ink">{t.name}</span>
-            <span className="ml-2 text-xs text-muted">{t.row_count.toLocaleString('en-US')} rows</span>
-          </div>
-          <div className="mt-1 font-mono text-xs leading-relaxed text-muted">
-            {t.columns.map((c) => (
-              <span key={c.name} className="mr-3 inline-block">
-                {c.name}
-                {c.type && <span className="text-muted/60"> {c.type.toLowerCase()}</span>}
-              </span>
-            ))}
-          </div>
+    <div className="mt-3 space-y-4">
+      <div className="grid gap-x-8 gap-y-4 md:grid-cols-2">
+        {schema.tables.map((t) => {
+          const tp = profByTable.get(t.name)
+          const colMap = new Map((tp?.columns ?? []).map((c) => [c.name, c]))
+          return (
+            <div key={t.name} className="min-w-0">
+              <div className="text-sm">
+                <span className="font-mono text-ink">{t.name}</span>
+                <span className="ml-2 text-xs text-muted">{t.row_count.toLocaleString('en-US')} rows</span>
+              </div>
+              <div className="mt-1 space-y-1 font-mono text-xs leading-relaxed text-muted">
+                {t.columns.map((c) => {
+                  const cp = colMap.get(c.name)
+                  return (
+                    <div key={c.name} className="flex flex-wrap items-baseline gap-2">
+                      <span className="text-ink/90">{c.name}</span>
+                      {c.type && <span className="text-muted/60">{c.type.toLowerCase()}</span>}
+                      {cp && cp.null_pct > 0 && <span>({cp.null_pct}% null)</span>}
+                      {cp && cp.top_values.length > 0 && (
+                        <span className="text-brand-text/90">
+                          [{cp.top_values.slice(0, 4).map((v) => v.value).join(', ')}]
+                        </span>
+                      )}
+                      {cp && cp.top_values.length === 0 && cp.min !== null && cp.max !== null && (
+                        <span>
+                          [{String(cp.min)}..{String(cp.max)}]
+                        </span>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+      {profile && profile.relationships.length > 0 && (
+        <div className="text-xs text-muted">
+          Detected joins:{' '}
+          {profile.relationships.map((r) => `${r.from_table}.${r.from_column} -> ${r.to_table}.${r.to_column}`).join(', ')}
         </div>
-      ))}
+      )}
     </div>
   )
 }
@@ -132,8 +217,8 @@ function Upload({ onDone }: { onDone: (id: string) => Promise<void> }) {
   return (
     <section className="mt-12">
       <h2 className="text-sm font-semibold">Upload your own data</h2>
-      <p className="mt-1 text-sm text-muted">A CSV, Excel (XLSX) or SQLite file, up to 50 MB. Only you and the provider can see it. The server may delete old uploads.</p>
-      <input ref={input} type="file" accept=".csv,.xlsx,.sqlite,.db,.sqlite3" className="hidden" onChange={(e) => void pick(e.target.files?.[0])} />
+      <p className="mt-1 text-sm text-muted">A CSV, Excel (XLSX), Parquet or SQLite file, up to 50 MB. Only you and the provider can see it. The server may delete old uploads.</p>
+      <input ref={input} type="file" accept=".csv,.xlsx,.parquet,.sqlite,.db,.sqlite3" className="hidden" onChange={(e) => void pick(e.target.files?.[0])} />
       <button
         onClick={() => input.current?.click()}
         disabled={busy}
@@ -166,6 +251,7 @@ function ServerDefaults() {
     setMsg(null)
     try {
       setSettings(await api.saveSettings(change))
+      notifyChanged()
       setMsg({ ok: true, text: 'Saved.' })
     } catch (e) {
       const d = describeError(e, 'Could not save the settings')
@@ -208,6 +294,141 @@ function ServerDefaults() {
         </div>
       )}
       {msg && <p className={`mt-2 text-sm ${msg.ok ? 'text-lv-green' : 'text-lv-red'}`}>{msg.text}</p>}
+    </section>
+  )
+}
+
+function csvEscape(v: unknown): string {
+  const s = v === null || v === undefined ? '' : String(v)
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+}
+
+function SqlWorkbench() {
+  const { databases, current } = useDatabase()
+  const available = (databases ?? []).filter((d) => d.available)
+  const [open, setOpen] = useState(false)
+  const [selectedDb, setSelectedDb] = useState<string>('')
+  const [sql, setSql] = useState('SELECT name FROM sqlite_master WHERE type = \'table\'')
+  const [running, setRunning] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [result, setResult] = useState<SqlRunResult | null>(null)
+
+  const targetDb = available.some((d) => d.id === selectedDb)
+    ? selectedDb
+    : current?.id && available.some((d) => d.id === current.id)
+      ? current.id
+      : available[0]?.id ?? ''
+
+  async function run() {
+    if (!targetDb || !sql.trim() || running) return
+    setRunning(true)
+    setErr(null)
+    try {
+      const res = await api.runSql(sql, targetDb)
+      setResult(res)
+    } catch (e) {
+      setErr(describeError(e, 'Could not run SQL').text)
+      setResult(null)
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  function exportCsv() {
+    if (!result) return
+    const lines = [
+      result.columns.map(csvEscape).join(','),
+      ...result.rows.map((r) => r.map(csvEscape).join(',')),
+    ]
+    const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${targetDb || 'query'}-results.csv`
+    link.click()
+    URL.revokeObjectURL(url)
+  }
+
+  return (
+    <section className="mt-10 border-t border-line pt-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-semibold">Read-only SQL Workbench</h2>
+          <p className="mt-0.5 text-xs text-muted">Run verified read-only SQL directly against any available database.</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="rounded-md border border-line px-3 py-1.5 text-xs text-ink hover:border-brand"
+        >
+          {open ? 'Hide SQL Workbench' : 'Open SQL Workbench'}
+        </button>
+      </div>
+
+      {open && (
+        <div className="mt-4 space-y-3 rounded-xl border border-line bg-surface p-4">
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <label className="flex items-center gap-2 text-xs text-muted">
+              Database
+              <select
+                value={targetDb}
+                onChange={(e) => setSelectedDb(e.target.value)}
+                className="rounded-md border border-line bg-surface-2 px-2.5 py-1.5 text-xs text-ink focus:border-brand focus:outline-none"
+              >
+                {available.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              disabled={!targetDb || !sql.trim() || running}
+              onClick={() => void run()}
+              className="rounded-md bg-brand px-3.5 py-1.5 text-xs font-semibold text-on-brand disabled:opacity-50"
+            >
+              {running ? 'Running...' : 'Run SQL'}
+            </button>
+            {result && result.status === 'ok' && result.rows.length > 0 && (
+              <button
+                type="button"
+                onClick={exportCsv}
+                className="rounded-md border border-line px-3 py-1.5 text-xs text-ink hover:border-brand"
+              >
+                Export CSV
+              </button>
+            )}
+          </div>
+
+          <textarea
+            value={sql}
+            onChange={(e) => setSql(e.target.value)}
+            rows={4}
+            spellCheck={false}
+            aria-label="Read-only SQL query"
+            className="w-full rounded-lg border border-line bg-bg p-3 font-mono text-xs text-ink focus:border-brand focus:outline-none"
+          />
+
+          {err && <p className="text-sm text-lv-red">{err}</p>}
+          {result && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
+                <span>
+                  Status: <span className={result.status === 'ok' ? 'text-lv-green' : 'text-lv-red'}>{result.status}</span>
+                </span>
+                <span>{result.row_count.toLocaleString('en-US')} rows</span>
+                <span>{result.elapsed_ms} ms</span>
+                {result.truncated && <span className="text-lv-yellow">Results truncated to row limit</span>}
+              </div>
+              {result.error ? (
+                <p className="text-sm text-lv-red">{result.error}</p>
+              ) : (
+                <ResultTable columns={result.columns} rows={result.rows} max={100} />
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </section>
   )
 }

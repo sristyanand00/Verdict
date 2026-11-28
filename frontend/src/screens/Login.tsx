@@ -4,7 +4,7 @@
 import { useState, type FormEvent, type InputHTMLAttributes } from 'react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { Logo } from '../components/Logo'
-import { useSession } from '../lib/session'
+import { useSession } from '../lib/useSession'
 
 export default function Login({ mode }: { mode: 'login' | 'signup' }) {
   const { me, login, signup } = useSession()

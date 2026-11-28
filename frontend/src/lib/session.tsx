@@ -1,24 +1,14 @@
 // Who is logged in, and their credits. Loaded once from GET /api/me, refreshed after every
 // change (an ask uses credits) and cleared when the server says the login is no longer valid.
 
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { api, getToken, setToken } from './api'
 import type { Me } from './types'
-
-type Session = {
-  me: Me | null
-  loading: boolean
-  login: (email: string, password: string) => Promise<void>
-  signup: (name: string, email: string, password: string) => Promise<void>
-  logout: () => Promise<void>
-  refresh: () => Promise<void>
-}
-
-const Ctx = createContext<Session | null>(null)
+import { SessionCtx, type Session } from './useSession'
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(() => !!getToken())
 
   const refresh = useCallback(async () => {
     if (!getToken()) {
@@ -33,12 +23,26 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
-    refresh().finally(() => setLoading(false))
+    let cancelled = false
+    if (getToken()) {
+      api
+        .me()
+        .then((u) => {
+          if (!cancelled) setMe(u)
+        })
+        .catch(() => {
+          if (!cancelled) setMe(null)
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false)
+        })
+    }
     const drop = () => setMe(null)
     const reload = () => void refresh()
     window.addEventListener('verdict:logout', drop)
     window.addEventListener('verdict:changed', reload)
     return () => {
+      cancelled = true
       window.removeEventListener('verdict:logout', drop)
       window.removeEventListener('verdict:changed', reload)
     }
@@ -64,11 +68,5 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     },
   }
 
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>
-}
-
-export function useSession(): Session {
-  const s = useContext(Ctx)
-  if (!s) throw new Error('useSession must be used inside SessionProvider')
-  return s
+  return <SessionCtx.Provider value={value}>{children}</SessionCtx.Provider>
 }

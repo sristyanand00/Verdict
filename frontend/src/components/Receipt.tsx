@@ -124,6 +124,7 @@ export function Receipt({ ask, onClose }: { ask: AskResponse; onClose: () => voi
             <ActionBtn onClick={() => download(ask, 'csv')}>Download CSV</ActionBtn>
             <ActionBtn onClick={() => download(ask, 'sql')}>Export SQL</ActionBtn>
             <ActionBtn onClick={() => download(ask, 'receipt')}>Export receipt</ActionBtn>
+            <ActionBtn onClick={() => download(ask, 'brief')}>Executive Brief (.md)</ActionBtn>
             {savedOk ? (
               <Link to="/saved" className="rounded-full border border-lv-green/50 px-4 py-1.5 text-sm text-lv-green">Saved. Open Saved</Link>
             ) : (

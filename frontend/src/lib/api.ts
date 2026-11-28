@@ -4,20 +4,27 @@
 // For a deployment where the API lives elsewhere, build with VITE_API_BASE=https://api.example.com.
 
 import type {
+  AdminCacheEntry,
   AdminUserRow,
   ArenaRunResponse,
   ArenaScore,
   AskEvent,
   AskResponse,
+  AskStageEvent,
   AskSummary,
   AuthResponse,
+  CheckDueResult,
   DatabaseInfo,
+  DatabaseProfile,
   DatabaseSchema,
+  HealthStatus,
   Knowledge,
   LedgerEntry,
   Me,
   Meaning,
+  MeaningSuggestion,
   ModelInfo,
+  MonitorCadence,
   ResolveBody,
   ReviewDetail,
   ReviewItem,
@@ -25,6 +32,7 @@ import type {
   SavedItem,
   Settings,
   SqlRunResult,
+  ThreadSummary,
   UploadResult,
 } from './types'
 
@@ -100,10 +108,121 @@ export const api = {
   adminUsage: (userId: string) => get<LedgerEntry[]>(`/admin/users/${q(userId)}/usage`),
   adminCredits: (userId: string, amount: number, note: string) => post<AdminUserRow>(`/admin/users/${q(userId)}/credits`, { amount, note }),
   adminSetActive: (userId: string, active: boolean) => post<AdminUserRow>(`/admin/users/${q(userId)}/active`, { active }),
+  adminCache: () => get<AdminCacheEntry[]>('/admin/cache'),
+  clearAdminCache: (databaseId?: string) =>
+    del<{ ok: true; removed: number }>(`/admin/cache${databaseId ? `?database_id=${q(databaseId)}` : ''}`),
 
   // asks; ask costs prices.ask credits (402 when there are not enough)
-  ask: (question: string, databaseId: string) => post<AskResponse>('/ask', { question, database_id: databaseId }),
-  recentAsks: (limit = 20) => get<AskSummary[]>(`/asks?limit=${limit}`),
+  ask: (
+    question: string,
+    databaseId: string,
+    opts?: { threadId?: string; parentAskId?: string; mode?: 'auto' | 'direct' | 'investigation' },
+  ) =>
+    post<AskResponse>('/ask', {
+      question,
+      database_id: databaseId,
+      thread_id: opts?.threadId,
+      parent_ask_id: opts?.parentAskId,
+      mode: opts?.mode ?? 'auto',
+    }),
+  async askStream(
+    question: string,
+    databaseId: string,
+    opts?: {
+      threadId?: string
+      parentAskId?: string
+      mode?: 'auto' | 'direct' | 'investigation'
+      onStage?: (event: AskStageEvent) => void
+    },
+  ): Promise<AskResponse> {
+    const token = getToken()
+    const payload = JSON.stringify({
+      question,
+      database_id: databaseId,
+      thread_id: opts?.threadId,
+      parent_ask_id: opts?.parentAskId,
+      mode: opts?.mode ?? 'auto',
+    })
+    let res: Response
+    try {
+      res = await fetch(`${BASE}/api/ask/stream`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: payload,
+      })
+    } catch {
+      return api.ask(question, databaseId, opts)
+    }
+    if (res.status === 404 || res.status === 405 || !res.body) {
+      return api.ask(question, databaseId, opts)
+    }
+    if (!res.ok) {
+      let msg = ''
+      try {
+        const body = await res.json()
+        const d = body?.detail
+        msg = typeof d === 'string' ? d : typeof d?.message === 'string' ? d.message : d ? JSON.stringify(d) : ''
+      } catch {
+        msg = res.statusText
+      }
+      if (res.status === 401 && getToken()) {
+        setToken(null)
+        window.dispatchEvent(new Event('verdict:logout'))
+      }
+      throw new ApiError(res.status, msg || `Request failed (${res.status})`)
+    }
+    const ctype = res.headers.get('content-type') || ''
+    if (!ctype.includes('text/event-stream')) {
+      return res.json() as Promise<AskResponse>
+    }
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let doneAnswer: AskResponse | null = null
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const frames = buffer.split('\n\n')
+      buffer = frames.pop() ?? ''
+      for (const frame of frames) {
+        let eventName = 'message'
+        const dataLines: string[] = []
+        for (const rawLine of frame.split('\n')) {
+          const line = rawLine.replace(/\r$/, '')
+          if (line.startsWith('event:')) eventName = line.slice(6).trim()
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart())
+        }
+        if (dataLines.length === 0) continue
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(dataLines.join('\n'))
+        } catch {
+          continue
+        }
+        if (eventName === 'stage' && parsed && typeof parsed === 'object') {
+          const p = parsed as AskStageEvent
+          opts?.onStage?.({ stage: String(p.stage ?? ''), detail: String(p.detail ?? '') })
+        } else if (eventName === 'error' && parsed && typeof parsed === 'object') {
+          const p = parsed as { status?: number; detail?: string }
+          throw new ApiError(Number(p.status ?? 500), String(p.detail ?? 'Request failed'))
+        } else if (eventName === 'done') {
+          doneAnswer = parsed as AskResponse
+        }
+      }
+    }
+    if (doneAnswer) return doneAnswer
+    throw new ApiError(500, 'Stream ended before returning an answer')
+  },
+  threads: (limit = 50, databaseId?: string) =>
+    get<ThreadSummary[]>(`/threads?limit=${limit}${databaseId ? `&database_id=${q(databaseId)}` : ''}`),
+  thread: (threadId: string) => get<AskResponse[]>(`/threads/${q(threadId)}`),
+  recentAsks: (limit = 20, databaseId?: string) =>
+    get<AskSummary[]>(`/asks?limit=${limit}${databaseId ? `&database_id=${q(databaseId)}` : ''}`),
   getAsk: (id: string) => get<AskResponse>(`/asks/${q(id)}`),
   askEvents: (id: string) => get<AskEvent[]>(`/asks/${q(id)}/events`),
   flagAsk: (id: string, note: string) => post<{ ok: true; review_id: string }>(`/asks/${q(id)}/flag`, { note }),
@@ -120,7 +239,10 @@ export const api = {
 
   // databases, models, settings
   databases: () => get<DatabaseInfo[]>('/databases'),
+  deleteDatabase: (id: string) => del<{ ok: true; id: string }>(`/databases/${q(id)}`),
+  health: () => get<HealthStatus>('/health'),
   schema: (id: string) => get<DatabaseSchema>(`/databases/${q(id)}/schema`),
+  profile: (id: string) => get<DatabaseProfile>(`/databases/${q(id)}/profile`),
   upload(file: File): Promise<UploadResult> {
     const form = new FormData()
     form.append('file', file)
@@ -132,17 +254,21 @@ export const api = {
 
   // knowledge; delete is admin only
   knowledge: (databaseId: string) => get<Knowledge>(`/knowledge?database_id=${q(databaseId)}`),
+  knowledgeSuggestions: (databaseId: string) =>
+    get<MeaningSuggestion[]>(`/knowledge/suggestions?database_id=${q(databaseId)}`),
   addMeaning: (m: { term: string; definition: string; sql_hint?: string }, databaseId: string) =>
     post<Meaning>('/knowledge/meanings', { database_id: databaseId, ...m }),
   deleteKnowledge: (kind: 'meanings' | 'examples' | 'known', id: string) => del<{ ok: true }>(`/knowledge/${kind}/${q(id)}`),
   recheckKnown: (id: string) =>
     post<{ ok: boolean; changed: boolean; saved_value: unknown; value_now: unknown; result: SqlRunResult }>(`/knowledge/known/${q(id)}/recheck`),
 
-  // saved answers; rerun costs prices.ask
+  // saved answers and scheduled monitors; rerun costs prices.ask
   saved: () => get<SavedItem[]>('/saved'),
   save: (askId: string, name: string) => post<SavedItem>('/saved', { ask_id: askId, name }),
   deleteSaved: (id: string) => del<{ ok: true }>(`/saved/${q(id)}`),
   rerunSaved: (id: string) => post<SavedItem>(`/saved/${q(id)}/rerun`),
+  scheduleSaved: (id: string, cadence: MonitorCadence) => put<SavedItem>(`/saved/${q(id)}/schedule`, { cadence }),
+  checkDueMonitors: () => post<CheckDueResult>('/saved/check-due'),
 
   // proof pages and the Model Arena
   results: () => get<Record<string, unknown>>('/results'), // 404 until the evaluation writes results.json

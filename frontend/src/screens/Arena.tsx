@@ -9,11 +9,11 @@ import { LevelBadge, ReasonChip } from '../components/LevelBadge'
 import { ResultTable, SqlBlock } from '../components/ResultTable'
 import { Robot, type RobotKind, type RobotMood } from '../components/Robot'
 import { api, notifyChanged } from '../lib/api'
-import { useDatabase } from '../lib/database'
+import { useDatabase } from '../lib/useDatabase'
 import { DatabasePicker } from '../components/DatabasePicker'
 import { describeError } from '../lib/errors'
 import { formatDate, seconds } from '../lib/format'
-import { useSession } from '../lib/session'
+import { useSession } from '../lib/useSession'
 import type { ArenaRunResponse, ArenaRunResult, ArenaScore, ModelInfo } from '../lib/types'
 
 const MAX_MODELS = 3

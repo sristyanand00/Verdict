@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ApiError, api } from '../lib/api'
 import { formatDate, percent, range } from '../lib/format'
+import { useSession } from '../lib/useSession'
 import type { ArenaScore, TestedTrust } from '../lib/types'
 
 function isTestedTrust(x: unknown): x is TestedTrust {
@@ -14,6 +15,7 @@ function isTestedTrust(x: unknown): x is TestedTrust {
 }
 
 export default function TrustReport() {
+  const { me } = useSession()
   const [results, setResults] = useState<Record<string, unknown> | null>(null)
   const [missing, setMissing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -96,9 +98,11 @@ export default function TrustReport() {
                 </tbody>
               </table>
             )}
-            <p className="mt-3 text-xs text-muted">
-              Try the models on your own question in the <Link to="/arena" className="text-brand-text hover:underline">Model Arena</Link>.
-            </p>
+            {me?.user.role === 'admin' && (
+              <p className="mt-3 text-xs text-muted">
+                Try the models on your own question in the <Link to="/arena" className="text-brand-text hover:underline">Model Arena</Link>.
+              </p>
+            )}
           </section>
         </>
       )}

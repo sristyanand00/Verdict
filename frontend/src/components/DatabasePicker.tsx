@@ -1,6 +1,6 @@
 // A select for the current database. Databases whose file is not on the server are shown but cannot be picked.
 
-import { useDatabase } from '../lib/database'
+import { useDatabase } from '../lib/useDatabase'
 
 export function DatabasePicker({ disabled = false }: { disabled?: boolean }) {
   const { databases, current, error, choose } = useDatabase()

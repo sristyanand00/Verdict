@@ -5,7 +5,7 @@
 export type Level = 'trusted' | 'review' | 'reject'
 
 export type Reason = {
-  // not_in_data, two_meanings, failed, low_agreement, agreement, empty, zero, conflict, second_model, not_empty
+  // not_in_data, two_meanings, failed, low_agreement, agreement, empty, zero, conflict, second_model, not_empty, sanity, investigation
   code: string
   text: string
 }
@@ -14,7 +14,7 @@ export type Reason = {
 export type CheckStatus = 'pass' | 'fail' | 'off' | 'info'
 
 export type Check = {
-  key: string // safe, ran, agreement, not_empty, no_split, known_numbers, second_model
+  key: string // safe, ran, agreement, not_empty, no_split, known_numbers, second_model, sanity
   name: string
   status: CheckStatus
   detail: string
@@ -65,10 +65,61 @@ export type Lineage = {
   group_by: string[]
 }
 
+export type AnalysisMode = 'direct' | 'investigation'
+
+export type SanityReport = {
+  ok: boolean
+  warnings: string[]
+  checks: { key: string; status: 'pass' | 'warn' | 'fail'; detail: string }[]
+}
+
+export type AnalysisStep = {
+  step_id: string
+  title: string
+  kind: 'sql' | 'python'
+  sql: string | null
+  code: string | null
+  status: string
+  columns: string[]
+  rows: unknown[][]
+  row_count: number
+  summary: Record<string, unknown> | null
+  error: string | null
+  elapsed_ms: number
+}
+
+export type ChartSpec = {
+  type: 'line' | 'bar' | 'scatter'
+  title: string
+  x_key: string
+  y_keys: string[]
+  x_label: string
+  y_label: string
+  points: Record<string, string | number | null>[]
+}
+
+export type VerifiedCitation = {
+  id: string
+  text: string
+  step_id: string
+  row: number
+  col: string
+  value: unknown
+}
+
+export type Narrative = {
+  summary: string
+  bullets: string[]
+  citations: VerifiedCitation[]
+}
+
 export type AskResponse = {
   ask_id: string
+  thread_id?: string
+  parent_ask_id?: string | null
   question: string
   database_id: string
+  analysis_mode?: AnalysisMode
   level: Level
   reasons: Reason[]
   answer_text: string | null
@@ -92,13 +143,22 @@ export type AskResponse = {
   latency_ms: number
   created_at: string
   review_id: string | null
+  review_status?: ReviewStatus | null
+  chosen_option?: number | null
   flagged: boolean
   flag_note: string | null
-  lineage?: Lineage | null // proposed
-  elapsed_ms?: number // proposed: time the chosen SQL took
-  cache_hit?: boolean // answered from the cache; cached_at is when it was first checked
+  lineage?: Lineage | null
+  elapsed_ms?: number
+  cache_hit?: boolean
   cached_at?: string | null
   cache_stale?: boolean // model was down: this is the answer saved before the last knowledge change
+  repair_attempts?: number
+  repair_notes?: string[]
+  sanity?: SanityReport | null
+  steps?: AnalysisStep[]
+  chart?: ChartSpec | null
+  narrative?: Narrative | null
+  suggested_followups?: string[]
 }
 
 export type AskSummary = {
@@ -166,6 +226,13 @@ export type SqlRunResult = {
 
 // knowledge
 export type Meaning = { id: string; database_id: string; term: string; definition: string; sql_hint: string | null; created_at: string }
+export type MeaningSuggestion = {
+  term: string
+  definition: string
+  sql_hint: string | null
+  table: string
+  confidence: 'high' | 'medium' | 'low'
+}
 export type Example = { id: string; database_id: string; question: string; sql: string; columns: string[]; rows: unknown[][]; from_review_id: string | null; created_at: string }
 export type KnownNumber = {
   id: string
@@ -184,7 +251,15 @@ export type Knowledge = { meanings: Meaning[]; examples: Example[]; known_number
 // proposed: event log
 export type AskEvent = { actor: 'verdict' | 'analyst'; action: string; detail: string | null; created_at: string }
 
-// proposed: saved queries
+export type MonitorCadence = 'manual' | 'hourly' | 'daily' | 'weekly'
+
+export type SavedHistoryPoint = {
+  at: string
+  value: string | null
+  numeric_value: number | null
+  level: Level
+}
+
 export type SavedItem = {
   id: string
   ask_id: string
@@ -194,6 +269,22 @@ export type SavedItem = {
   last_value: string | null
   last_run_at: string
   changed: boolean
+  database_id: string | null
+  question: string | null
+  analysis_mode?: AnalysisMode
+  cadence: MonitorCadence
+  next_run_at: string | null
+  baseline_mean: number | null
+  baseline_std: number | null
+  anomaly_detected: boolean
+  anomaly_detail: string | null
+  history: SavedHistoryPoint[]
+}
+
+export type CheckDueResult = {
+  checked: number
+  anomalies: number
+  items: SavedItem[]
 }
 
 // accounts and credits (proposed, see frontend/ACCOUNTS-API.md; not in docs/API.md yet)
@@ -308,6 +399,31 @@ export type DatabaseSchema = {
   tables: { name: string; row_count: number; columns: { name: string; type: string }[] }[]
 }
 
+export type DatabaseProfile = {
+  database_id: string
+  hash: string
+  tables: {
+    name: string
+    row_count: number
+    columns: {
+      name: string
+      type: string
+      null_pct: number
+      distinct_count: number
+      min: string | number | null
+      max: string | number | null
+      top_values: { value: string; count: number }[]
+    }[]
+  }[]
+  relationships: {
+    from_table: string
+    from_column: string
+    to_table: string
+    to_column: string
+    source: 'fk' | 'inferred'
+  }[]
+}
+
 export type UploadResult = DatabaseInfo & { tables: string[]; columns: unknown }
 
 export type Settings = {
@@ -315,4 +431,35 @@ export type Settings = {
   model: string
   second_model: boolean | string | null
   second_model_id: string | null
+}
+
+export type ThreadSummary = {
+  thread_id: string
+  database_id: string
+  root_question: string
+  latest_level: Level
+  turn_count: number
+  latest_answer_text: string | null
+  updated_at: string
+}
+
+export type AdminCacheEntry = {
+  database_id: string
+  question: string
+  created_at: string
+}
+
+export type HealthStatus = {
+  ok: boolean
+  app_db: boolean
+  databases: Record<string, boolean>
+  models: Record<string, boolean>
+  attempts: number
+  thresholds_placeholder: boolean
+  results_ready: boolean
+}
+
+export type AskStageEvent = {
+  stage: string
+  detail: string
 }

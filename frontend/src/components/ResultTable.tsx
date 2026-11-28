@@ -1,6 +1,16 @@
 import { formatCell } from '../lib/format'
 
-export function ResultTable({ columns, rows, max = 10 }: { columns: string[]; rows: unknown[][]; max?: number }) {
+export function ResultTable({
+  columns,
+  rows,
+  max = 10,
+  highlightCell = null,
+}: {
+  columns: string[]
+  rows: unknown[][]
+  max?: number
+  highlightCell?: { row: number; col: string } | null
+}) {
   if (rows.length === 0) return <p className="text-sm text-muted">No rows.</p>
   const shown = rows.slice(0, max)
   return (
@@ -16,7 +26,17 @@ export function ResultTable({ columns, rows, max = 10 }: { columns: string[]; ro
         <tbody>
           {shown.map((r, i) => (
             <tr key={i} className="border-t border-line">
-              {r.map((v, j) => <td key={j} className="px-4 py-2">{formatCell(v)}</td>)}
+              {r.map((v, j) => {
+                const isHit = highlightCell !== null && highlightCell.row === i && columns[j] === highlightCell.col
+                return (
+                  <td
+                    key={j}
+                    className={`px-4 py-2 ${isHit ? 'bg-accent/20 font-bold text-ink ring-1 ring-inset ring-accent' : ''}`}
+                  >
+                    {formatCell(v)}
+                  </td>
+                )
+              })}
             </tr>
           ))}
         </tbody>

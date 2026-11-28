@@ -5,25 +5,42 @@ import { Fragment, useCallback, useEffect, useState, type FormEvent } from 'reac
 import { Ledger } from '../components/Ledger'
 import { formatDate } from '../lib/format'
 import { api } from '../lib/api'
-import { useSession } from '../lib/session'
-import type { AdminUserRow, LedgerEntry } from '../lib/types'
+import { useSession } from '../lib/useSession'
+import type { AdminCacheEntry, AdminUserRow, LedgerEntry } from '../lib/types'
 
 export default function Admin() {
   const { me, refresh } = useSession()
   const [users, setUsers] = useState<AdminUserRow[] | null>(null)
+  const [cacheEntries, setCacheEntries] = useState<AdminCacheEntry[] | null>(null)
+  const [clearingCache, setClearingCache] = useState(false)
+  const [cacheMsg, setCacheMsg] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState<string | null>(null)
   const [query, setQuery] = useState('')
 
   const load = useCallback(() => {
-    api
-      .adminUsers()
-      .then((u) => {
+    Promise.all([api.adminUsers(), api.adminCache().catch(() => [])])
+      .then(([u, c]) => {
         setUsers(u)
+        setCacheEntries(c)
         setError(null)
       })
       .catch((e) => setError(e instanceof Error ? e.message : 'Could not load the accounts'))
   }, [])
+
+  async function clearCache(databaseId?: string) {
+    setClearingCache(true)
+    setCacheMsg(null)
+    try {
+      const res = await api.clearAdminCache(databaseId)
+      setCacheMsg(`Removed ${res.removed} cached ${res.removed === 1 ? 'answer' : 'answers'}.`)
+      load()
+    } catch (e) {
+      setCacheMsg(e instanceof Error ? e.message : 'Could not clear the cache.')
+    } finally {
+      setClearingCache(false)
+    }
+  }
 
   useEffect(load, [load])
 
@@ -116,6 +133,52 @@ export default function Admin() {
         </table>
       )}
 
+      {!error && (
+        <section className="mt-10 border-t border-line pt-8">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold">Answer Cache</h2>
+              <p className="text-xs text-muted">
+                {cacheEntries ? `${cacheEntries.length} cached ${cacheEntries.length === 1 ? 'entry' : 'entries'}` : 'Loading cache...'}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={clearingCache || !cacheEntries || cacheEntries.length === 0}
+              onClick={() => void clearCache()}
+              className="rounded-md border border-line px-3 py-1.5 text-xs text-ink hover:border-brand disabled:opacity-50"
+            >
+              {clearingCache ? 'Clearing...' : 'Clear Cache'}
+            </button>
+          </div>
+          {cacheMsg && <p className="mb-3 text-xs text-muted">{cacheMsg}</p>}
+          {cacheEntries && cacheEntries.length === 0 && (
+            <p className="text-sm text-muted">No cached answers right now.</p>
+          )}
+          {cacheEntries && cacheEntries.length > 0 && (
+            <ul className="divide-y divide-line rounded-md border border-line bg-surface">
+              {cacheEntries.slice(0, 50).map((entry, idx) => (
+                <li key={`${entry.database_id}-${entry.created_at}-${idx}`} className="flex items-center justify-between gap-4 px-4 py-2.5 text-sm">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-ink">{entry.question}</div>
+                    <div className="text-xs text-muted">
+                      <span className="font-mono">{entry.database_id}</span> | {formatDate(entry.created_at)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={clearingCache}
+                    onClick={() => void clearCache(entry.database_id)}
+                    className="shrink-0 text-xs text-muted hover:text-lv-red disabled:opacity-50"
+                  >
+                    Clear DB cache
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
     </div>
   )
 }

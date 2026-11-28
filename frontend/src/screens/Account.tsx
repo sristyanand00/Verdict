@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { Ledger } from '../components/Ledger'
 import { formatDate } from '../lib/format'
 import { api } from '../lib/api'
-import { useSession } from '../lib/session'
+import { useSession } from '../lib/useSession'
 import type { LedgerEntry } from '../lib/types'
 
 const plural = (n: number) => (n === 1 ? 'credit' : 'credits')

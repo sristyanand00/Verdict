@@ -2,21 +2,30 @@
 // The choice is kept in localStorage. Without a saved choice, the server's default
 // (GET /api/settings) is used, or else the first database that is available.
 
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { api } from './api'
 import type { DatabaseInfo } from './types'
+import { DatabaseCtx } from './useDatabase'
 
 const KEY = 'verdict.database'
 
-type DatabaseState = {
-  databases: DatabaseInfo[] | null
-  current: DatabaseInfo | null
-  error: string | null
-  choose: (id: string) => void
-  reload: () => Promise<void>
+async function fetchDatabasesAndSelection(): Promise<{
+  list: DatabaseInfo[]
+  nextId: string | null
+}> {
+  const list = await api.databases()
+  const usable = (id: string | null) => !!id && list.some((d) => d.id === id && d.available)
+  const saved = localStorage.getItem(KEY)
+  if (usable(saved)) {
+    return { list, nextId: saved }
+  }
+  const fallback = await api
+    .settings()
+    .then((s) => s.database_id)
+    .catch(() => null)
+  const nextId = usable(fallback) ? fallback : (list.find((d) => d.available)?.id ?? null)
+  return { list, nextId }
 }
-
-const Ctx = createContext<DatabaseState | null>(null)
 
 export function DatabaseProvider({ children }: { children: ReactNode }) {
   const [databases, setDatabases] = useState<DatabaseInfo[] | null>(null)
@@ -25,28 +34,31 @@ export function DatabaseProvider({ children }: { children: ReactNode }) {
 
   const reload = useCallback(async () => {
     try {
-      const list = await api.databases()
+      const { list, nextId } = await fetchDatabasesAndSelection()
       setDatabases(list)
       setError(null)
-      const usable = (id: string | null) => !!id && list.some((d) => d.id === id && d.available)
-      const saved = localStorage.getItem(KEY)
-      if (usable(saved)) {
-        setCurrentId(saved)
-        return
-      }
-      const fallback = await api
-        .settings()
-        .then((s) => s.database_id)
-        .catch(() => null)
-      setCurrentId(usable(fallback) ? fallback : (list.find((d) => d.available)?.id ?? null))
+      setCurrentId(nextId)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load the databases')
     }
   }, [])
 
   useEffect(() => {
-    void reload()
-  }, [reload])
+    let cancelled = false
+    fetchDatabasesAndSelection()
+      .then(({ list, nextId }) => {
+        if (cancelled) return
+        setDatabases(list)
+        setError(null)
+        setCurrentId(nextId)
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : 'Could not load the databases')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const choose = useCallback((id: string) => {
     localStorage.setItem(KEY, id)
@@ -55,11 +67,5 @@ export function DatabaseProvider({ children }: { children: ReactNode }) {
 
   const current = databases?.find((d) => d.id === currentId) ?? null
 
-  return <Ctx.Provider value={{ databases, current, error, choose, reload }}>{children}</Ctx.Provider>
-}
-
-export function useDatabase(): DatabaseState {
-  const s = useContext(Ctx)
-  if (!s) throw new Error('useDatabase must be used inside DatabaseProvider')
-  return s
+  return <DatabaseCtx.Provider value={{ databases, current, error, choose, reload }}>{children}</DatabaseCtx.Provider>
 }
