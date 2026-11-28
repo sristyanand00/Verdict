@@ -87,3 +87,31 @@ def test_model_down_after_a_knowledge_change_serves_the_earlier_answer(cenv):
     w.replies = [block("SELECT 99")] * 8
     r = ask(client, "How many students?")
     assert r["cache_hit"] is False and r["answer_text"] == "99"
+
+
+def _stream_events(client, question: str) -> list[tuple[str, dict]]:
+    """POST /api/ask/stream and return its (event, data) pairs in order."""
+    import json
+
+    r = client.post("/api/ask/stream", json={"question": question})
+    assert r.status_code == 200
+    events = []
+    for block_text in r.text.strip().split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block_text.splitlines() if ": " in line)
+        events.append((lines["event"], json.loads(lines["data"])))
+    return events
+
+
+def test_stream_also_serves_the_earlier_answer_when_the_model_is_down(cenv):
+    client, w, _ = cenv
+    w.replies = [block("SELECT COUNT(*) FROM students")] * 8
+    ask(client, "How many students?")
+    client.post("/api/knowledge/meanings", json={"database_id": "tiny", "term": "x", "definition": "y"})
+    w.down = True
+    events = _stream_events(client, "How many students?")
+    kind, done = events[-1]
+    assert kind == "done"
+    assert done["cache_hit"] is True and done["cache_stale"] is True and done["answer_text"] == "3"
+    assert done["usage"] == {"model_ms": 0, "prompt_tokens": 0, "completion_tokens": 0}
+    # a question that was never answered still ends in an error event
+    assert _stream_events(client, "Something new?")[-1][0] == "error"

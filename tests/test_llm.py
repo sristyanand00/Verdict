@@ -39,3 +39,47 @@ def test_retry_waits_are_short_enough_for_a_request():
 
 def test_fixed_writer_cycles():
     assert FixedWriter(["a", "b"]).write("p", 3) == ["a", "b", "a"]
+
+
+def test_gemini_retry_sleep_respects_deadline(monkeypatch):
+    import sys
+    import time
+    import types
+
+    sleeps: list[float] = []
+
+    class DummyClient:
+        class models:
+            @staticmethod
+            def generate_content(**kw):
+                raise RuntimeError("429 quota exceeded")
+
+    now = [1000.0]
+
+    def fake_monotonic() -> float:
+        return now[0]
+
+    def fake_sleep(s: float) -> None:
+        sleeps.append(s)
+        now[0] += s
+
+    fake_types = types.SimpleNamespace(GenerateContentConfig=lambda **kw: kw)
+    fake_genai = types.ModuleType("google.genai")
+    fake_genai.types = fake_types
+    fake_google = types.ModuleType("google")
+    fake_google.genai = fake_genai
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
+    monkeypatch.setattr(llm.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(llm.time, "sleep", fake_sleep)
+
+    w = GeminiWriter.__new__(GeminiWriter)
+    w.model = "fake"
+    w.temperature = 0.0
+    w.cache_dir = None
+    w.max_parallel = 1
+    w._client = DummyClient()
+
+    reply, err = w._one("p", 0, deadline=now[0] + 0.05)
+    assert reply == "" and err in ("cancelled", "timed out")
+    assert sleeps == [pytest.approx(0.05, abs=1e-6)]

@@ -9,6 +9,11 @@ How Verdict runs in each of its three setups. The same code runs in all of them.
 | `VERDICT_QWEN_URL` | Address of the Qwen server (vLLM or Ollama, OpenAI-compatible) | `http://127.0.0.1:11434/v1` (Ollama on this machine). Use 127.0.0.1, not localhost: on Windows, localhost first tries IPv6 and adds about 2 seconds to every call. |
 | `VERDICT_QWEN_MODEL` | Model name on that server | `verdict-qwen` |
 | `VERDICT_QWEN_BASE_MODEL` | The untrained Qwen shown in the Model Arena next to the trained one. `off` hides it. | `qwen2.5-coder:1.5b` |
+| `VERDICT_QWEN_MAX_PARALLEL` | Max concurrent requests sent to local private Qwen models (keep 1-2 on CPU Ollama, higher for vLLM) | `1` |
+| `VERDICT_CLOUD_MAX_PARALLEL` | Max concurrent requests sent to cloud OpenAI-compatible models | `8` |
+| `VERDICT_REPAIR_MAX_ITERS` | Max autonomous inspect-plan-repair iterations on SQL errors, empty results, or sanity failures | `3` |
+| `VERDICT_PYTHON_TIMEOUT_S` | Wall-clock timeout in seconds for the sandboxed Python analytics subprocess | `10` |
+| `VERDICT_MONITOR_LOOP` | `on` runs the background scheduled-monitor checker every 60 seconds; `off` disables it | `on` |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | With a key, ChatGPT joins the Model Arena | not set; model `gpt-4o-mini` |
 | `GROQ_API_KEY`, `GROQ_MODEL` | With a key, a large open model on Groq (free tier) joins the Model Arena: by default OpenAI's GPT-OSS 120B. Groq retires models; check `GET https://api.groq.com/openai/v1/models` if it stops working. | not set; model `openai/gpt-oss-120b` |
 | `VERDICT_MODELS_FILE` | Optional JSON list of models. Replaces the two defaults, for example to list base, SFT and GRPO separately. | not set |
@@ -18,6 +23,8 @@ How Verdict runs in each of its three setups. The same code runs in all of them.
 | `VERDICT_WARM_DATABASES` | `off` skips reading the database files once at start. On by default: the first query on a large file not yet in memory can otherwise take seconds and hit the 5 s query limit. | `on` |
 | `VERDICT_OLIST_PATH` | Location of the Olist SQLite file | `datasets/olist/olist.sqlite` |
 | `VERDICT_APP_DB` | Location of the app's own database (asks, review queue, knowledge) | `data/app.db` |
+| `VERDICT_POSTGRES_DSN` | Optional read-only PostgreSQL DSN exposed as preloaded database `postgres` on `/api/sql/run` | not set |
+| `VERDICT_FRONTEND_DIST` | Optional path to built frontend static files (`dist`) | `frontend/dist` |
 | `VERDICT_CORS_ORIGINS` | Website addresses allowed to call the API, comma-separated | `http://localhost:5173,http://127.0.0.1:5173` |
 | `VERDICT_DATA_ROOT`, `VERDICT_RESULTS_ROOT`, `VERDICT_UPLOADS_ROOT` | Where BIRD, results files and uploads live | `datasets/`, `results/`, `uploads/` |
 | `VERDICT_ADMIN_EMAIL`, `VERDICT_ADMIN_PASSWORD` | The provider (admin) account. Made on server start if no account has that email. Without both, no admin is made; there is no default password. Changing the password here later does not change an existing account. | not set |
@@ -64,6 +71,20 @@ python -m venv .venv
 .venv\Scripts\activate          (Windows)   or   source .venv/bin/activate
 pip install -e ".[app,dev]"
 ```
+
+## Docker
+
+Verdict ships with a multi-stage `Dockerfile` (building `frontend/dist` with Node 22 and running FastAPI on Python 3.11 as a non-root user) and `docker-compose.yml`:
+
+```bash
+cp .env.example .env
+docker compose up --build
+```
+
+- Persistent volumes mount `./data:/app/data`, `./uploads:/app/uploads`, and `./results:/app/results`.
+- `extra_hosts` maps `host.docker.internal` so a containerized backend can reach Ollama running on the host (`VERDICT_QWEN_URL=http://host.docker.internal:11434/v1`).
+- To run Ollama inside Docker alongside Verdict: `docker compose --profile ollama up --build`.
+- To include optional DuckDB and PostgreSQL drivers in the image: `docker build --build-arg EXTRAS="app,duckdb,postgres" -t verdict:v1.0.0 .`.
 
 ## 1. While building
 

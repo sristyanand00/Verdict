@@ -14,6 +14,8 @@ HOSTILE = [
     "PRAGMA table_info('students')",
     "WITH t AS (SELECT 1) DELETE FROM students",  # write hidden in a CTE
     "VACUUM",
+    "REPLACE INTO students VALUES (9, 'evil', 1)",
+    "SELECT 1; DROP TABLE students",
 ]
 
 
@@ -40,9 +42,14 @@ def test_database_is_unchanged_after_attack(tmp_path):
     assert after.ok and after.rows == ((3,),)
 
 
-def test_innocent_query_mentioning_a_banned_word_survives_layers_2_3(tmp_path):
-    """The keyword filter produces false positives; the real controls do not."""
+def test_innocent_query_mentioning_a_banned_word_is_allowed(tmp_path):
+    """Valid read-only SQL using REPLACE(...) or banned-word string literals must pass."""
     db = make_tiny_db(tmp_path)
-    sql = "SELECT name FROM students WHERE name != 'drop'"
-    assert execute_query(sql, db).status == "blocked"  # keyword filter over-blocks
-    assert execute_query(sql, db, use_first_pass_filter=False).ok  # read-only + authorizer allow it
+    for sql in (
+        "SELECT name FROM students WHERE name != 'drop'",
+        "SELECT name FROM students WHERE name != 'delete'",
+        "SELECT REPLACE(name, 'a', 'b') FROM students",
+    ):
+        r = execute_query(sql, db)
+        assert r.ok, f"FALSE POSITIVE ON: {sql} -> {r.status} {r.error}"
+        assert execute_query(sql, db, use_first_pass_filter=False).ok

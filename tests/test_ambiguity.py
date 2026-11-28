@@ -70,3 +70,24 @@ def test_labels_are_short():
     cond = " AND ".join(f"col_{i} = {i}" for i in range(30))
     la, _ = label_meanings(f"SELECT 1 FROM t WHERE {cond}", "SELECT 1 FROM t")
     assert len(la) <= 80 and la.endswith("...")
+
+
+def test_label_captures_joins_groupby_having_limit_and_arithmetic():
+    la, lb = label_meanings(
+        "SELECT s.name FROM students s LEFT JOIN marks m ON m.student_id = s.id",
+        "SELECT s.name FROM students s INNER JOIN marks m ON m.student_id = s.id",
+    )
+    assert "LEFT JOIN" in la and "INNER JOIN" in lb
+
+    la, lb = label_meanings(
+        "SELECT city, SUM(amount) FROM sales GROUP BY city HAVING SUM(amount) > 100 LIMIT 5",
+        "SELECT city, SUM(amount) FROM sales GROUP BY city",
+    )
+    assert "having" in la.lower() or "limit" in la.lower()
+    assert la != "Meaning A" and lb != "Meaning B"
+
+    la, lb = label_meanings(
+        "SELECT SUM(price * qty) FROM items",
+        "SELECT SUM(price + qty) FROM items",
+    )
+    assert "price * qty" in la and "price + qty" in lb

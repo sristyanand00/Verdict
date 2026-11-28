@@ -126,8 +126,19 @@ def test_default_models(monkeypatch):
     ids = {m.id: m for m in default_models()}
     assert list(ids) == ["qwen", "qwen-base", "gemini"]
     assert ids["qwen-base"].model == "qwen2.5-coder:1.5b" and ids["qwen-base"].role == "base"
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy-openai-test-key")
     monkeypatch.setenv("VERDICT_QWEN_BASE_MODEL", "off")
     ids = {m.id: m for m in default_models()}
     assert list(ids) == ["qwen", "gemini", "chatgpt"]
     assert ids["chatgpt"].role == "outside" and ids["chatgpt"].api_key_env == "OPENAI_API_KEY"
+
+
+def test_arena_uses_direct_mode_without_auto_repair_for_investigation_questions(arena):
+    _, admin, state, calls, _ = arena
+    r = run(admin, ["fixed", "base", "cloud"], q="Why did scores drop across subjects?")
+    assert r.status_code == 200, r.text
+    res = by_model(r)
+    # Investigation bypasses nothing: fixed returns trusted '3', base fails on nope -> reject, cloud runs.
+    assert res["fixed"]["level"] == "trusted" and res["fixed"]["answer_text"] == "3"
+    assert res["base"]["level"] == "reject"
+    assert calls["cloud"] == 1

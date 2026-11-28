@@ -19,6 +19,8 @@ def test_other_answers_are_unchanged(env):
     client, w, _ = env
     w.replies = [block("SELECT COUNT(*) FROM students")] * 8
     assert ask(client, "How many students?")["level"] == "trusted"
-    # 0 inside a longer answer is a value like any other
-    w.replies = [block("SELECT 0, 1")] * 8
+    # 0 inside a longer answer is a value like any other. The query reads a
+    # table: constant-only SQL such as "SELECT 0, 1" is sent to Review by the
+    # grounding sanity check, which is a different rule.
+    w.replies = [block("SELECT 0, COUNT(*) FROM students")] * 8
     assert ask(client, "Two numbers?")["level"] == "trusted"

@@ -1,0 +1,17 @@
+.git
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+frontend/node_modules
+frontend/dist
+datasets/
+models/
+scratch/
+uploads/
+data/
+.env
+*.sqlite
+*.db
+*.gguf
+CHANGES.log

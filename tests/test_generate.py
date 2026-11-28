@@ -45,3 +45,49 @@ def test_generate_asks_writer_n_times():
 def test_hint_is_added_only_when_given():
     assert "Hint:" not in build_prompt("t(a INT)", "q?")
     assert "Hint: Virtual = 'F'" in build_prompt("t(a INT)", "q?", hint=" Virtual = 'F' ")
+
+
+def test_qwen_prompt_style_matches_training_format():
+    from verdict.engine.generate import QWEN_SYSTEM_INSTRUCTION
+
+    assert "SQLite SELECT query" in QWEN_SYSTEM_INSTRUCTION
+    p = build_prompt(
+        "CREATE TABLE sales (city TEXT, amount REAL);",
+        "Total sales in Pune?",
+        hint="Use SUM(amount)",
+        knowledge="sales = amount",
+        style="qwen",
+    )
+    assert p.startswith("### Database Schema\nCREATE TABLE sales")
+    assert "### Question\nTotal sales in Pune?" in p
+    assert "### Hint\n" in p
+    assert "sales = amount" in p
+    assert CANNOT_ANSWER in p
+    assert "Write a SQL query to answer this question." in p
+
+
+def test_missing_schema_concept_catches_ungrounded_question():
+    from verdict.engine.generate import missing_schema_concept
+
+    assert missing_schema_concept("Customer satisfaction in Pune?", "sales(city TEXT, amount REAL)") == "satisfaction"
+    assert missing_schema_concept("Customer satisfaction?", "reviews(rating INT, score REAL)") is None
+    assert missing_schema_concept("Total revenue by city", "sales(city TEXT, amount REAL)") is None
+
+
+def test_diverse_prompts_uses_write_batch():
+    class BatchWriter:
+        def __init__(self):
+            self.batches = []
+
+        def write(self, prompt, n):
+            raise AssertionError("expected write_batch to be called")
+
+        def write_batch(self, prompts, cancel_event=None, deadline=None):
+            self.batches.append(list(prompts))
+            return ["```sql\nSELECT 1\n```" for _ in prompts]
+
+    w = BatchWriter()
+    atts = generate_attempts(w, "t(a INT)", "q?", n=4, diverse_prompts=True)
+    assert len(atts) == 4
+    assert len(w.batches) == 1 and len(w.batches[0]) == 4
+    assert len(set(w.batches[0])) >= 2

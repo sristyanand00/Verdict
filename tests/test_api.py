@@ -197,7 +197,7 @@ def test_review_fix_then_similar_question_uses_it(env):
     assert r["level"] == "review" and r["reasons"][0]["code"] == "agreement"
     queue = client.get("/api/review").json()
     assert queue["items"][0]["review_id"] == r["review_id"]
-    assert queue["open_counts"] == {"review": 1} and queue["today"]["asked"] == 1
+    assert queue["open_counts"] == {"review": 1, "reject": 0} and queue["today"]["asked"] == 1
 
     # 2. The analyst opens it, tries SQL, fixes it, and saves a meaning.
     item = client.get(f"/api/review/{r['review_id']}").json()
@@ -382,3 +382,233 @@ def test_ask_has_lineage_only_when_an_answer_is_shown(env):
     assert lin["tables"] == ["students"] and lin["formula"] == "COUNT(*)"
     w.replies = [block("SELECT 1"), block("SELECT 2"), block("SELECT 3")]
     assert ask(client, "anything?")["lineage"] is None
+
+
+def test_empty_review_queue_has_zero_open_counts(env):
+    client, _, _ = env
+    q = client.get("/api/review").json()
+    assert q["open_counts"] == {"review": 0, "reject": 0}
+
+
+def test_store_wal_busy_timeout_and_session_cleanup(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from verdict.store.db import Store
+
+    store = Store(tmp_path / "wal.db")
+    with closing(store._connect()) as con:
+        mode = con.execute("PRAGMA journal_mode").fetchone()[0]
+        busy = con.execute("PRAGMA busy_timeout").fetchone()[0]
+    assert str(mode).lower() == "wal"
+    assert int(busy) == 10000
+
+    u = store.create_user("Ana", "ana@wal.test", "hash")
+    store.create_session(u["id"], "expired_tok", ttl_hours=-1)
+    store.create_session(u["id"], "valid_tok", ttl_hours=1)
+    assert store.session_user("expired_tok") is None
+    assert store.session_user("valid_tok") is not None
+    # Creating a new session cleans up expired rows automatically.
+    store.create_session(u["id"], "valid_tok_2", ttl_hours=1)
+    with closing(sqlite3.connect(store.path)) as con:
+        hashes = {r[0] for r in con.execute("SELECT token_hash FROM sessions").fetchall()}
+    assert "expired_tok" not in hashes and "valid_tok" in hashes and "valid_tok_2" in hashes
+
+
+def test_threads_profile_and_scheduled_monitors(env):
+    client, w, state = env
+    w.replies = [block("SELECT COUNT(*) FROM students")] * 8
+    first = ask(client, "How many students?")
+    assert first["thread_id"] == first["ask_id"]
+
+    w.replies = [block("SELECT year, COUNT(*) AS n FROM students GROUP BY year ORDER BY year")] * 8
+    second = ask(
+        client, "Break that down by year",
+        thread_id=first["thread_id"], parent_ask_id=first["ask_id"],
+    )
+    assert second["thread_id"] == first["thread_id"]
+    assert second["parent_ask_id"] == first["ask_id"]
+    assert "Previous turns in this analysis thread" in w.prompts[-1]
+    assert second["chart"] is not None and second["chart"]["type"] in ("line", "bar")
+    assert second["narrative"] is not None and second["narrative"]["citations"]
+
+    turns = client.get(f"/api/threads/{first['thread_id']}").json()
+    assert [t["ask_id"] for t in turns] == [first["ask_id"], second["ask_id"]]
+
+    prof = client.get("/api/databases/tiny/profile").json()
+    assert prof["database_id"] == "tiny"
+    assert any(r["from_table"] == "marks" and r["to_table"] == "students" for r in prof["relationships"])
+
+    # Scheduled monitor & anomaly detection
+    saved = client.post("/api/saved", json={"ask_id": first["ask_id"], "name": "Students monitor"}).json()
+    sched = client.put(f"/api/saved/{saved['id']}/schedule", json={"cadence": "hourly"}).json()
+    assert sched["cadence"] == "hourly" and sched["next_run_at"] is not None
+    # Force due immediately and change underlying query to simulate shift
+    state.store._run(
+        "UPDATE saved SET next_run_at = '2000-01-01T00:00:00+00:00', sql = 'SELECT 100' WHERE id = ?",
+        (saved["id"],),
+    )
+    due_res = client.post("/api/saved/check-due").json()
+    assert due_res["checked"] == 1 and due_res["anomalies"] == 1
+    assert due_res["items"][0]["anomaly_detected"] is True
+
+
+def test_thread_cache_bypass_disambiguation_persistence_and_investigation_monitor(tmp_path):
+    from tests.fixtures import make_tiny_db
+
+    db = make_tiny_db(tmp_path)
+    writers = Writers()
+    state = AppState(
+        store=Store(tmp_path / "app.db"),
+        models=[ModelEntry("fixed", "Fixed replies", "fixed", True)],
+        preloaded=[],
+        results_dir=tmp_path / "results",
+        thresholds=T,
+        writer_factory=writers,
+        reachable=lambda m: True,
+        signup_credits=1000,
+        auth_rate_per_minute=0,
+        cache_enabled=True,
+        ask_rate_per_minute=0,
+    )
+    # Empty preloaded must not crash settings().
+    assert state.settings()["database_id"] == ""
+    state.preloaded = [Database("tiny", "Tiny school", db, "preloaded")]
+    client = TestClient(create_app(state, frontend_dist=None))
+    login_as(client, signup(client, "ana2@test.local"))
+
+    # Cache bypass when thread_id (without parent_ask_id) has prior context
+    writers.replies = [block("SELECT COUNT(*) FROM students")] * 8
+    t1 = ask(client, "How many students?")
+    writers.replies = [block("SELECT COUNT(*) FROM marks")] * 8
+    t2 = ask(client, "How many students?", thread_id=t1["thread_id"])
+    assert t2["cache_hit"] is False
+    assert "Previous turns" in writers.prompts[-1]
+
+    # Disambiguation persistence across reload
+    writers.replies = [block("SELECT SUM(score) FROM marks")] * 4 + [block("SELECT AVG(score) FROM marks")] * 4
+    ambig = ask(client, "What is overall mark?")
+    assert ambig["options"] and len(ambig["options"]) == 2
+    chose = client.post(f"/api/asks/{ambig['ask_id']}/choose", json={"option": 1}).json()
+    assert chose["status"] == "approved"
+    reloaded = client.get(f"/api/asks/{ambig['ask_id']}").json()
+    assert reloaded["review_status"] == "approved" and reloaded["chosen_option"] == 1
+    thread_turns = client.get(f"/api/threads/{ambig['thread_id']}").json()
+    assert thread_turns[0]["review_status"] == "approved" and thread_turns[0]["chosen_option"] == 1
+
+    # Investigation monitor re-run stays consistent with zero false anomalies
+    inv = ask(client, "Why did score change over subjects?", mode="investigation")
+    assert inv["analysis_mode"] == "investigation"
+    sv = client.post("/api/saved", json={"ask_id": inv["ask_id"], "name": "Score inv"}).json()
+    assert sv["analysis_mode"] == "investigation"
+    client.put(f"/api/saved/{sv['id']}/schedule", json={"cadence": "hourly"})
+    state.store._run(
+        "UPDATE saved SET next_run_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+        (sv["id"],),
+    )
+    mon = client.post("/api/saved/check-due").json()
+    assert mon["checked"] == 1 and mon["anomalies"] == 0
+
+    # Metric auto-discovery endpoint returns suggestions excluding already saved terms
+    sugg = client.get("/api/knowledge/suggestions?database_id=tiny").json()
+    assert len(sugg) >= 1 and any("sql_hint" in x for x in sugg)
+
+
+def test_thread_cache_isolated_saved_rerun_mode_and_postgres_upload(tmp_path, monkeypatch):
+    import sys
+    import types
+    import pandas as pd
+    from verdict.api.state import preloaded_databases
+
+    db = make_tiny_db(tmp_path)
+    writers = Writers()
+    state = AppState(
+        store=Store(tmp_path / "app2.db"),
+        models=[ModelEntry("fixed", "Fixed replies", "fixed", True)],
+        preloaded=[Database("tiny", "Tiny school", db, "preloaded")],
+        results_dir=tmp_path / "results",
+        thresholds=T,
+        writer_factory=writers,
+        reachable=lambda m: True,
+        signup_credits=1000,
+        auth_rate_per_minute=0,
+        cache_enabled=True,
+        ask_rate_per_minute=0,
+        uploads_enabled=True,
+    )
+    client = TestClient(create_app(state, frontend_dist=None))
+    login_as(client, signup(client, "ana3@test.local"))
+
+    # 1. Contextual thread follow-up must NOT poison standalone cache
+    writers.replies = [block("SELECT COUNT(*) FROM marks")] * 8
+    root_turn = ask(client, "How many mark rows?")
+    writers.replies = [block("SELECT 42")] * 8
+    followup_turn = ask(client, "How many students?", thread_id=root_turn["thread_id"])
+    assert followup_turn["rows"] == [[42]]
+    writers.replies = [block("SELECT COUNT(*) FROM students")] * 8
+    standalone = ask(client, "How many students?")
+    assert standalone["cache_hit"] is False
+    assert standalone["rows"] == [[3]]
+
+    # 2. Saved rerun preserves investigation analysis_mode
+    inv = ask(client, "Why did score change over subjects?", mode="investigation")
+    assert inv["analysis_mode"] == "investigation"
+    sv = client.post("/api/saved", json={"ask_id": inv["ask_id"], "name": "Inv monitor"}).json()
+    rerun_res = client.post(f"/api/saved/{sv['id']}/rerun").json()
+    assert rerun_res["analysis_mode"] == "investigation"
+
+    # 3. VERDICT_POSTGRES_DSN exposes 'postgres' DB and routes run_sql via PostgresConnector
+    monkeypatch.setenv("VERDICT_POSTGRES_DSN", "postgresql://readonly:pw@localhost:5432/analytics")
+    pre = preloaded_databases()
+    pg_db = next(d for d in pre if d.id == "postgres")
+    assert pg_db.engine == "postgres" and pg_db.available
+
+    state.preloaded.append(pg_db)
+    fake_rows = [("public", "orders", "bigint")]
+
+    class FakePgCursor:
+        def __init__(self):
+            self.description = [("table_schema",), ("table_name",), ("data_type",)]
+            self._rows = list(fake_rows)
+
+        def execute(self, sql):
+            if "ORDER BY 1" in sql or "SELECT 7" in sql:
+                self.description = [("val",)]
+                self._rows = [(7,)]
+
+        def fetchmany(self, n):
+            return self._rows[:n]
+
+        def fetchone(self):
+            return None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    class FakePgCon:
+        def cursor(self):
+            return FakePgCursor()
+
+        def rollback(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=lambda dsn: FakePgCon()))
+    sql_r = client.post("/api/sql/run", json={"database_id": "postgres", "sql": "SELECT 7 AS val"}).json()
+    assert sql_r["status"] == "ok" and sql_r["rows"] == [[7]]
+
+    # 4. Upload .parquet endpoint acceptance
+    monkeypatch.setattr(pd, "read_parquet", lambda p: pd.DataFrame([{"city": "Pune", "rev": 100}]))
+    up = client.post(
+        "/api/databases/upload",
+        files={"file": ("metrics.parquet", b"PAR1fake", "application/octet-stream")},
+    )
+    assert up.status_code == 200
+    assert up.json()["tables"] == {"metrics": 1}

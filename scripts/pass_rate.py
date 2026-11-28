@@ -55,6 +55,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-tokens", type=int, default=256)
     p.add_argument("--max-schema-chars", type=int, default=6000,
                    help="schema text limit in characters; use the same value for SFT, pass rate, GRPO and evaluation")
+    p.add_argument("--reward-timeout", type=float, default=30.0,
+                   help="seconds each SQL execution may run when scoring samples (matches eval 30s)")
     p.add_argument("--gen-batch", type=int, default=1,
                    help="questions generated together (each with --num-samples answers); 2 suits a 12 GB GPU")
     p.add_argument("--num-tasks", type=int, default=None, help="measure only N questions (spread across databases)")
@@ -127,7 +129,7 @@ def main() -> int:
 
     model, tokenizer = load_for_inference(args.model, args.device)
     schemas = SchemaStore(db_root, args.train_dir / "schemas.json", max_chars=args.max_schema_chars)
-    reward_fn = SQLRewardFunction(db_root)
+    reward_fn = SQLRewardFunction(db_root, timeout_s=args.reward_timeout)
     n = args.num_samples
     config = GenerationConfig(temperature=args.temperature, max_tokens=args.max_tokens)
     amp = args.device.startswith("cuda")

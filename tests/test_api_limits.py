@@ -63,6 +63,16 @@ def test_old_uploads_are_deleted(env, tmp_path, monkeypatch):
     assert not Path(path).exists()
 
 
+def test_upload_enforces_size_during_streaming(env, tmp_path, monkeypatch):
+    monkeypatch.setenv("VERDICT_UPLOADS_ROOT", str(tmp_path / "uploads"))
+    monkeypatch.setattr("verdict.api.routes.data.MAX_BYTES", 50)
+    client, _, _ = env
+    big_csv = ("big.csv", b"City,Amount\n" + b"Pune,10\n" * 20, "text/csv")
+    r = client.post("/api/databases/upload", files={"file": big_csv})
+    assert r.status_code == 413
+    assert "larger than" in r.json()["detail"]
+
+
 # -- asking ------------------------------------------------------------------------
 
 def slow_writers(state, seconds):

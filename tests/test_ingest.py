@@ -134,6 +134,24 @@ def test_sqlite_without_tables_is_rejected(tmp_path):
     assert list((tmp_path / "out").iterdir()) == []
 
 
+def test_sqlite_with_malicious_table_name_does_not_inject(tmp_path):
+    """Double quotes in SQLite table names must be escaped during read-only inspection."""
+    src = tmp_path / "evil.sqlite"
+    malicious = 'students"; DROP TABLE marks; --'
+    con = sqlite3.connect(src)
+    con.execute("CREATE TABLE marks (id INTEGER)")
+    con.execute(f'CREATE TABLE "{malicious.replace(chr(34), chr(34) * 2)}" (val TEXT)')
+    con.execute(f'INSERT INTO "{malicious.replace(chr(34), chr(34) * 2)}" VALUES (\'ok\')')
+    con.commit()
+    con.close()
+
+    res = ingest(src, out_dir=tmp_path / "out")
+    assert malicious in res.tables
+    assert res.tables[malicious] == 1
+    assert res.tables["marks"] == 0
+    assert res.columns[malicious] == {"val": "val"}
+
+
 # --- general --------------------------------------------------------------
 
 def test_each_upload_gets_its_own_database(tmp_path):
@@ -159,3 +177,27 @@ def test_missing_and_too_large(tmp_path, monkeypatch):
     with pytest.raises(IngestError, match="larger than"):
         ingest(src, out_dir=tmp_path / "out")
     assert MAX_BYTES == 50 * 1024 * 1024
+
+
+def test_parquet_ingest_with_reader_and_missing_dependency(tmp_path, monkeypatch):
+    import pandas as pd
+
+    pq = tmp_path / "sales_q3.parquet"
+    pq.write_bytes(b"PAR1")
+
+    monkeypatch.setattr(
+        pd,
+        "read_parquet",
+        lambda path: pd.DataFrame([{"City Name": "Pune", "Order Amount": 45000.0}]),
+    )
+    res = ingest(pq, out_dir=tmp_path / "out")
+    assert res.tables == {"sales_q3": 1}
+    assert res.columns["sales_q3"] == {"city_name": "City Name", "order_amount": "Order Amount"}
+
+    def _missing_parquet(path):
+        raise ImportError("no pyarrow")
+
+    monkeypatch.setattr(pd, "read_parquet", _missing_parquet)
+    monkeypatch.setitem(__import__("sys").modules, "duckdb", None)
+    with pytest.raises(IngestError, match="Parquet"):
+        ingest(pq, out_dir=tmp_path / "out2")

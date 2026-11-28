@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  test:
+  backend:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,19 +15,51 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
-      - name: Install
+      - name: Install package and test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,app]"
+          pip install -e ".[app,dev]"
 
-      # Gate order per docs/13-cicd.md. Steps below are added as they are built:
-      #   lint + type check
-      #   unit tests (verifier semantics, advantage computation)
-      #   adversarial SQL suite   <- blocking
-      #   integration + API tests
-      #   frontend build + component tests
-      #   secret + dependency scan
-      #   artifact schema validation
-      - name: Unit tests
+      - name: Run full test suite
         run: pytest -q
+
+      - name: Run curated v1 offline benchmark gate
+        run: python scripts/eval_v1.py --mode offline --attempts 4 --out /tmp/v1_eval_report.json
+
+      - name: Verify zero emojis across codebase
+        run: |
+          python -c "import pathlib, re; pat=re.compile(r'[\U0001F300-\U0001FAFF\u2600-\u27BF]'); files=list(pathlib.Path('verdict').rglob('*.py'))+list(pathlib.Path('tests').rglob('*.py'))+list(pathlib.Path('scripts').rglob('*'))+list(pathlib.Path('frontend/src').rglob('*.ts*'))+list(pathlib.Path('docs').rglob('*'))+[pathlib.Path('README.md')]; bad=[str(p) for p in files if p.is_file() and pat.search(p.read_text(encoding='utf-8', errors='ignore'))]; assert not bad, f'Emojis found in: {bad}'"
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Lint and build frontend
+        working-directory: frontend
+        run: |
+          npm run lint
+          npm run build
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build multi-stage Docker image
+        run: docker build -t verdict:ci .

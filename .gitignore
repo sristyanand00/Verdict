@@ -4,6 +4,13 @@ __pycache__/
 datasets/
 scratch/
 results/*.json
+results/v1_eval_report.json
+frontend/node_modules/
+frontend/dist/
+*.sqlite
+*.sqlite3
+*.db
+*.gguf
 
 # Model checkpoints must never enter git history (same reason as datasets/).
 models/

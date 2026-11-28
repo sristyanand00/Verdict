@@ -46,6 +46,7 @@ There are three levels: `trusted`, `review` and `reject`. Every answer carries a
 | `conflict` | review | Differs from an approved answer to a near-identical question. |
 | `second_model` | review / trusted | The second model disagrees (review) or agrees (trusted). |
 | `not_empty` | trusted | The answer has values. |
+| `sanity` | review | Deterministic sanity checks flagged an anomaly (join fan-out, range bounds, zero count, or ungrounded output). |
 
 Rules are checked in this order: not in data, two meanings, reject, review, trusted.
 
@@ -140,10 +141,12 @@ Costs `prices.ask` credits:
 - A `review` or `reject` verdict is a real answer and is charged. A server failure (503, 500) is not charged.
 - Two asks sent at the same time cannot take the balance below 0: the second gets 402 if the first already holds the last credit.
 
-Request. `database_id` and `model` are optional. If left out, the current values from `/api/settings` are used.
+| `POST /api/ask` | `{question, database_id?, model?, thread_id?, parent_ask_id?, mode?}` |
+
+Request. `database_id` and `model` are optional. If left out, the current values from `/api/settings` are used. `mode` is `"auto"` (default), `"direct"` (single verified SQL query), or `"investigation"` (multi-step SQL + sandboxed Python statistical analysis). Pass `thread_id` and `parent_ask_id` for follow-up questions in a multi-turn thread.
 
 ```json
-{ "question": "How many accounts?", "database_id": "financial", "model": "qwen" }
+{ "question": "How many accounts?", "database_id": "financial", "model": "qwen", "mode": "auto" }
 ```
 
 Response:
@@ -151,8 +154,11 @@ Response:
 ```json
 {
   "ask_id": "a_3f9c1e2b7d",
+  "thread_id": "a_3f9c1e2b7d",
+  "parent_ask_id": null,
   "question": "How many accounts?",
   "database_id": "financial",
+  "analysis_mode": "direct",
   "level": "trusted",
   "reasons": [ { "code": "agreement", "text": "7 of 8 attempts agree." },
                { "code": "not_empty", "text": "The answer has values." } ],
@@ -188,8 +194,17 @@ Response:
   "cached_at": null,
   "created_at": "2026-11-19T10:15:02+00:00",
   "review_id": null,
+  "review_status": null,
+  "chosen_option": null,
   "flagged": false,
-  "flag_note": null
+  "flag_note": null,
+  "repair_attempts": 0,
+  "repair_notes": [],
+  "sanity": { "ok": true, "warnings": [], "checks": [] },
+  "steps": [],
+  "chart": null,
+  "narrative": { "summary": "Verified result for COUNT(*): 4,500.", "bullets": [], "citations": [] },
+  "suggested_followups": []
 }
 ```
 
@@ -200,7 +215,7 @@ Field notes:
   - Empty (`null` or `[]`) for `reject`, and also when `options` is set.
 - `rows` holds at most 500 rows. `row_count` is the number of rows in what is sent.
 - `attempts[].kind` is `sql`, `cannot_answer` or `empty`. `status` is the verifier result (`ok`, `blocked`, `timeout`, `error` or `crashed`), or `null` when no SQL ran. `group` is an index into `groups`, or `null`.
-- `checks` always lists these 7 keys, in this order: `safe`, `ran`, `agreement`, `not_empty`, `no_split`, `known_numbers`, `second_model`.
+- `checks` lists `safe`, `ran`, `agreement`, `not_empty`, `no_split`, `known_numbers`, `second_model`, and `sanity` (when sanity checks ran).
   - Each `status` is `pass`, `fail`, `off` or `info`.
   - `off` means the check did not run, and `detail` says why. Never show `off` as passed.
   - `info` (added 25 Nov) is a fact, not evidence about this answer. Show it in a neutral style, never as a green tick. Used for:
@@ -216,6 +231,23 @@ Field notes:
 - `cache_hit` and `cached_at` (added 26 Nov): a repeated question (same database, same words ignoring case and spacing, same model and attempts, and no change to that database's knowledge since) is answered from the cache. `cache_hit` is then `true` and `cached_at` is when the answer was first made; show it ("Answered from cache, first checked at ..."). It is still saved as the user's own ask, goes to the review queue if not trusted, and is charged like any answer. Any approval, fix, meaning or known number on that database makes the next ask run fresh.
 - `review_id`: anything that is not trusted is added to the review queue, and this is that item's id.
 - `usage` (added 26 Nov): `model_ms` is the time spent waiting for the model; the rest of `latency_ms` is running the SQL and the checks. `prompt_tokens` and `completion_tokens` add up all attempts, as the model server reports them (0 when it does not). All three are 0 on a cache hit, because no model was called. Older saved asks have no `usage`.
+- `review_status` and `chosen_option`: current review queue status (`"open"`, `"approved"`, `"fixed"`, `"rejected"`, or `null`) and resolved `options` index (`int` or `null`) so reloaded threads preserve disambiguation choices.
+- `thread_id` and `parent_ask_id`: identifier of the multi-turn analysis thread and previous turn (`null` for the first turn).
+- `analysis_mode`: `"direct"` or `"investigation"`.
+- `repair_attempts` and `repair_notes`: number of autonomous inspect-plan-repair iterations performed and plain-English descriptions of any fixes applied (e.g. matched filter casing).
+- `sanity`: `{ok, warnings, checks: [{key, status, detail}]}` from deterministic checks (empty/zero-count, join fan-out, range invariants).
+- `steps`: `[{step_id, title, kind, sql, code, status, columns, rows, row_count, summary, error, elapsed_ms}]` for multi-step SQL and sandboxed Python analysis.
+- `chart`: `{type: 'line' | 'bar' | 'scatter', title, x_key, y_keys, x_label, y_label, points}` inferred deterministically from result shape and types, or `null`.
+- `narrative`: `{summary, bullets, citations: [{id, text, step_id, row, col, value}]}` where every cited number is programmatically bound to a verified cell.
+- `suggested_followups`: up to 3 deterministic schema-grounded follow-up questions tailored to columns/tables not yet used (`[]` on `reject`).
+
+## `POST /api/ask/stream`
+
+Same request body and credit/review semantics as `POST /api/ask`, returning `text/event-stream` Server-Sent Events:
+
+- `event: stage` -> `{"stage": "profiling" | "generating" | "executing" | "repairing" | "verifying" | "investigating" | "narrating" | "cache", "detail": "..."}`
+- `event: done` -> the exact `AskResponse` JSON object
+- `event: error` -> `{"status": 400 | 402 | 429 | 503 | 504 | 500, "detail": "..."}`
 
 ## Asks
 
@@ -225,6 +257,8 @@ The caller's own asks only (the provider sees all). Another user's ask is 404.
 |---|---|---|
 | `GET /api/asks?limit=20&database_id=` | | `[{ask_id, database_id, question, level, answer_text, created_at, flagged}]`, newest first |
 | `GET /api/asks/{ask_id}` | | The full `/api/ask` response, plus the current `review_id`, `flagged` and `flag_note` |
+| `GET /api/threads?limit=50&database_id=` | | `[{thread_id, database_id, root_question, latest_level, turn_count, latest_answer_text, updated_at}]`, newest first |
+| `GET /api/threads/{thread_id}` | | `AskResponse[]`, oldest first, for all turns in one analysis thread owned by caller (or admin). 404 if unknown. |
 | `GET /api/asks/{ask_id}/events` | | The history of the ask, oldest first: `[{actor, action, detail, created_at}]`. `actor` is `verdict` or `analyst`. `action` is `asked`, `flagged`, `chosen`, `approved`, `fixed` or `rejected`. Asks made before 25 Nov have no events. |
 | `POST /api/asks/{ask_id}/flag` | `{"note": "..."}` | `{"ok": true, "review_id": "r_..."}`. The analyst says a Trusted answer is wrong, and it goes to the review queue. |
 | `POST /api/asks/{ask_id}/choose` | `{"option": 0, "save_meaning": {term, definition, sql_hint?}}` (`save_meaning` is optional) | Picks one reading of a two-meaning question. Approves it, saves it as an example, and returns the review item. |
@@ -259,14 +293,16 @@ Resolve body:
 - After that, the question and SQL are saved as an approved example, plus a known number if one was asked for.
 - If the item is already resolved, the server returns 409.
 
-## Saved answers
+## Saved answers and scheduled monitors
 
 | Method and path | Body | Returns |
 |---|---|---|
 | `GET /api/saved` | | `SavedItem[]`, newest first. The caller's own. |
 | `POST /api/saved` | `{ask_id, name}` | The new `SavedItem`. 404 if the ask is not the caller's. |
 | `DELETE /api/saved/{id}` | | `{ok: true}` |
+| `PUT /api/saved/{id}/schedule` | `{cadence}` | The updated `SavedItem` (`cadence`: `manual`, `hourly`, `daily`, or `weekly`). |
 | `POST /api/saved/{id}/rerun` | | The `SavedItem` after asking the same question again, always fresh (never from the cache). Costs `prices.ask` (402 if the balance is too low). |
+| `POST /api/saved/check-due` | | `{checked, anomalies, items}` after running any due scheduled monitors for the caller (or all for admin). |
 
 ```ts
 type SavedItem = {
@@ -278,6 +314,16 @@ type SavedItem = {
   last_value: string | null   // answer_text of the newest run
   last_run_at: string
   changed: boolean            // true when the last rerun changed the answer or its level
+  database_id: string | null
+  question: string | null
+  analysis_mode?: 'direct' | 'investigation'
+  cadence: 'manual' | 'hourly' | 'daily' | 'weekly'
+  next_run_at: string | null
+  baseline_mean: number | null
+  baseline_std: number | null
+  anomaly_detected: boolean
+  anomaly_detail: string | null
+  history: { at: string; value: string | null; numeric_value: number | null; level: 'trusted' | 'review' | 'reject' }[]
 }
 ```
 
@@ -294,6 +340,7 @@ The SQL goes through the same read-only verifier as every attempt, and anything 
 | Method and path | Body | Returns |
 |---|---|---|
 | `GET /api/knowledge?database_id=olist` | | `{meanings: [...], examples: [...], known_numbers: [...]}` |
+| `GET /api/knowledge/suggestions?database_id=olist` | | `[{term, definition, sql_hint, table, confidence}]` proposed from the profiled schema |
 | `POST /api/knowledge/meanings` | `{database_id, term, definition, sql_hint?}` | The new meaning |
 | `DELETE /api/knowledge/{kind}/{id}` | | `{"ok": true}`. `kind` is `meanings`, `examples` or `known`. Admin only (403 for analysts). |
 | `POST /api/knowledge/known/{id}/recheck` | | `{ok, changed, saved_value, value_now, result}` |
@@ -309,8 +356,10 @@ What each item holds:
 | Method and path | Returns |
 |---|---|
 | `GET /api/databases` | `[{id, name, description, source, available, tables_count}]`. `source` is `preloaded` or `upload`. If `available` is false, the file is not there yet. `description` is one line about the data (empty for uploads). |
-| `POST /api/databases/upload` | Multipart, with the file in the field `file` (CSV, XLSX or SQLite, up to 50 MB). Returns `{id, name, source, available, tables_count, tables, columns}`. 403 when the server has uploads turned off. Old uploads may be deleted automatically (`VERDICT_UPLOAD_TTL_HOURS`). |
+| `POST /api/databases/upload` | Multipart, with the file in the field `file` (CSV, XLSX, Parquet or SQLite, up to 50 MB). Returns `{id, name, source, available, tables_count, tables, columns}`. 403 when the server has uploads turned off. Old uploads may be deleted automatically (`VERDICT_UPLOAD_TTL_HOURS`). |
+| `DELETE /api/databases/{id}` | Returns `{ok: true, id}` and deletes the uploaded SQLite file. 403 on preloaded databases; 404 on another user's upload. |
 | `GET /api/databases/{id}/schema` | `{id, name, tables: [{name, row_count, columns: [{name, type}]}]}` |
+| `GET /api/databases/{id}/profile` | `{database_id, hash, tables: [{name, row_count, columns: [{name, type, null_pct, distinct_count, min, max, top_values}]}], relationships: [{from_table, from_column, to_table, to_column, source}]}` |
 | `GET /api/models` | `[{id, label, kind, provider, private, reachable}]`. `kind` is `own` (the trained Qwen that answers analysts), `base` (the untrained Qwen, `qwen-base`, Model Arena only) or `outside` (Gemini, ChatGPT and others, Model Arena only). Only `own` models can be used for Ask; asking with a `base` model gives 400. `provider` is how the server reaches it: `openai` (vLLM, Ollama or an OpenAI-style cloud API) or `gemini`. Outside models other than Gemini are listed only when their API key is set on the server. |
 | `GET /api/settings` | `{database_id, model, second_model, second_model_id}` |
 | `PUT /api/settings` | The same fields, all optional. Returns the new settings. Admin only (403 for analysts). |

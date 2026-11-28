@@ -91,3 +91,40 @@ def test_server_errors_raise():
             OpenAICompatWriter(s.url, "m").write("p", 3)
     finally:
         s.close()
+
+
+def test_cancellation_stops_remaining_attempts(server):
+    import threading
+
+    cancel = threading.Event()
+    cancel.set()
+    w = OpenAICompatWriter(server.url, "verdict-qwen", max_parallel=1)
+    with pytest.raises(LLMError, match="cancelled"):
+        w.write("p", 4, cancel_event=cancel)
+    assert len(server.requests) == 0
+
+
+def test_local_qwen_keeps_standard_prompt_by_default(monkeypatch):
+    from verdict.api.state import default_models, make_writer
+
+    monkeypatch.delenv("VERDICT_QWEN_MAX_PARALLEL", raising=False)
+    monkeypatch.delenv("VERDICT_QWEN_PROMPT_STYLE", raising=False)
+    models = {m.id: m for m in default_models()}
+    assert models["qwen"].prompt_style == "standard"
+    w = make_writer(models["qwen"])
+    assert isinstance(w, OpenAICompatWriter)
+    assert w.system_prompt is None
+    assert w.max_parallel == 8
+
+
+def test_local_qwen_training_prompt_and_low_parallelism_are_opt_in(monkeypatch):
+    from verdict.api.state import default_models, make_writer
+    from verdict.engine.generate import QWEN_SYSTEM_INSTRUCTION
+
+    monkeypatch.setenv("VERDICT_QWEN_MAX_PARALLEL", "1")
+    monkeypatch.setenv("VERDICT_QWEN_PROMPT_STYLE", "qwen")
+    models = {m.id: m for m in default_models()}
+    w = make_writer(models["qwen"])
+    assert models["qwen"].prompt_style == "qwen"
+    assert w.system_prompt == QWEN_SYSTEM_INSTRUCTION
+    assert w.max_parallel == 1

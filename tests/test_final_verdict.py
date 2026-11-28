@@ -150,3 +150,26 @@ def test_checks_show_split_and_conflict_as_fail():
     assert c["no_split"].status == "fail"
     c = by_key(build_checks(grouping(grp(1, 8)), T, None, "Differs.", 1, ("off", "Off.")))
     assert c["known_numbers"].status == "fail" and c["known_numbers"].detail == "Differs."
+
+
+def test_checks_include_sanity_and_suppress_ticks_on_not_in_data():
+    from verdict.engine.sanity import SanityCheck, SanityReport
+
+    bad_sanity = SanityReport(
+        ok=False,
+        warnings=["Join multiplied row count from 3 to 12"],
+        checks=[SanityCheck("join_fanout", "fail", "Join multiplied row count from 3 to 12")],
+        should_repair=True,
+    )
+    c = by_key(build_checks(grouping(grp(1, 8)), T, None, None, 0, ("off", "Off."), sanity=bad_sanity))
+    assert c["sanity"].status == "fail"
+    assert "Join multiplied" in c["sanity"].detail
+
+    c_rej = by_key(build_checks(
+        grouping(grp(1, 8)), T, None, None, 0, ("off", "Off."),
+        sanity=bad_sanity, force_not_in_data="satisfaction",
+    ))
+    assert c_rej["agreement"].status == "fail"
+    assert c_rej["not_empty"].status == "off"
+    assert c_rej["no_split"].status == "off"
+    assert c_rej["sanity"].status == "off"

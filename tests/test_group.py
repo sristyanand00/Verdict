@@ -49,3 +49,18 @@ def test_empty_answer_detected(tmp_path):
     db = make_tiny_db(tmp_path)
     g = run_and_group([sql("SELECT SUM(score) FROM marks WHERE subject = 'dbms'")], db)
     assert g.top.is_empty_answer
+
+
+def test_filtered_zero_count_is_flagged_but_not_empty(tmp_path):
+    # A 0 from a filtered COUNT is its own flag (used by repair and the
+    # receipt). It is not "empty", so the calibrated agreement level and the
+    # zero-answer rule in trust.py stay as they were.
+    db = make_tiny_db(tmp_path)
+    g_zero = run_and_group([sql("SELECT COUNT(*) FROM marks WHERE subject = 'dbms'")], db)
+    assert g_zero.top.is_zero_filtered_count
+    assert not g_zero.top.is_empty_answer
+    assert g_zero.top.is_zero_answer
+
+    g_nonzero = run_and_group([sql("SELECT COUNT(*) FROM marks WHERE subject = 'DBMS'")], db)
+    assert not g_nonzero.top.is_zero_filtered_count
+    assert not g_nonzero.top.is_empty_answer
