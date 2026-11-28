@@ -4,17 +4,9 @@
 import { Link } from 'react-router-dom'
 import { LevelBadge } from '../components/LevelBadge'
 import { AnimatedHeadline, AnimatedWords } from '../components/AnimatedText'
+import { FlowStory } from '../components/FlowStory'
 import { Handshake } from '../components/Handshake'
 import { Logo } from '../components/Logo'
-
-const STEPS = [
-  { title: 'Question', body: 'The analyst asks in plain English.' },
-  { title: '8 SQL attempts', body: 'Verdict writes the query eight separate times.' },
-  { title: 'Safe run', body: 'Each runs read-only, in its own process, with a time limit.' },
-  { title: 'Group', body: 'Attempts with the same result are grouped together.' },
-  { title: 'Checks', body: 'Agreement, empty results, two meanings, conflicts.' },
-  { title: 'Verdict', body: 'Trusted, Review or Reject, with the reasons.' },
-]
 
 const BTN = 'inline-flex items-center gap-2.5 rounded-full border-[0.0938rem] px-[1.375rem] py-3 text-sm font-bold transition-transform hover:-translate-y-px'
 
@@ -131,16 +123,8 @@ export default function Landing() {
       {/* flow diagram */}
       <section id="how" className="pt-16">
         <h2 className="mb-2 text-[2.125rem] font-bold tracking-tight">How a verdict is made</h2>
-        <p className="mb-8 text-muted">The steps every question goes through before the analyst sees an answer.</p>
-        <ol className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          {STEPS.map((s, i) => (
-            <li key={s.title} className="rounded-xl border border-line bg-surface p-4">
-              <p className="text-xs text-muted">Step {i + 1}</p>
-              <p className="mt-1 font-semibold">{s.title}</p>
-              <p className="mt-1 text-sm text-muted">{s.body}</p>
-            </li>
-          ))}
-        </ol>
+        <p className="mb-8 text-muted">An example of one question going from the analyst to a checked answer. The numbers in it are only for illustration. Click any step to jump to it.</p>
+        <FlowStory />
 
         <div className="mt-6 grid grid-cols-1 gap-3 md:grid-cols-3">
           <LevelExplain level="trusted" body="Most attempts agree and every check that ran passed. The reasons and the evidence are one click away, so you can see why." />

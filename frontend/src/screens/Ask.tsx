@@ -19,6 +19,16 @@ import { describeError } from '../lib/errors'
 import { useSession } from '../lib/useSession'
 import type { AskResponse, AskStageEvent, Level, MeaningOption, VerifiedCitation } from '../lib/types'
 
+// Example questions, only for databases we know. Other databases show none.
+const TRY: Record<string, string[]> = {
+  olist: [
+    'How many orders were canceled?',
+    'Which payment type is used most often?',
+    'How many orders were delivered late in 2018?',
+    'What was our return on ad spend in 2018?',
+  ],
+}
+
 const HEADLINE: Record<Level, string> = {
   trusted: 'Trusted answer',
   review: 'Needs review',
@@ -212,6 +222,16 @@ export default function Ask() {
             Each question uses {me.prices.ask} {me.prices.ask === 1 ? 'credit' : 'credits'}. You have {me.credits.balance.toLocaleString('en-US')} left.{' '}
             <Link to="/account" className="text-brand-text hover:underline">See usage</Link>
           </p>
+        )}
+        {db && TRY[db.id] && (
+        <div className="mb-8 flex flex-wrap items-center gap-2 text-xs text-muted">
+          Try:
+          {TRY[db.id].map((t) => (
+            <button key={t} type="button" onClick={() => void submit(t)} disabled={busy || !db} className="rounded-full border border-line bg-surface-2 px-3 py-1 text-ink hover:border-brand disabled:opacity-50">
+              {t}
+            </button>
+          ))}
+        </div>
         )}
         {databases && !db && <p className="mb-8 text-sm text-muted">Pick a database to ask a question.</p>}
 
