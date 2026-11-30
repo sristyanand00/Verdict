@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../lib/api'
 import { copyReceipt, download } from '../lib/export'
-import { formatCell, formatDate, percent, range, seconds, timeAgo } from '../lib/format'
+import { formatCell, formatDate, percent, seconds, timeAgo } from '../lib/format'
 import { GROUP_COLORS, groupLetter } from '../lib/groups'
 import type { AskEvent, AskResponse, CheckStatus } from '../lib/types'
 import { LevelBadge } from './LevelBadge'
@@ -230,13 +230,7 @@ export function Receipt({ ask, onClose }: { ask: AskResponse; onClose: () => voi
               In testing, Trusted answers were right <b>{percent(ask.tested_trust.precision)}</b> of the time
               {ask.tested_trust.trusted !== undefined && ask.tested_trust.trusted_correct !== undefined &&
                 ` (${ask.tested_trust.trusted_correct} of ${ask.tested_trust.trusted})`}
-              <span className="text-muted"> ({range(ask.tested_trust.low, ask.tested_trust.high)}), on {ask.tested_trust.on}.</span>
-              {ask.tested_trust.rule && (
-                <span className="mt-1 block text-xs text-muted">
-                  {ask.tested_trust.rule}.
-                  {ask.tested_trust.precision < 0.85 && ' Our target is 85%; this rule has not reached it yet, so check important numbers.'}
-                </span>
-              )}
+              .<span className="text-muted"> Check numbers that matter before you use them.</span>
             </p>
           ) : (
             <p className="text-sm text-muted">Not measured yet. The Trusted rule (enough of the 8 attempts agree) is a hand-picked threshold that has not been tested on this model.</p>

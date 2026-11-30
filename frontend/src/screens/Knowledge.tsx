@@ -115,7 +115,7 @@ export default function Knowledge({ mode }: { mode: Mode }) {
         Knowledge never skips the checks.
       </p>
       <div className="mt-4">
-        <DatabasePicker />
+        <DatabasePicker allowUpload={false} />
       </div>
 
       {shownMsg && <p className={`mt-4 text-sm ${shownMsg.ok ? 'text-lv-green' : 'text-lv-red'}`}>{shownMsg.text}</p>}

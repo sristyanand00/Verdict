@@ -51,8 +51,11 @@ export default function Review() {
       {error && <p className="rounded-xl border border-lv-red/50 bg-lv-red-tint p-4 text-sm">{error}</p>}
 
       {data && items.length === 0 && (
-        <div className="rounded-2xl border border-dashed border-line p-10 text-center text-muted">
-          {show === 'open' ? 'Nothing to review. Every open question has been handled.' : 'Nothing here yet.'}
+        <div className="rounded-2xl border border-dashed border-line p-10 text-center">
+          <div className="font-semibold text-ink">{show === 'open' ? 'Nothing needs your attention' : 'No reviews yet'}</div>
+          <p className="mx-auto mt-1 max-w-[32rem] text-sm text-muted">
+            When Verdict is not sure about an answer, or you flag a Trusted answer as wrong, it appears here for you to approve, fix or reject.
+          </p>
         </div>
       )}
 

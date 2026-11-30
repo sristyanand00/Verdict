@@ -55,8 +55,26 @@ export function DatabaseProvider({ children }: { children: ReactNode }) {
       .catch((e) => {
         if (!cancelled) setError(e instanceof Error ? e.message : 'Could not load the databases')
       })
-    // an upload finished (possibly while another page was open): load the list and the choice again
-    const onUploaded = () => void reload()
+    // An upload finished (possibly while another page was open). List and select the new database
+    // at once, so the next question goes to it, then load the full list again in the background.
+    const onUploaded = (e: Event) => {
+      const up = (e as CustomEvent<DatabaseInfo | undefined>).detail
+      if (up && up.id) {
+        const entry: DatabaseInfo = {
+          id: up.id,
+          name: up.name,
+          description: up.description ?? '',
+          source: 'upload',
+          available: true,
+          tables_count: up.tables_count,
+          knowledge_editable: up.knowledge_editable ?? true,
+        }
+        setDatabases((list) => (list && !list.some((d) => d.id === up.id) ? [...list, entry] : list))
+        localStorage.setItem(KEY, up.id)
+        setCurrentId(up.id)
+      }
+      void reload()
+    }
     window.addEventListener('verdict:databases', onUploaded)
     return () => {
       cancelled = true

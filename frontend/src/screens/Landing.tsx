@@ -1,11 +1,7 @@
-// Intro screen: headline, how a verdict is made, and the tested number.
-// The tested number comes from /api/tested-trust (results.json, written by the trust run).
-// Without that file it shows "Not measured yet".
+// Intro screen: headline, how a verdict is made, and the analyst loop.
+// Evaluation numbers are not shown here; they live in the Model Arena (provider only).
 
-import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api } from '../lib/api'
-import type { TestedTrust } from '../lib/types'
 import { useSession } from '../lib/useSession'
 import { LevelBadge } from '../components/LevelBadge'
 import { AnimatedHeadline, AnimatedWords } from '../components/AnimatedText'
@@ -21,26 +17,11 @@ const FACTS: { title: string; body: string }[] = [
   { title: 'Reasons, not scores', body: 'Every verdict says why' },
 ]
 
-const SOURCES = ['Olist e-commerce', 'BIRD benchmark databases', 'Your CSV or Excel', 'Any SQLite file']
+const SOURCES = ['Olist e-commerce', 'BIRD benchmark databases', 'Your own SQLite database']
 
 export default function Landing() {
   const { me } = useSession()
   const isAdmin = me?.user.role === 'admin'
-  const [tested, setTested] = useState<TestedTrust | null>(null)
-
-  useEffect(() => {
-    let alive = true
-    api
-      .testedTrust()
-      .then((r) => {
-        const t = r.tested_trust
-        if (alive && t && typeof t.precision === 'number') setTested(t)
-      })
-      .catch(() => {}) // no results.json yet: keep "Not measured yet"
-    return () => {
-      alive = false
-    }
-  }, [])
 
   return (
     <div className="relative overflow-hidden">
@@ -156,15 +137,6 @@ export default function Landing() {
         </div>
       </section>
 
-      {/* tested number: from results.json, empty until it exists */}
-      <section className="pt-24">
-        <h2 className="mb-2 text-[2.125rem] font-bold tracking-tight">Tested, not guessed</h2>
-        <p className="mb-8 text-muted">Measured on questions the model had never seen, with a range, not a guess.</p>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          {tested ? <TestedStat t={tested} /> : <PendingStat label="How often Trusted was right" />}
-        </div>
-      </section>
-
       <section className="mt-24 flex flex-wrap items-center justify-between gap-5 rounded-3xl bg-brand p-10 text-on-brand">
         <h3 className="max-w-[45rem] text-[1.75rem] font-bold leading-tight">
           AI can write the query. Verdict tells you whether to trust the answer.
@@ -218,26 +190,3 @@ function LevelExplain({ level, body }: { level: 'trusted' | 'review' | 'reject';
   )
 }
 
-function TestedStat({ t }: { t: TestedTrust }) {
-  const pct = (x: number) => `${Math.round(x * 100)}%`
-  const counts = t.trusted != null && t.trusted_correct != null ? `${t.trusted_correct} of ${t.trusted} Trusted answers were right. ` : ''
-  return (
-    <div className="rounded-2xl border border-line bg-surface p-6">
-      <div className="mb-2 font-mono text-4xl font-bold text-ink">{pct(t.precision)}</div>
-      <div className="mb-1 font-semibold">How often Trusted was right</div>
-      <div className="text-xs leading-relaxed text-muted">
-        {counts}95% range {pct(t.low)} to {pct(t.high)}. On {t.on}.
-      </div>
-    </div>
-  )
-}
-
-function PendingStat({ label }: { label: string }) {
-  return (
-    <div className="rounded-2xl border border-line bg-surface p-6">
-      <div className="mb-2 font-mono text-4xl font-bold text-muted">--</div>
-      <div className="mb-1 font-semibold">{label}</div>
-      <div className="text-xs text-muted">Not measured yet</div>
-    </div>
-  )
-}

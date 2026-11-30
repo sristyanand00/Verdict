@@ -32,7 +32,14 @@ def _db_json(d, user: dict | None) -> dict:
     out = {"id": d.id, "name": d.name, "description": d.description, "source": d.source,
            "available": d.available, "tables_count": None,
            # whether this user may add meanings, examples and known numbers
-           "knowledge_editable": d.knowledge_editable_by(user)}
+           "knowledge_editable": d.knowledge_editable_by(user),
+           # real values only: the file's size on disk and the upload time (None when unknown)
+           "engine": d.engine, "size_bytes": None, "created_at": d.created_at or None}
+    if d.available and d.engine == "sqlite":
+        try:
+            out["size_bytes"] = Path(d.path).stat().st_size
+        except OSError:
+            pass
     if d.available:
         try:
             if d.engine != "sqlite":

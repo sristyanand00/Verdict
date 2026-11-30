@@ -11,7 +11,7 @@ import { api, ApiError, isAbort, notifyChanged } from './api'
 import { describeError } from './errors'
 import { replayOn } from './replay'
 import { formatCell } from './format'
-import type { AskResponse, ModelInfo, MonitorCadence, SavedItem } from './types'
+import type { AskResponse, ModelInfo, MonitorCadence, SavedItem, UploadResult } from './types'
 import { useSession } from './useSession'
 import {
   AREA_PATH,
@@ -517,7 +517,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           } catch {
             // storage not available: the picker keeps its current choice
           }
-          window.dispatchEvent(new Event('verdict:databases'))
+          // carries the new database, so the picker can list and select it at once (lib/database.tsx)
+          window.dispatchEvent(new CustomEvent<UploadResult>('verdict:databases', { detail: r }))
           const text = `Uploaded ${r.name}: ${r.tables_count} ${r.tables_count === 1 ? 'table' : 'tables'}. It is now the database in use.`
           setWs((w) => (w.upload ? { ...w, upload: { ...w.upload, ...ended(w.upload, 'done'), message: { ok: true, text } }, unread: unreadIfAway(w, 'data') } : w))
         })

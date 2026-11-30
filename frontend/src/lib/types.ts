@@ -399,6 +399,9 @@ export type DatabaseInfo = {
   tables_count: number
   // may this user add meanings, approved examples and known numbers? Shared databases: provider only
   knowledge_editable: boolean
+  engine?: string // "sqlite" or "postgres"
+  size_bytes?: number | null // file size on disk; null when unknown
+  created_at?: string | null // upload time; null for provided databases
 }
 
 export type DatabaseSchema = {

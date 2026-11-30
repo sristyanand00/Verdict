@@ -100,6 +100,8 @@ class Database:
     description: str = ""
     engine: str = "sqlite"
     dsn: str = ""
+    #: when it was uploaded (ISO time); empty for preloaded databases
+    created_at: str = ""
 
     def visible_to(self, user: dict | None) -> bool:
         """Preloaded SQLite databases are for everyone; an upload only for its
@@ -499,7 +501,8 @@ class AppState:
         """Preloaded databases plus the uploads ``user`` may see."""
         self.remove_old_uploads()
         ups = [
-            Database(d["id"], d["name"], Path(d["path"]), d["source"], d.get("user_id"))
+            Database(d["id"], d["name"], Path(d["path"]), d["source"], d.get("user_id"),
+                     created_at=d.get("created_at") or "")
             for d in self.store.list_databases()
         ]
         return [d for d in self.preloaded + ups if d.visible_to(user)]

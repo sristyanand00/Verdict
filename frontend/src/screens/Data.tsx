@@ -1,22 +1,34 @@
-// Data: the databases this account can use (GET /api/databases), their tables and columns,
-// and uploading a CSV, Excel or SQLite file. An upload is private to the person who uploaded it.
-// The server may have uploads turned off (403); its message is shown as it is.
+// Data: the databases this account can ask about (GET /api/databases): the user's own uploads
+// and the provided ones. Upload a SQLite file, view a database's tables, start asking, remove an upload.
+// Sizes and dates are shown only when the server reports them; nothing is filled in.
+// An upload is private to the person who uploaded it. The server may have uploads turned off (403).
 // The provider also sets the server defaults here (PUT /api/settings is admin only).
 
 import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { ResultTable } from '../components/ResultTable'
+import { SQLITE_ACCEPT } from '../components/DatabasePicker'
 import { api, notifyChanged } from '../lib/api'
 import { csvCell } from '../lib/export'
 import { useDatabase } from '../lib/useDatabase'
 import { describeError } from '../lib/errors'
+import { formatDate } from '../lib/format'
 import { useNow } from '../lib/useNow'
 import { useSession } from '../lib/useSession'
 import { elapsedSeconds, useWorkspace } from '../lib/useWorkspace'
-import type { DatabaseProfile, DatabaseSchema, ModelInfo, Settings, SqlRunResult } from '../lib/types'
+import type { DatabaseInfo, DatabaseProfile, DatabaseSchema, ModelInfo, Settings, SqlRunResult } from '../lib/types'
+
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
 
 export default function Data() {
   const { me } = useSession()
   const { databases, current, error, choose, reload } = useDatabase()
+  const navigate = useNavigate()
   const [openId, setOpenId] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
@@ -32,94 +44,162 @@ export default function Data() {
       await reload()
       notifyChanged()
     } catch (e) {
-      setDeleteError(describeError(e, 'Could not delete the database').text)
+      setDeleteError(describeError(e, 'Could not remove the database').text)
     } finally {
       setDeletingId(null)
     }
   }
 
+  function askAbout(id: string) {
+    choose(id)
+    navigate('/ask')
+  }
+
+  const uploads = (databases ?? []).filter((d) => d.source === 'upload')
+  const provided = (databases ?? []).filter((d) => d.source !== 'upload')
+
+  const card = (d: DatabaseInfo) => (
+    <DatabaseCard
+      key={d.id}
+      d={d}
+      inUse={current?.id === d.id}
+      schemaOpen={openId === d.id}
+      confirming={confirmDeleteId === d.id}
+      deleting={deletingId === d.id}
+      onAsk={() => askAbout(d.id)}
+      onToggleSchema={() => setOpenId(openId === d.id ? null : d.id)}
+      onRemove={() => setConfirmDeleteId(d.id)}
+      onConfirmRemove={() => void removeDatabase(d.id)}
+      onCancelRemove={() => setConfirmDeleteId(null)}
+    />
+  )
+
   return (
     <div className="max-w-[64rem]">
-      <h1 className="text-2xl font-semibold">Data</h1>
-      <p className="mt-1 text-sm text-muted">The databases you can ask about. Verdict only reads them; it never changes your data.</p>
+      <h1 className="text-2xl font-semibold">Your databases</h1>
+      <p className="mt-1 text-sm text-muted">
+        Manage the databases you want Verdict to analyze. Verdict only reads them: every query runs read-only, and your data is never changed.
+      </p>
+
+      <UploadPanel />
 
       {error && <p className="mt-6 text-sm text-lv-red">{error}</p>}
       {deleteError && <p className="mt-4 text-sm text-lv-red">{deleteError}</p>}
-      {!databases && !error && <p className="mt-6 text-sm text-muted">Loading...</p>}
-      {databases && databases.length === 0 && <p className="mt-6 text-sm text-muted">The server lists no databases.</p>}
+      {!databases && !error && <p className="mt-6 text-sm text-muted">Loading databases...</p>}
 
-      {databases && databases.length > 0 && (
-        <ul className="mt-6 divide-y divide-line border-y border-line">
-          {databases.map((d) => (
-            <li key={d.id} className="py-3">
-              <div className="flex flex-wrap items-start gap-4">
-                <div className="min-w-0 flex-1">
-                  <div className={d.available ? 'text-ink' : 'text-muted'}>
-                    {d.name}
-                    {d.source === 'upload' && <span className="ml-2 text-xs text-muted">your upload</span>}
-                    {current?.id === d.id && <span className="ml-2 text-xs text-brand-text">in use</span>}
-                  </div>
-                  {d.description && <div className="text-sm text-muted">{d.description}</div>}
-                  <div className="text-xs text-muted">
-                    {d.available ? `${d.tables_count} ${d.tables_count === 1 ? 'table' : 'tables'}` : 'Not available: the file is not on the server.'}
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-3 text-sm">
-                  {d.available && (
-                    <>
-                      <button onClick={() => setOpenId(openId === d.id ? null : d.id)} className="text-brand-text hover:underline">
-                        {openId === d.id ? 'Hide tables' : 'Show tables'}
-                      </button>
-                      {current?.id !== d.id && (
-                        <button onClick={() => choose(d.id)} className="text-muted hover:text-ink">
-                          Use this
-                        </button>
-                      )}
-                    </>
-                  )}
-                  {d.source === 'upload' && (
-                    confirmDeleteId === d.id ? (
-                      <>
-                        <button
-                          type="button"
-                          disabled={deletingId === d.id}
-                          onClick={() => void removeDatabase(d.id)}
-                          className="font-semibold text-lv-red hover:underline disabled:opacity-50"
-                        >
-                          {deletingId === d.id ? 'Deleting...' : 'Confirm delete'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="text-muted hover:text-ink"
-                        >
-                          Cancel
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(d.id)}
-                        className="text-muted hover:text-lv-red"
-                      >
-                        Delete
-                      </button>
-                    )
-                  )}
-                </div>
+      {databases && (
+        <>
+          <section className="mt-10">
+            <h2 className="text-base font-semibold">Your uploads</h2>
+            {uploads.length === 0 ? (
+              <div className="mt-3 rounded-xl border border-dashed border-line px-6 py-8 text-center">
+                <div className="font-semibold text-ink">No databases uploaded yet</div>
+                <p className="mx-auto mt-1 max-w-[30rem] text-sm text-muted">
+                  Upload a SQLite database above to ask questions about your own data. Only you can see your uploads.
+                </p>
               </div>
-              {openId === d.id && <Schema id={d.id} />}
-            </li>
-          ))}
-        </ul>
-      )}
+            ) : (
+              <ul className="mt-3 space-y-3">{uploads.map(card)}</ul>
+            )}
+          </section>
 
-      <Upload />
+          {provided.length > 0 && (
+            <section className="mt-10">
+              <h2 className="text-base font-semibold">Provided databases</h2>
+              <p className="mt-1 text-sm text-muted">Ready-made databases everyone on this server can ask about.</p>
+              <ul className="mt-3 space-y-3">{provided.map(card)}</ul>
+            </section>
+          )}
+        </>
+      )}
 
       <SqlWorkbench />
 
       {me?.user.role === 'admin' && <ServerDefaults />}
     </div>
+  )
+}
+
+function DatabaseCard({
+  d,
+  inUse,
+  schemaOpen,
+  confirming,
+  deleting,
+  onAsk,
+  onToggleSchema,
+  onRemove,
+  onConfirmRemove,
+  onCancelRemove,
+}: {
+  d: DatabaseInfo
+  inUse: boolean
+  schemaOpen: boolean
+  confirming: boolean
+  deleting: boolean
+  onAsk: () => void
+  onToggleSchema: () => void
+  onRemove: () => void
+  onConfirmRemove: () => void
+  onCancelRemove: () => void
+}) {
+  // only facts the server reported
+  const facts: string[] = [d.engine === 'postgres' ? 'PostgreSQL' : 'SQLite']
+  if (d.available && typeof d.tables_count === 'number') facts.push(`${d.tables_count} ${d.tables_count === 1 ? 'table' : 'tables'}`)
+  if (typeof d.size_bytes === 'number') facts.push(formatBytes(d.size_bytes))
+  if (d.created_at) facts.push(`Added ${formatDate(d.created_at)}`)
+
+  const btn = 'rounded-md border border-line px-3 py-1.5 text-sm text-ink hover:border-brand disabled:opacity-50'
+
+  return (
+    <li className={`rounded-xl border bg-surface p-4 ${inUse ? 'border-brand/60' : 'border-line'}`}>
+      <div className="flex flex-wrap items-start gap-4">
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span title={d.name} className={`truncate font-semibold ${d.available ? 'text-ink' : 'text-muted'}`}>{d.name}</span>
+            {inUse && <span className="rounded-full bg-brand/15 px-2 py-0.5 text-xs text-brand-text">In use</span>}
+            {d.available ? (
+              <span className="text-xs text-lv-green">Ready</span>
+            ) : (
+              <span className="text-xs text-lv-yellow">Not available: the file is not on the server</span>
+            )}
+          </div>
+          <div className="mt-0.5 text-sm text-muted">{facts.join(' · ')}</div>
+          {d.description && <div className="mt-1 text-sm text-muted">{d.description}</div>}
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {d.available && (
+            <>
+              <button type="button" onClick={onAsk} className="rounded-md bg-brand px-3 py-1.5 text-sm font-semibold text-on-brand">
+                Ask questions
+              </button>
+              <button type="button" onClick={onToggleSchema} className={btn}>
+                {schemaOpen ? 'Hide schema' : 'View schema'}
+              </button>
+            </>
+          )}
+          {d.source === 'upload' &&
+            (confirming ? (
+              <>
+                <button type="button" disabled={deleting} onClick={onConfirmRemove} className="rounded-md border border-lv-red/60 px-3 py-1.5 text-sm font-semibold text-lv-red disabled:opacity-50">
+                  {deleting ? 'Removing...' : 'Confirm remove'}
+                </button>
+                <button type="button" onClick={onCancelRemove} className="px-2 py-1.5 text-sm text-muted hover:text-ink">
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button type="button" onClick={onRemove} className="rounded-md px-3 py-1.5 text-sm text-muted hover:text-lv-red">
+                Remove
+              </button>
+            ))}
+        </div>
+      </div>
+      {confirming && (
+        <p className="mt-2 text-xs text-muted">Removing deletes the uploaded copy and the questions, answers and knowledge made from it.</p>
+      )}
+      {schemaOpen && <Schema id={d.id} />}
+    </li>
   )
 }
 
@@ -190,9 +270,10 @@ function Schema({ id }: { id: string }) {
   )
 }
 
+
 // The upload runs in the workspace (lib/workspace.tsx): leaving the page does not stop it, and
 // when it finishes the new database becomes the one in use.
-function Upload() {
+function UploadPanel() {
   const input = useRef<HTMLInputElement>(null)
   const w = useWorkspace()
   const task = w.ws.upload
@@ -206,25 +287,38 @@ function Upload() {
   }
 
   return (
-    <section className="mt-12">
-      <h2 className="text-sm font-semibold">Upload your own data</h2>
-      <p className="mt-1 text-sm text-muted">A CSV, Excel (XLSX), Parquet or SQLite file, up to 50 MB. Only you and the provider can see it. The server may delete old uploads.</p>
-      <input ref={input} type="file" accept=".csv,.xlsx,.parquet,.sqlite,.db,.sqlite3" className="hidden" onChange={(e) => pick(e.target.files?.[0])} />
-      <div className="mt-3 flex items-center gap-3">
-        <button
-          onClick={() => input.current?.click()}
-          disabled={busy}
-          className="rounded-md border border-line px-4 py-1.5 text-sm text-ink hover:border-brand disabled:opacity-50"
-        >
-          {busy ? `Uploading ${task?.fileName}... ${elapsedSeconds(task?.startedAt ?? null, now)} s` : 'Choose a file'}
-        </button>
-        {busy && (
-          <button onClick={w.cancelUpload} className="rounded-md border border-line px-3 py-1.5 text-xs text-muted hover:border-lv-red hover:text-lv-red">
-            Cancel
+    <section className="mt-6 rounded-xl border border-line bg-surface p-5">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0 max-w-[40rem]">
+          <h2 className="text-base font-semibold">Upload a SQLite database</h2>
+          <p className="mt-1 text-sm text-muted">
+            A .sqlite, .sqlite3 or .db file, up to 50 MB. Verdict checks that it is a real SQLite database with tables, keeps a private copy that
+            only you can see, and makes it the database in use. Then open Ask and ask questions about it in plain English.
+          </p>
+        </div>
+        <input ref={input} type="file" accept={SQLITE_ACCEPT} className="hidden" onChange={(e) => pick(e.target.files?.[0])} />
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => input.current?.click()}
+            disabled={busy}
+            className="rounded-md bg-accent px-4 py-2 text-sm font-bold text-on-accent disabled:opacity-60"
+          >
+            {busy ? 'Uploading...' : 'Upload SQLite database'}
           </button>
-        )}
+          {busy && (
+            <button onClick={w.cancelUpload} className="rounded-md border border-line px-3 py-2 text-xs text-muted hover:border-lv-red hover:text-lv-red">
+              Cancel
+            </button>
+          )}
+        </div>
       </div>
-      {task?.message && !busy && <p className={`mt-2 text-sm ${task.message.ok ? 'text-lv-green' : 'text-lv-red'}`}>{task.message.text}</p>}
+      {busy && (
+        <p className="mt-3 text-sm text-muted">
+          Uploading and checking {task?.fileName}... {elapsedSeconds(task?.startedAt ?? null, now)} s
+        </p>
+      )}
+      {task?.message && !busy && <p className={`mt-3 text-sm ${task.message.ok ? 'text-lv-green' : 'text-lv-red'}`}>{task.message.text}</p>}
     </section>
   )
 }

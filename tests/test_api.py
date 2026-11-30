@@ -1,6 +1,7 @@
 """The API end to end, on the tiny fixture database with fixed model replies."""
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -464,6 +465,27 @@ def test_upload_csv(env, tmp_path, monkeypatch):
     assert sch["tables"][0]["row_count"] == 2
     bad = client.post("/api/databases/upload", files={"file": ("x.exe", b"MZ", "application/octet-stream")})
     assert bad.status_code == 400
+
+
+def test_upload_sqlite_listed_with_real_size_and_date(env, tmp_path):
+    client, _, _ = env
+    src = tmp_path / "shop.db"
+    con = sqlite3.connect(src)
+    con.execute("CREATE TABLE pets (name TEXT, kind TEXT)")
+    con.executemany("INSERT INTO pets VALUES (?, ?)", [("a", "cat"), ("b", "dog"), ("c", "cat")])
+    con.commit()
+    con.close()
+    r = client.post("/api/databases/upload", files={"file": ("shop.db", src.read_bytes(), "application/octet-stream")})
+    assert r.status_code == 200, r.text
+    listed = {d["id"]: d for d in client.get("/api/databases").json()}
+    up = listed[r.json()["id"]]
+    assert up["name"] == "shop" and up["tables_count"] == 1 and up["engine"] == "sqlite"
+    assert up["size_bytes"] and up["size_bytes"] > 0 and up["created_at"]
+    assert listed["tiny"]["created_at"] is None   # preloaded: no upload date
+    # the stored file is under a server-made name, never the user's filename or path
+    assert "path" not in up
+    not_sqlite = client.post("/api/databases/upload", files={"file": ("fake.db", b"hello, not a database", "application/octet-stream")})
+    assert not_sqlite.status_code == 400 and "not a SQLite database" in not_sqlite.json()["detail"]
 
 
 def test_serves_built_frontend(tmp_path):

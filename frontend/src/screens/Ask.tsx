@@ -6,6 +6,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import { describeError } from '../lib/errors'
 import { AutoChart } from '../components/AutoChart'
 import { LevelBadge, ReasonChip } from '../components/LevelBadge'
 import { DatabasePicker } from '../components/DatabasePicker'
@@ -369,6 +370,21 @@ function VerdictCard({
   const [err, setErr] = useState<string | null>(null)
   const [cited, setCited] = useState<VerifiedCitation | null>(null)
   const [stepsOpen, setStepsOpen] = useState(false)
+  // Save: persisted on the server (POST /api/saved), listed on the Saved page
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle')
+  const canSave = ask.sql !== null && ask.columns.length > 0
+
+  async function save() {
+    setSaveState('saving')
+    setErr(null)
+    try {
+      await api.save(ask.ask_id, ask.question.trim().slice(0, 200))
+      setSaveState('saved')
+    } catch (e) {
+      setSaveState('idle')
+      setErr(describeError(e, 'Could not save it').text)
+    }
+  }
 
   async function flag() {
     setBusy(true)
@@ -586,6 +602,21 @@ function VerdictCard({
         <button onClick={onReceipt} className="rounded-full bg-brand px-5 py-2 text-sm font-bold text-on-brand">
           Open the receipt
         </button>
+        {canSave &&
+          (saveState === 'saved' ? (
+            <Link to="/saved" className="rounded-full border border-lv-green/50 px-4 py-2 text-sm text-lv-green">
+              Saved. Open Saved
+            </Link>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void save()}
+              disabled={saveState === 'saving'}
+              className="rounded-full border border-line px-4 py-2 text-sm text-ink hover:border-brand disabled:opacity-50"
+            >
+              {saveState === 'saving' ? 'Saving...' : 'Save'}
+            </button>
+          ))}
         {(showAnswer || ask.narrative) && (
           <button type="button" onClick={() => download(ask, 'brief')} className="rounded-full border border-line px-4 py-2 text-sm text-ink hover:border-brand">
             Download brief (.md)
