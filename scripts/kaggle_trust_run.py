@@ -180,7 +180,10 @@ def main() -> int:
         return 1
 
     print("STEP 2/5 packages and Ollama", flush=True)
-    sh(sys.executable, "-m", "pip", "install", "-q", "-e", ".[app]")
+    # The packages only, not the project: pyproject.toml allows Python < 3.13 and
+    # Kaggle runs 3.13. The scripts import the repo from its folder.
+    sh(sys.executable, "-m", "pip", "install", "-q", "sqlglot>=25.0", "python-dotenv", "bcrypt", "fastapi",
+       "python-multipart", "psutil", "scikit-learn", "pandas", "numpy", "openpyxl")
     version = install_ollama()
     print(f"Ollama: {version}", flush=True)
     start_ollama()
