@@ -1,0 +1,73 @@
+{
+  "model_name": "verdict-qwen",
+  "checkpoint": "sft_v2/best (merged, GGUF q8_0)",
+  "prompt_version": "qwen_v1",
+  "prompt_fingerprint": "754980a656e5",
+  "temperature": 0.8,
+  "top_p": 0.9,
+  "max_tokens": 512,
+  "dataset": "BIRD dev",
+  "scorer_version": "compare_results_v1",
+  "timestamp": "2026-11-30T09:40:02+00:00",
+  "git_commit": "75e8ac42e8db619b2824d2dc43a30917d787a40e",
+  "model_entry": {
+    "id": "qwen",
+    "label": "Qwen 1.5B (trained), private",
+    "kind": "openai",
+    "private": true,
+    "base_url": "http://127.0.0.1:11434/v1",
+    "model": "verdict-qwen",
+    "own": true,
+    "arena_only": false,
+    "api_key_env": "",
+    "max_parallel": 8,
+    "prompt_version": "qwen_v1"
+  },
+  "model_digest": "6225e8b19087f7bec14c60fcfbb33166730cef0faa6f720ce594ea513980148e",
+  "ollama": {
+    "digest": "6225e8b19087f7bec14c60fcfbb33166730cef0faa6f720ce594ea513980148e",
+    "size_bytes": 1646573123,
+    "modified_at": "2026-11-30T09:40:01.710117061Z",
+    "details": {
+      "parent_model": "verdict-qwen.gguf",
+      "format": "gguf",
+      "family": "qwen2",
+      "families": [
+        "qwen2"
+      ],
+      "parameter_size": "1.5B",
+      "quantization_level": "Q8_0",
+      "runner": "llamacpp"
+    },
+    "modelfile_parameters": "num_ctx                        8192\nnum_predict                    256\nstop                           \"<|im_end|>\"\nstop                           \"<|endoftext|>\""
+  },
+  "top_p_note": "None means the request leaves top_p out and the server's default applies",
+  "decoding": {
+    "temperature": 0.8,
+    "top_p": 0.9,
+    "max_tokens": 512
+  },
+  "n": 8,
+  "use_evidence": true,
+  "auto_repair": false,
+  "knowledge": "none (empty store)",
+  "second_model": "off",
+  "mode": "auto (direct 8-attempt flow)",
+  "query_timeout_s": "product default (verdict.engine.group.QUERY_TIMEOUT_S)",
+  "gold_timeout_s": 60.0,
+  "dev_json": "/tmp/bird_dev/dev.json",
+  "dev_json_sha256": "630272f2b1c44d8cef2c3b246f623355cf0bbc1e832c81061df895530dfc2f06",
+  "questions_file": "results/trust_eval/questions.json",
+  "questions_sha256": "a6a0481e00fa5cfe93b58a602eba0f57fe499e6ec3d9434c21967597a76e50b4",
+  "calibration_sha256": "8491d6b5170ad72553475432ee01134e21899c0ba35d9865e5fde5709402d8ac",
+  "test_sha256": "4ac9c898172e297a31e2a353ba8be61148e8e6a1e1a2d139ea8ee60feed18407",
+  "split_seed": 0,
+  "model_file_sha256": "a16acd4348d8b99986ea94f77465ddc525ea06ae7b60eada3b331f372375fcad",
+  "machine": "Kaggle, Tesla T4, Ollama 0.40.19",
+  "live_thresholds": {
+    "green": 0.75,
+    "yellow": 0.5,
+    "cannot_answer": 0.5
+  },
+  "live_thresholds_file_sha256": "e27bab37433c568ef0d2bf45b8330fbc5cdd6dfca81ad66752a879b15e5d8a4a"
+}

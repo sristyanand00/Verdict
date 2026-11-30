@@ -239,10 +239,10 @@ def build_narrative(
     mcols, mrows = tables["main"]
     if len(mrows) == 1 and len(mcols) == 1:
         val_txt = b.cite("main", 0, 0)
-        summary = f"Verified result for {mcols[0]}: {val_txt}."
+        summary = f"Result for {mcols[0]}: {val_txt}."
     elif len(mrows) == 1:
         parts = [f"{mcols[j]} is {b.cite('main', 0, j)}" for j in range(min(4, len(mcols)))]
-        summary = "Verified result: " + "; ".join(parts) + "."
+        summary = "Result: " + "; ".join(parts) + "."
     else:
         num_idx = next(
             (j for j in range(len(mcols)) if any(_is_num(r[j]) for r in mrows)),
@@ -265,7 +265,7 @@ def build_narrative(
                 bullets.append(f"Lowest {mcols[num_idx]} is {low_val} for {mcols[label_idx]} {low_label}.")
         else:
             first_val = b.cite("main", 0, 0)
-            summary = f"Query returned verified rows starting with {mcols[0]} = {first_val}."
+            summary = f"Query returned rows starting with {mcols[0]} = {first_val}."
 
     nar = Narrative(summary=summary, bullets=bullets, citations=b.citations)
     return nar if verify_narrative(nar, tables) else None

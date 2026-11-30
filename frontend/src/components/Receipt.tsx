@@ -222,13 +222,24 @@ export function Receipt({ ask, onClose }: { ask: AskResponse; onClose: () => voi
 
         {/* tested trust */}
         <Section title="Tested trust">
-          {ask.tested_trust ? (
+          {ask.level !== 'trusted' ? (
+            // The tested number describes Trusted answers only.
+            <p className="text-sm text-muted">This answer is not Trusted, so a person should check it before it is used.</p>
+          ) : ask.tested_trust ? (
             <p className="text-sm">
-              When Verdict says {ask.level}, it was right <b>{percent(ask.tested_trust.precision)}</b> of the time in testing
+              In testing, Trusted answers were right <b>{percent(ask.tested_trust.precision)}</b> of the time
+              {ask.tested_trust.trusted !== undefined && ask.tested_trust.trusted_correct !== undefined &&
+                ` (${ask.tested_trust.trusted_correct} of ${ask.tested_trust.trusted})`}
               <span className="text-muted"> ({range(ask.tested_trust.low, ask.tested_trust.high)}), on {ask.tested_trust.on}.</span>
+              {ask.tested_trust.rule && (
+                <span className="mt-1 block text-xs text-muted">
+                  {ask.tested_trust.rule}.
+                  {ask.tested_trust.precision < 0.85 && ' Our target is 85%; this rule has not reached it yet, so check important numbers.'}
+                </span>
+              )}
             </p>
           ) : (
-            <p className="text-sm text-muted">Waiting for the full evaluation. This line will show how often this level was right in testing, with its range.</p>
+            <p className="text-sm text-muted">Not measured yet. The Trusted rule (enough of the 8 attempts agree) is a hand-picked threshold that has not been tested on this model.</p>
           )}
         </Section>
 

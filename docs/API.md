@@ -203,7 +203,7 @@ Response:
   "sanity": { "ok": true, "warnings": [], "checks": [] },
   "steps": [],
   "chart": null,
-  "narrative": { "summary": "Verified result for COUNT(*): 4,500.", "bullets": [], "citations": [] },
+  "narrative": { "summary": "Result for COUNT(*): 4,500.", "bullets": [], "citations": [] },
   "suggested_followups": []
 }
 ```

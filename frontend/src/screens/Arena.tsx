@@ -291,7 +291,7 @@ export default function Arena() {
       {/* scoreboard */}
       <section className="mt-14">
         <h2 className="text-base font-semibold">Scoreboard</h2>
-        <p className="mt-1 text-sm text-muted">Accuracy on a full benchmark, from the evaluation results. A model with no result says so.</p>
+        <p className="mt-1 text-sm text-muted">Accuracy from the evaluation results. Each row names its test set and how many questions it had; a small hand-written set is a smoke test, not a benchmark. A model with no result says so.</p>
         {scoresError && <p className="mt-3 text-sm text-lv-red">{scoresError}</p>}
         {!scores && !scoresError && <p className="mt-3 text-sm text-muted">Loading...</p>}
         {scores && scores.length === 0 && <p className="mt-3 text-sm text-muted">Not measured yet.</p>}

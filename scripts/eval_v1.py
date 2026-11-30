@@ -98,14 +98,10 @@ def _write_results_json(report: dict, meta: dict) -> Path:
         except Exception:
             existing = {}
 
-    tp = report["metrics"]["trusted_precision"]
+    # "tested_trust" (the receipt's "right X% of the time") is not written here:
+    # 24 hand-written cases with scripted replies cannot stand for the real
+    # model. It comes from the trust run (scripts/trust_run.py publish).
     overall = report["overall"]
-    existing["tested_trust"] = {
-        "precision": round(float(tp["rate"]), 4),
-        "low": round(float(tp["low"]), 4),
-        "high": round(float(tp["high"]), 4),
-        "on": f"v1_suite (N={overall['n']}, {meta['model_id']})",
-    }
     row = {
         "model_id": meta["model_id"],
         "label": meta["label"],

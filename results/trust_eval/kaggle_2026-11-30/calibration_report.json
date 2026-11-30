@@ -1,0 +1,1273 @@
+{
+  "thresholds": {
+    "green": 1.01,
+    "yellow": 0.55,
+    "cannot_answer": 0.5
+  },
+  "questions_total": 150,
+  "questions_scored": 150,
+  "gold_failed": [],
+  "overall": {
+    "questions": 150,
+    "trusted": {
+      "count": 0,
+      "coverage": {
+        "k": 0,
+        "n": 150,
+        "rate": 0.0,
+        "low": 0.0,
+        "high": 0.02497113914571871
+      },
+      "correct": 0,
+      "incorrect": 0,
+      "precision": {
+        "k": 0,
+        "n": 0,
+        "rate": 0.0,
+        "low": 0.0,
+        "high": 0.0
+      },
+      "false_trust_rate": {
+        "k": 0,
+        "n": 0,
+        "rate": 0.0,
+        "low": 0.0,
+        "high": 0.0
+      },
+      "false_trust_per_question": {
+        "k": 0,
+        "n": 150,
+        "rate": 0.0,
+        "low": 0.0,
+        "high": 0.02497113914571871
+      }
+    },
+    "review": {
+      "count": 78,
+      "share_of_questions": {
+        "k": 78,
+        "n": 150,
+        "rate": 0.52,
+        "low": 0.4405509365979702,
+        "high": 0.5984502178362011
+      },
+      "top_answer_correct": {
+        "k": 47,
+        "n": 78,
+        "rate": 0.6025641025641025,
+        "low": 0.4916165517837074,
+        "high": 0.7038830474421142
+      },
+      "top_answer_wrong": 31
+    },
+    "reject": {
+      "count": 72,
+      "share_of_questions": {
+        "k": 72,
+        "n": 150,
+        "rate": 0.48,
+        "low": 0.4015497821637989,
+        "high": 0.5594490634020298
+      },
+      "top_answer_correct": {
+        "k": 18,
+        "n": 72,
+        "rate": 0.25,
+        "low": 0.16438921125325756,
+        "high": 0.36093725865244064
+      },
+      "top_answer_wrong": 54,
+      "withheld_but_right": 18
+    },
+    "baselines": {
+      "single_attempt": {
+        "k": 46,
+        "n": 150,
+        "rate": 0.30666666666666664,
+        "low": 0.2384689020846879,
+        "high": 0.38451993838498993
+      },
+      "majority_vote": {
+        "k": 65,
+        "n": 150,
+        "rate": 0.43333333333333335,
+        "low": 0.35667455895269157,
+        "high": 0.5133215929334043
+      },
+      "any_attempt_correct": {
+        "k": 85,
+        "n": 150,
+        "rate": 0.5666666666666667,
+        "low": 0.4866784070665957,
+        "high": 0.6433254410473084
+      }
+    }
+  },
+  "by_gold_shape": {
+    "multi-cell": {
+      "questions": 56,
+      "trusted": {
+        "count": 0,
+        "coverage": {
+          "k": 0,
+          "n": 56,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.06419614448811528
+        },
+        "correct": 0,
+        "incorrect": 0,
+        "precision": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_rate": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_per_question": {
+          "k": 0,
+          "n": 56,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.06419614448811528
+        }
+      },
+      "review": {
+        "count": 31,
+        "share_of_questions": {
+          "k": 31,
+          "n": 56,
+          "rate": 0.5535714285714286,
+          "low": 0.42412986131783886,
+          "high": 0.676134837487006
+        },
+        "top_answer_correct": {
+          "k": 17,
+          "n": 31,
+          "rate": 0.5483870967741935,
+          "low": 0.37771879603669134,
+          "high": 0.7083851716341388
+        },
+        "top_answer_wrong": 14
+      },
+      "reject": {
+        "count": 25,
+        "share_of_questions": {
+          "k": 25,
+          "n": 56,
+          "rate": 0.44642857142857145,
+          "low": 0.3238651625129941,
+          "high": 0.5758701386821612
+        },
+        "top_answer_correct": {
+          "k": 0,
+          "n": 25,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.13319649395317873
+        },
+        "top_answer_wrong": 25,
+        "withheld_but_right": 0
+      },
+      "baselines": {
+        "single_attempt": {
+          "k": 13,
+          "n": 56,
+          "rate": 0.23214285714285715,
+          "low": 0.1409924724565329,
+          "high": 0.35768403351924316
+        },
+        "majority_vote": {
+          "k": 17,
+          "n": 56,
+          "rate": 0.30357142857142855,
+          "low": 0.19900164620775923,
+          "high": 0.43336112484114314
+        },
+        "any_attempt_correct": {
+          "k": 22,
+          "n": 56,
+          "rate": 0.39285714285714285,
+          "low": 0.27580225617512844,
+          "high": 0.523668346215182
+        }
+      }
+    },
+    "single-cell": {
+      "questions": 94,
+      "trusted": {
+        "count": 0,
+        "coverage": {
+          "k": 0,
+          "n": 94,
+          "rate": 0.0,
+          "low": 3.469446951953614e-18,
+          "high": 0.03926346257624569
+        },
+        "correct": 0,
+        "incorrect": 0,
+        "precision": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_rate": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_per_question": {
+          "k": 0,
+          "n": 94,
+          "rate": 0.0,
+          "low": 3.469446951953614e-18,
+          "high": 0.03926346257624569
+        }
+      },
+      "review": {
+        "count": 47,
+        "share_of_questions": {
+          "k": 47,
+          "n": 94,
+          "rate": 0.5,
+          "low": 0.4009249494369979,
+          "high": 0.599075050563002
+        },
+        "top_answer_correct": {
+          "k": 30,
+          "n": 47,
+          "rate": 0.6382978723404256,
+          "low": 0.4953563457177046,
+          "high": 0.7603397771423157
+        },
+        "top_answer_wrong": 17
+      },
+      "reject": {
+        "count": 47,
+        "share_of_questions": {
+          "k": 47,
+          "n": 94,
+          "rate": 0.5,
+          "low": 0.4009249494369979,
+          "high": 0.599075050563002
+        },
+        "top_answer_correct": {
+          "k": 18,
+          "n": 47,
+          "rate": 0.3829787234042553,
+          "low": 0.2579048266351308,
+          "high": 0.5257369155602367
+        },
+        "top_answer_wrong": 29,
+        "withheld_but_right": 18
+      },
+      "baselines": {
+        "single_attempt": {
+          "k": 33,
+          "n": 94,
+          "rate": 0.35106382978723405,
+          "low": 0.2621533589409395,
+          "high": 0.4516698001243252
+        },
+        "majority_vote": {
+          "k": 48,
+          "n": 94,
+          "rate": 0.5106382978723404,
+          "low": 0.41116709806344404,
+          "high": 0.6092741048604655
+        },
+        "any_attempt_correct": {
+          "k": 63,
+          "n": 94,
+          "rate": 0.6702127659574468,
+          "low": 0.5701327612537006,
+          "high": 0.756926485528854
+        }
+      }
+    }
+  },
+  "by_top_answer_shape": {
+    "None": {
+      "questions": 3,
+      "trusted": {
+        "count": 0,
+        "coverage": {
+          "k": 0,
+          "n": 3,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.5615060804490177
+        },
+        "correct": 0,
+        "incorrect": 0,
+        "precision": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_rate": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_per_question": {
+          "k": 0,
+          "n": 3,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.5615060804490177
+        }
+      },
+      "review": {
+        "count": 0,
+        "share_of_questions": {
+          "k": 0,
+          "n": 3,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.5615060804490177
+        },
+        "top_answer_correct": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "top_answer_wrong": 0
+      },
+      "reject": {
+        "count": 3,
+        "share_of_questions": {
+          "k": 3,
+          "n": 3,
+          "rate": 1.0,
+          "low": 0.43849391955098227,
+          "high": 1.0
+        },
+        "top_answer_correct": {
+          "k": 0,
+          "n": 3,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.5615060804490177
+        },
+        "top_answer_wrong": 3,
+        "withheld_but_right": 0
+      },
+      "baselines": {
+        "single_attempt": {
+          "k": 0,
+          "n": 3,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.5615060804490177
+        },
+        "majority_vote": {
+          "k": 0,
+          "n": 3,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.5615060804490177
+        },
+        "any_attempt_correct": {
+          "k": 0,
+          "n": 3,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.5615060804490177
+        }
+      }
+    },
+    "empty": {
+      "questions": 26,
+      "trusted": {
+        "count": 0,
+        "coverage": {
+          "k": 0,
+          "n": 26,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.12873304380462175
+        },
+        "correct": 0,
+        "incorrect": 0,
+        "precision": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_rate": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_per_question": {
+          "k": 0,
+          "n": 26,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.12873304380462175
+        }
+      },
+      "review": {
+        "count": 13,
+        "share_of_questions": {
+          "k": 13,
+          "n": 26,
+          "rate": 0.5,
+          "low": 0.32060306315002074,
+          "high": 0.6793969368499793
+        },
+        "top_answer_correct": {
+          "k": 0,
+          "n": 13,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.22810184305529166
+        },
+        "top_answer_wrong": 13
+      },
+      "reject": {
+        "count": 13,
+        "share_of_questions": {
+          "k": 13,
+          "n": 26,
+          "rate": 0.5,
+          "low": 0.32060306315002074,
+          "high": 0.6793969368499793
+        },
+        "top_answer_correct": {
+          "k": 0,
+          "n": 13,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.22810184305529166
+        },
+        "top_answer_wrong": 13,
+        "withheld_but_right": 0
+      },
+      "baselines": {
+        "single_attempt": {
+          "k": 0,
+          "n": 26,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.12873304380462175
+        },
+        "majority_vote": {
+          "k": 0,
+          "n": 26,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.12873304380462175
+        },
+        "any_attempt_correct": {
+          "k": 5,
+          "n": 26,
+          "rate": 0.19230769230769232,
+          "low": 0.08506935771788268,
+          "high": 0.3787663615465
+        }
+      }
+    },
+    "multi-cell": {
+      "questions": 37,
+      "trusted": {
+        "count": 0,
+        "coverage": {
+          "k": 0,
+          "n": 37,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.09406095745514377
+        },
+        "correct": 0,
+        "incorrect": 0,
+        "precision": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_rate": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_per_question": {
+          "k": 0,
+          "n": 37,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.09406095745514377
+        }
+      },
+      "review": {
+        "count": 24,
+        "share_of_questions": {
+          "k": 24,
+          "n": 37,
+          "rate": 0.6486486486486487,
+          "low": 0.48758729517569566,
+          "high": 0.7817459336889914
+        },
+        "top_answer_correct": {
+          "k": 17,
+          "n": 24,
+          "rate": 0.7083333333333334,
+          "low": 0.508319363412903,
+          "high": 0.8508553966583573
+        },
+        "top_answer_wrong": 7
+      },
+      "reject": {
+        "count": 13,
+        "share_of_questions": {
+          "k": 13,
+          "n": 37,
+          "rate": 0.35135135135135137,
+          "low": 0.2182540663110087,
+          "high": 0.5124127048243043
+        },
+        "top_answer_correct": {
+          "k": 0,
+          "n": 13,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.22810184305529166
+        },
+        "top_answer_wrong": 13,
+        "withheld_but_right": 0
+      },
+      "baselines": {
+        "single_attempt": {
+          "k": 13,
+          "n": 37,
+          "rate": 0.35135135135135137,
+          "low": 0.2182540663110087,
+          "high": 0.5124127048243043
+        },
+        "majority_vote": {
+          "k": 17,
+          "n": 37,
+          "rate": 0.4594594594594595,
+          "low": 0.31038327828457724,
+          "high": 0.6161622047523264
+        },
+        "any_attempt_correct": {
+          "k": 20,
+          "n": 37,
+          "rate": 0.5405405405405406,
+          "low": 0.38383779524767364,
+          "high": 0.6896167217154228
+        }
+      }
+    },
+    "single-cell": {
+      "questions": 84,
+      "trusted": {
+        "count": 0,
+        "coverage": {
+          "k": 0,
+          "n": 84,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.043733265332143306
+        },
+        "correct": 0,
+        "incorrect": 0,
+        "precision": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_rate": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_per_question": {
+          "k": 0,
+          "n": 84,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.043733265332143306
+        }
+      },
+      "review": {
+        "count": 41,
+        "share_of_questions": {
+          "k": 41,
+          "n": 84,
+          "rate": 0.4880952380952381,
+          "low": 0.3840817181332218,
+          "high": 0.5931500262794481
+        },
+        "top_answer_correct": {
+          "k": 30,
+          "n": 41,
+          "rate": 0.7317073170731707,
+          "low": 0.5806617472399707,
+          "high": 0.8430519471866331
+        },
+        "top_answer_wrong": 11
+      },
+      "reject": {
+        "count": 43,
+        "share_of_questions": {
+          "k": 43,
+          "n": 84,
+          "rate": 0.5119047619047619,
+          "low": 0.40684997372055176,
+          "high": 0.6159182818667781
+        },
+        "top_answer_correct": {
+          "k": 18,
+          "n": 43,
+          "rate": 0.4186046511627907,
+          "low": 0.2838433433748524,
+          "high": 0.5667168424428823
+        },
+        "top_answer_wrong": 25,
+        "withheld_but_right": 18
+      },
+      "baselines": {
+        "single_attempt": {
+          "k": 33,
+          "n": 84,
+          "rate": 0.39285714285714285,
+          "low": 0.2953018006281275,
+          "high": 0.49978389908590315
+        },
+        "majority_vote": {
+          "k": 48,
+          "n": 84,
+          "rate": 0.5714285714285714,
+          "low": 0.4647675967027547,
+          "high": 0.6718419368212247
+        },
+        "any_attempt_correct": {
+          "k": 60,
+          "n": 84,
+          "rate": 0.7142857142857143,
+          "low": 0.6099775866784931,
+          "high": 0.7998510138934454
+        }
+      }
+    }
+  },
+  "by_difficulty": {
+    "challenging": {
+      "questions": 17,
+      "trusted": {
+        "count": 0,
+        "coverage": {
+          "k": 0,
+          "n": 17,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.18432366037156456
+        },
+        "correct": 0,
+        "incorrect": 0,
+        "precision": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_rate": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_per_question": {
+          "k": 0,
+          "n": 17,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.18432366037156456
+        }
+      },
+      "review": {
+        "count": 7,
+        "share_of_questions": {
+          "k": 7,
+          "n": 17,
+          "rate": 0.4117647058823529,
+          "low": 0.21610786039131383,
+          "high": 0.6399492561448447
+        },
+        "top_answer_correct": {
+          "k": 3,
+          "n": 7,
+          "rate": 0.42857142857142855,
+          "low": 0.15821692226262685,
+          "high": 0.7495457695909742
+        },
+        "top_answer_wrong": 4
+      },
+      "reject": {
+        "count": 10,
+        "share_of_questions": {
+          "k": 10,
+          "n": 17,
+          "rate": 0.5882352941176471,
+          "low": 0.36005074385515545,
+          "high": 0.7838921396086862
+        },
+        "top_answer_correct": {
+          "k": 1,
+          "n": 10,
+          "rate": 0.1,
+          "low": 0.01787574951572113,
+          "high": 0.4041563854975721
+        },
+        "top_answer_wrong": 9,
+        "withheld_but_right": 1
+      },
+      "baselines": {
+        "single_attempt": {
+          "k": 4,
+          "n": 17,
+          "rate": 0.23529411764705882,
+          "low": 0.0955488907167594,
+          "high": 0.47262245889171595
+        },
+        "majority_vote": {
+          "k": 4,
+          "n": 17,
+          "rate": 0.23529411764705882,
+          "low": 0.0955488907167594,
+          "high": 0.47262245889171595
+        },
+        "any_attempt_correct": {
+          "k": 7,
+          "n": 17,
+          "rate": 0.4117647058823529,
+          "low": 0.21610786039131383,
+          "high": 0.6399492561448447
+        }
+      }
+    },
+    "moderate": {
+      "questions": 45,
+      "trusted": {
+        "count": 0,
+        "coverage": {
+          "k": 0,
+          "n": 45,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.07865426194064076
+        },
+        "correct": 0,
+        "incorrect": 0,
+        "precision": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_rate": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_per_question": {
+          "k": 0,
+          "n": 45,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.07865426194064076
+        }
+      },
+      "review": {
+        "count": 17,
+        "share_of_questions": {
+          "k": 17,
+          "n": 45,
+          "rate": 0.37777777777777777,
+          "low": 0.25107885298349863,
+          "high": 0.5237032999353246
+        },
+        "top_answer_correct": {
+          "k": 11,
+          "n": 17,
+          "rate": 0.6470588235294118,
+          "low": 0.4129996672121182,
+          "high": 0.826905138560951
+        },
+        "top_answer_wrong": 6
+      },
+      "reject": {
+        "count": 28,
+        "share_of_questions": {
+          "k": 28,
+          "n": 45,
+          "rate": 0.6222222222222222,
+          "low": 0.4762967000646754,
+          "high": 0.7489211470165014
+        },
+        "top_answer_correct": {
+          "k": 6,
+          "n": 28,
+          "rate": 0.21428571428571427,
+          "low": 0.10212321701189422,
+          "high": 0.3953894707927388
+        },
+        "top_answer_wrong": 22,
+        "withheld_but_right": 6
+      },
+      "baselines": {
+        "single_attempt": {
+          "k": 10,
+          "n": 45,
+          "rate": 0.2222222222222222,
+          "low": 0.12544551866005632,
+          "high": 0.3626957379736329
+        },
+        "majority_vote": {
+          "k": 17,
+          "n": 45,
+          "rate": 0.37777777777777777,
+          "low": 0.25107885298349863,
+          "high": 0.5237032999353246
+        },
+        "any_attempt_correct": {
+          "k": 22,
+          "n": 45,
+          "rate": 0.4888888888888889,
+          "low": 0.3495678935302451,
+          "high": 0.6299577567351026
+        }
+      }
+    },
+    "simple": {
+      "questions": 88,
+      "trusted": {
+        "count": 0,
+        "coverage": {
+          "k": 0,
+          "n": 88,
+          "rate": 0.0,
+          "low": 3.469446951953614e-18,
+          "high": 0.04182853957248131
+        },
+        "correct": 0,
+        "incorrect": 0,
+        "precision": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_rate": {
+          "k": 0,
+          "n": 0,
+          "rate": 0.0,
+          "low": 0.0,
+          "high": 0.0
+        },
+        "false_trust_per_question": {
+          "k": 0,
+          "n": 88,
+          "rate": 0.0,
+          "low": 3.469446951953614e-18,
+          "high": 0.04182853957248131
+        }
+      },
+      "review": {
+        "count": 54,
+        "share_of_questions": {
+          "k": 54,
+          "n": 88,
+          "rate": 0.6136363636363636,
+          "low": 0.5091856433622111,
+          "high": 0.7085805976440431
+        },
+        "top_answer_correct": {
+          "k": 33,
+          "n": 54,
+          "rate": 0.6111111111111112,
+          "low": 0.47788056581508337,
+          "high": 0.7295825749002496
+        },
+        "top_answer_wrong": 21
+      },
+      "reject": {
+        "count": 34,
+        "share_of_questions": {
+          "k": 34,
+          "n": 88,
+          "rate": 0.38636363636363635,
+          "low": 0.29141940235595687,
+          "high": 0.49081435663778894
+        },
+        "top_answer_correct": {
+          "k": 11,
+          "n": 34,
+          "rate": 0.3235294117647059,
+          "low": 0.19131451326458573,
+          "high": 0.4915741595188061
+        },
+        "top_answer_wrong": 23,
+        "withheld_but_right": 11
+      },
+      "baselines": {
+        "single_attempt": {
+          "k": 32,
+          "n": 88,
+          "rate": 0.36363636363636365,
+          "low": 0.27079145605030686,
+          "high": 0.4678890547421881
+        },
+        "majority_vote": {
+          "k": 44,
+          "n": 88,
+          "rate": 0.5,
+          "low": 0.3977398665504473,
+          "high": 0.6022601334495528
+        },
+        "any_attempt_correct": {
+          "k": 56,
+          "n": 88,
+          "rate": 0.6363636363636364,
+          "low": 0.5321109452578119,
+          "high": 0.7292085439496931
+        }
+      }
+    }
+  },
+  "auroc_result_agreement": 0.7601809954751131,
+  "auroc_sql_agreement": 0.7257918552036199,
+  "result_agreement_table": [
+    {
+      "largest_result_agreement": 8,
+      "k": 15,
+      "n": 21,
+      "rate": 0.7142857142857143,
+      "low": 0.500432261771624,
+      "high": 0.8618632425437179
+    },
+    {
+      "largest_result_agreement": 7,
+      "k": 16,
+      "n": 21,
+      "rate": 0.7619047619047619,
+      "low": 0.5490841802765406,
+      "high": 0.8937214361088773
+    },
+    {
+      "largest_result_agreement": 6,
+      "k": 10,
+      "n": 20,
+      "rate": 0.5,
+      "low": 0.2992949144298199,
+      "high": 0.7007050855701801
+    },
+    {
+      "largest_result_agreement": 5,
+      "k": 5,
+      "n": 14,
+      "rate": 0.35714285714285715,
+      "low": 0.16344490737202735,
+      "high": 0.6123599531785959
+    },
+    {
+      "largest_result_agreement": 4,
+      "k": 11,
+      "n": 22,
+      "rate": 0.5,
+      "low": 0.3072180469247956,
+      "high": 0.6927819530752044
+    },
+    {
+      "largest_result_agreement": 3,
+      "k": 4,
+      "n": 21,
+      "rate": 0.19047619047619047,
+      "low": 0.07667440615177301,
+      "high": 0.40000986539273287
+    },
+    {
+      "largest_result_agreement": 2,
+      "k": 3,
+      "n": 15,
+      "rate": 0.2,
+      "low": 0.07047420643610414,
+      "high": 0.4518593533465045
+    },
+    {
+      "largest_result_agreement": 1,
+      "k": 1,
+      "n": 13,
+      "rate": 0.07692307692307693,
+      "low": 0.013710066379696323,
+      "high": 0.3331453392824736
+    },
+    {
+      "largest_result_agreement": 0,
+      "k": 0,
+      "n": 3,
+      "rate": 0.0,
+      "low": 0.0,
+      "high": 0.5615060804490177
+    }
+  ],
+  "sql_agreement_table": [
+    {
+      "largest_sql_agreement": 8,
+      "k": 2,
+      "n": 2,
+      "rate": 1.0,
+      "low": 0.34237195288961925,
+      "high": 1.0
+    },
+    {
+      "largest_sql_agreement": 7,
+      "k": 9,
+      "n": 9,
+      "rate": 1.0,
+      "low": 0.7008472464490407,
+      "high": 1.0
+    },
+    {
+      "largest_sql_agreement": 6,
+      "k": 3,
+      "n": 6,
+      "rate": 0.5,
+      "low": 0.18761280689940868,
+      "high": 0.8123871931005913
+    },
+    {
+      "largest_sql_agreement": 5,
+      "k": 4,
+      "n": 4,
+      "rate": 1.0,
+      "low": 0.5100999795960008,
+      "high": 1.0
+    },
+    {
+      "largest_sql_agreement": 4,
+      "k": 12,
+      "n": 19,
+      "rate": 0.631578947368421,
+      "low": 0.4103915749815672,
+      "high": 0.8085072762372616
+    },
+    {
+      "largest_sql_agreement": 3,
+      "k": 5,
+      "n": 12,
+      "rate": 0.4166666666666667,
+      "low": 0.19325746190524656,
+      "high": 0.6804926643446272
+    },
+    {
+      "largest_sql_agreement": 2,
+      "k": 19,
+      "n": 51,
+      "rate": 0.37254901960784315,
+      "low": 0.2532032972099011,
+      "high": 0.5097503729966575
+    },
+    {
+      "largest_sql_agreement": 1,
+      "k": 11,
+      "n": 45,
+      "rate": 0.24444444444444444,
+      "low": 0.14235335025509283,
+      "high": 0.3867366058479013
+    },
+    {
+      "largest_sql_agreement": 0,
+      "k": 0,
+      "n": 2,
+      "rate": 0.0,
+      "low": 0.0,
+      "high": 0.6576280471103807
+    }
+  ],
+  "risk_coverage": [
+    {
+      "min_agreeing": 8,
+      "coverage": {
+        "k": 21,
+        "n": 150,
+        "rate": 0.14,
+        "low": 0.09342578874476014,
+        "high": 0.20455343144015736
+      },
+      "accuracy": {
+        "k": 15,
+        "n": 21,
+        "rate": 0.7142857142857143,
+        "low": 0.500432261771624,
+        "high": 0.8618632425437179
+      }
+    },
+    {
+      "min_agreeing": 7,
+      "coverage": {
+        "k": 42,
+        "n": 150,
+        "rate": 0.28,
+        "low": 0.21432932072113417,
+        "high": 0.35665798050298214
+      },
+      "accuracy": {
+        "k": 31,
+        "n": 42,
+        "rate": 0.7380952380952381,
+        "low": 0.5893098001502445,
+        "high": 0.8469751462739642
+      }
+    },
+    {
+      "min_agreeing": 6,
+      "coverage": {
+        "k": 62,
+        "n": 150,
+        "rate": 0.41333333333333333,
+        "low": 0.3376520916836594,
+        "high": 0.4933429057682652
+      },
+      "accuracy": {
+        "k": 41,
+        "n": 62,
+        "rate": 0.6612903225806451,
+        "low": 0.5371746717131097,
+        "high": 0.7665846536981803
+      }
+    },
+    {
+      "min_agreeing": 5,
+      "coverage": {
+        "k": 76,
+        "n": 150,
+        "rate": 0.5066666666666667,
+        "low": 0.42749574524160977,
+        "high": 0.5855046395697807
+      },
+      "accuracy": {
+        "k": 46,
+        "n": 76,
+        "rate": 0.6052631578947368,
+        "low": 0.4928609075804977,
+        "high": 0.7075358780550607
+      }
+    },
+    {
+      "min_agreeing": 4,
+      "coverage": {
+        "k": 98,
+        "n": 150,
+        "rate": 0.6533333333333333,
+        "low": 0.5742027248462458,
+        "high": 0.7248061258157337
+      },
+      "accuracy": {
+        "k": 57,
+        "n": 98,
+        "rate": 0.5816326530612245,
+        "low": 0.4826969984136946,
+        "high": 0.6744097241829652
+      }
+    },
+    {
+      "min_agreeing": 3,
+      "coverage": {
+        "k": 119,
+        "n": 150,
+        "rate": 0.7933333333333333,
+        "low": 0.7216049669151186,
+        "high": 0.8504119647860597
+      },
+      "accuracy": {
+        "k": 61,
+        "n": 119,
+        "rate": 0.5126050420168067,
+        "low": 0.42381749364556476,
+        "high": 0.6006042006338974
+      }
+    },
+    {
+      "min_agreeing": 2,
+      "coverage": {
+        "k": 134,
+        "n": 150,
+        "rate": 0.8933333333333333,
+        "low": 0.8337524992356726,
+        "high": 0.9332702046363619
+      },
+      "accuracy": {
+        "k": 64,
+        "n": 134,
+        "rate": 0.47761194029850745,
+        "low": 0.39484621251317825,
+        "high": 0.5616255637865747
+      }
+    },
+    {
+      "min_agreeing": 1,
+      "coverage": {
+        "k": 147,
+        "n": 150,
+        "rate": 0.98,
+        "low": 0.9428523341357583,
+        "high": 0.9931753722843516
+      },
+      "accuracy": {
+        "k": 65,
+        "n": 147,
+        "rate": 0.4421768707482993,
+        "low": 0.3643780608468724,
+        "high": 0.5229209335949792
+      }
+    }
+  ],
+  "executability_vs_correctness": {
+    "candidates": 1186,
+    "ran": 968,
+    "correct": 413
+  },
+  "scorer_disagreements": {
+    "project_correct_bird_wrong": 0,
+    "project_wrong_bird_correct": 5
+  }
+}

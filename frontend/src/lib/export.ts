@@ -60,7 +60,7 @@ export function toExecutiveBrief(a: AskResponse): string {
   out.push('')
 
   if (a.narrative) {
-    out.push('## Verified Executive Findings')
+    out.push(`## Findings (${LEVEL_WORD[a.level]})`)
     out.push('')
     out.push(a.narrative.summary)
     if (a.narrative.bullets.length) {

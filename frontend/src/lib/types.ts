@@ -52,6 +52,10 @@ export type TestedTrust = {
   low: number
   high: number
   on: string
+  // written by scripts/trust_run.py publish; older files may not have them
+  trusted?: number
+  trusted_correct?: number
+  rule?: string
 }
 
 // proposed: where the number came from, read only from the SQL

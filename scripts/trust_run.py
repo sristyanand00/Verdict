@@ -351,6 +351,51 @@ def step_test(args) -> int:
     return 0
 
 
+def step_publish(args) -> int:
+    """Write the tested number for the app's CURRENT rule to results/results.json ("tested_trust").
+
+    The receipt and the Trust Report show it. It describes the thresholds that
+    were live during the run. Those were set by hand before the run, not fitted
+    on it, so every question of the run is a fair test of them. If the app's
+    thresholds file changed since, the number no longer describes the app and
+    nothing is written.
+    """
+    from verdict.config import results_root
+
+    recs, cands = load_run()
+    manifest = jload(OUT / "manifest.json")
+    live = manifest["live_thresholds"]
+    # Values, not the file hash: a checkout on another OS changes line ends, not the rule.
+    if load_thresholds() != live:
+        raise SystemExit(f"the app's thresholds {load_thresholds()} differ from the run's {live}; its number "
+                         "would not describe the app's rule. Not publishing.")
+    if (OUT / "frozen_thresholds.json").exists() and jload(OUT / "frozen_thresholds.json").get("source", "") \
+            in jload(THRESHOLDS_FILE).get("source", ""):
+        raise SystemExit("the app uses the thresholds fitted on the calibration half; publish the test-half "
+                         "number from test_report.json instead")
+    s = tr.summarize(tr.score(recs, cands, live))
+    trusted = s["trusted"]
+    if not trusted["count"]:
+        raise SystemExit("no answer was Trusted under the app's rule; nothing to publish")
+    p = trusted["precision"]
+    out_file = results_root() / "results.json"
+    existing = jload(out_file) if out_file.exists() else {}
+    existing["tested_trust"] = {
+        "precision": round(p["rate"], 4), "low": round(p["low"], 4), "high": round(p["high"], 4),
+        "trusted": trusted["count"], "trusted_correct": trusted["correct"],
+        "on": (f"{s['questions']} BIRD dev questions not used before, deployed model "
+               f"{manifest['model_name']} ({manifest['prompt_version']}), "
+               f"{manifest['timestamp'][:10]}"),
+        "rule": f"Trusted when at least {tr.needed_for_green(manifest['n'], live)} of {manifest['n']} attempts "
+                f"agree (hand-picked threshold {live['green']}, not fitted on this data)",
+        "source": OUT.relative_to(REPO_ROOT).as_posix() if OUT.is_relative_to(REPO_ROOT) else OUT.as_posix(),
+    }
+    jdump(out_file, existing)
+    print(f"Wrote tested_trust to {out_file}: {trusted['correct']} of {trusted['count']} Trusted right "
+          f"({tr.wilson_text(p)})")
+    return 0
+
+
 def step_apply(args) -> int:
     frozen = jload(OUT / "frozen_thresholds.json")
     if not (OUT / "test_report.json").exists():
@@ -434,7 +479,7 @@ def write_markdown(frozen: dict, calib: dict, test: dict) -> None:
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("step", choices=("make-split", "run", "fit", "test", "apply", "all"))
+    p.add_argument("step", choices=("make-split", "run", "fit", "test", "publish", "apply", "all"))
     p.add_argument("--model-id", default="qwen", help="model id from the server's model list (default qwen)")
     p.add_argument("--checkpoint", default=PRODUCTION_CHECKPOINT,
                    help="checkpoint the served model was built from (recorded, not checked)")
@@ -459,7 +504,7 @@ def main() -> int:
             return code
         step_fit(args)
         return step_test(args)
-    return {"make-split": step_make_split, "run": step_run, "fit": step_fit, "test": step_test,
+    return {"make-split": step_make_split, "run": step_run, "fit": step_fit, "test": step_test, "publish": step_publish,
             "apply": step_apply}[args.step](args)
 
 

@@ -348,7 +348,7 @@ def ask(
                 profile=profile,
             )
         if inv.steps and inv.rows:
-            _emit("narrating", "Synthesizing verified narrative and cell citations")
+            _emit("narrating", "Writing the summary; every number cites a result cell")
             step_dicts = [st.to_dict() for st in inv.steps]
             nar = build_narrative(question, inv.columns, inv.rows, steps=step_dicts, analysis_mode="investigation")
             sql_steps = [st for st in inv.steps if st.kind == "sql" and st.status == "ok"]
@@ -551,7 +551,7 @@ def ask(
     steps: list[AnalysisStep] = []
     narrative: Narrative | None = None
     if show and top is not None:
-        _emit("narrating", "Synthesizing verified narrative and chart spec")
+        _emit("narrating", "Writing the summary and chart; every number cites a result cell")
         main_step = AnalysisStep(
             step_id="main",
             title="Primary SQL query",

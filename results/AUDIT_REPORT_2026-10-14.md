@@ -2,24 +2,24 @@
 
 **Date:** October 14, 2026  
 **Audit Run:** BIRD Dev Set (1,534 Questions)  
-**Status:** ✅ COMPLETE  
+**Status:** COMPLETE  
 **Total Time:** 264.5 seconds (~4.4 minutes)
 
 ---
 
 ## Executive Summary
 
-The BIRD benchmark gold dataset has been verified. Out of 1,534 questions:
+Every BIRD dev gold query was run against its database. Out of 1,534 questions:
 
 | Status | Count | Percentage |
 |--------|-------|-----------|
-| ✅ **OK** | 1,531 | **99.8%** |
-| ❌ Error | 0 | 0.0% |
-| ⏱️ Timeout | 3 | 0.2% |
-| 🛑 Blocked | 0 | 0.0% |
-| 💥 Crashed | 0 | 0.0% |
+| **OK** | 1,531 | **99.8%** |
+| Error | 0 | 0.0% |
+| Timeout | 3 | 0.2% |
+| Blocked | 0 | 0.0% |
+| Crashed | 0 | 0.0% |
 
-**Conclusion:** BIRD dataset is **99.8% verified correct**. Only 3 queries exceeded the 5-second timeout limit.
+**Conclusion:** 1,531 of 1,534 gold queries **run** (99.8%); 3 exceeded the 5-second limit. This audit only checks that the gold queries run. It does not check that their answers are right.
 
 ---
 
@@ -68,33 +68,33 @@ Average time per query:  0.17 seconds
 #### SIMPLE (925 questions)
 | Status | Count | Percentage |
 |--------|-------|-----------|
-| ✅ OK | 924 | 99.9% |
-| ❌ Error | 0 | 0.0% |
-| ⏱️ Timeout | 1 | 0.1% |
-| 🛑 Blocked | 0 | 0.0% |
-| 💥 Crashed | 0 | 0.0% |
+| OK | 924 | 99.9% |
+| Error | 0 | 0.0% |
+| Timeout | 1 | 0.1% |
+| Blocked | 0 | 0.0% |
+| Crashed | 0 | 0.0% |
 
 **Finding:** Simple questions are highly reliable (99.9% success).
 
 #### MODERATE (464 questions)
 | Status | Count | Percentage |
 |--------|-------|-----------|
-| ✅ OK | 463 | 99.8% |
-| ❌ Error | 0 | 0.0% |
-| ⏱️ Timeout | 1 | 0.2% |
-| 🛑 Blocked | 0 | 0.0% |
-| 💥 Crashed | 0 | 0.0% |
+| OK | 463 | 99.8% |
+| Error | 0 | 0.0% |
+| Timeout | 1 | 0.2% |
+| Blocked | 0 | 0.0% |
+| Crashed | 0 | 0.0% |
 
 **Finding:** Moderate questions also reliable (99.8% success).
 
 #### CHALLENGING (145 questions)
 | Status | Count | Percentage |
 |--------|-------|-----------|
-| ✅ OK | 144 | 99.3% |
-| ❌ Error | 0 | 0.0% |
-| ⏱️ Timeout | 1 | 0.7% |
-| 🛑 Blocked | 0 | 0.0% |
-| 💥 Crashed | 0 | 0.0% |
+| OK | 144 | 99.3% |
+| Error | 0 | 0.0% |
+| Timeout | 1 | 0.7% |
+| Blocked | 0 | 0.0% |
+| Crashed | 0 | 0.0% |
 
 **Finding:** Challenging questions have slightly higher timeout rate (0.7%), but still excellent (99.3% success).
 
@@ -108,7 +108,7 @@ Only 3 queries exceeded the 5-second execution limit:
 
 #### Problem 1: Question 518
 - **Database:** card_games (moderate difficulty)
-- **Status:** ⏱️ Timeout
+- **Status:** Timeout
 - **Execution Time:** 5001 ms (5.0+ seconds)
 - **Error Message:** "deadline of 5.0s exceeded"
 - **Analysis:** Query involves complex joins or aggregations on large tables
@@ -116,7 +116,7 @@ Only 3 queries exceeded the 5-second execution limit:
 
 #### Problem 2: Question 596
 - **Database:** codebase_community (simple difficulty)
-- **Status:** ⏱️ Timeout
+- **Status:** Timeout
 - **Execution Time:** 5039 ms (5.0+ seconds)
 - **Error Message:** "deadline of 5.0s exceeded"
 - **Analysis:** Unexpected for "simple" category; indicates slow query despite simple classification
@@ -124,7 +124,7 @@ Only 3 queries exceeded the 5-second execution limit:
 
 #### Problem 3: Question 701
 - **Database:** codebase_community (challenging difficulty)
-- **Status:** ⏱️ Timeout
+- **Status:** Timeout
 - **Execution Time:** 5001 ms (5.0+ seconds)
 - **Error Message:** "deadline of 5.0s exceeded"
 - **Analysis:** Large table scans or complex aggregations
@@ -145,21 +145,20 @@ Only 3 queries exceeded the 5-second execution limit:
 ```
 Error Type                Count    Percentage
 ─────────────────────────────────────────────
-✅ OK (success)          1531     99.8%
-⏱️ Timeout               3        0.2%
-❌ Syntax Error          0        0.0%
-❌ Missing Table         0        0.0%
-❌ Missing Column        0        0.0%
-🛑 Blocked Query         0        0.0%
-💥 Crashed               0        0.0%
+OK (success)          1531     99.8%
+Timeout               3        0.2%
+Syntax Error          0        0.0%
+Missing Table         0        0.0%
+Missing Column        0        0.0%
+Blocked Query         0        0.0%
+Crashed               0        0.0%
 ```
 
 ---
 
 ## Verification Metrics
 
-### Dataset Quality Score: 99.8% ✅
-
+### Dataset Quality Score: 99.8% 
 The BIRD dev set has excellent quality:
 - **High Success Rate:** 99.8% of queries execute without errors
 - **No Malformed SQL:** 0 syntax errors detected
@@ -168,11 +167,11 @@ The BIRD dev set has excellent quality:
 
 ### Recommendations
 
-1. **For Training:** Use all 1,531 verified (ok) queries
+1. **For Training:** Use the 1,531 queries that ran (ok)
    - Exclude 3 timeout queries if speed is critical
    - Or increase timeout to 10 seconds to include timeout queries
 
-2. **For Evaluation:** Use the same verified set (1,531 queries)
+2. **For Evaluation:** Use the same 1,531 runnable queries
 
 3. **For Production:** Consider these 1,531 queries as ground truth
 
@@ -203,7 +202,7 @@ grace_s = 2.0    # 2 seconds grace period for process cleanup
 ```
 Total questions in BIRD dev:     1,534
 Questions processed:             1,534
-Questions verified:              1,531
+Gold queries that ran:           1,531
 Questions excluded (timeout):       3
 Processing rate:              5.8 queries/second
 Total runtime:              264.5 seconds
@@ -213,18 +212,18 @@ Total runtime:              264.5 seconds
 
 ## Conclusion
 
-✅ **BIRD dev set is verified and ready for training!**
+**BIRD dev gold queries run and can be used for evaluation.**
 
 **Key Findings:**
-- 99.8% of gold queries are verified correct and executable
+- 99.8% of gold queries run (correctness of the gold answers was not checked)
 - 0 SQL syntax errors (queries are well-formed)
 - 0 safety violations (no malicious queries)
 - 0 system crashes (verifier operated smoothly)
 - Only 3 queries are slow (timeout > 5s)
 
 **Next Steps:**
-1. Use verified results (`audit.json`) for training pipeline
-2. Train model with 1,531 verified gold queries
+1. Use the audit results (`audit.json`) for training pipeline
+2. Train with the 1,531 gold queries that run
 3. Optionally: Increase timeout to 10s to include 3 slow queries
 4. Monitor model training for convergence and reward curves
 
@@ -243,8 +242,8 @@ Total runtime:              264.5 seconds
 Audit Tool:     Verdict Benchmark Verifier
 Version:        0.1.0
 Date Completed: October 14, 2026
-Status:         ✅ SUCCESS
-Verified By:    Automated Audit Pipeline
+Status:         SUCCESS
+Run by:         Automated Audit Pipeline
 ```
 
 ---

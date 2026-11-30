@@ -1,0 +1,484 @@
+{
+  "green": 1.01,
+  "yellow": 0.55,
+  "cannot_answer": 0.5,
+  "source": "trust run: fitted on 150 BIRD dev calibration questions (results/trust_eval/calibration_questions.json), model verdict-qwen sft_v2/best (merged, GGUF q8_0), prompt qwen_v1, 2026-11-30",
+  "frozen_at": "2026-11-30T10:05:38+00:00",
+  "fitted_on": "calibration",
+  "calibration_questions": 150,
+  "calibration_questions_sha256": "8491d6b5170ad72553475432ee01134e21899c0ba35d9865e5fde5709402d8ac",
+  "green_target_met": false,
+  "targets": {
+    "green": 0.85,
+    "yellow": 0.6,
+    "min_trusted": 10
+  },
+  "rule": {
+    "green": "smallest green in GRID whose Trusted precision on the calibration half is >= green_target with at least min_trusted Trusted answers (most coverage at that precision); if none qualifies, green = 1.01 (Trusted is turned off)",
+    "yellow": "smallest yellow in GRID, at most green, whose shown answers (Trusted + Review) on the calibration half are right >= yellow_target of the time with at least min_trusted answers; if none qualifies, yellow = green",
+    "cannot_answer": "kept from the current thresholds file: this run has no unanswerable questions"
+  },
+  "refit": false,
+  "model": {
+    "model_name": "verdict-qwen",
+    "model_digest": "6225e8b19087f7bec14c60fcfbb33166730cef0faa6f720ce594ea513980148e",
+    "checkpoint": "sft_v2/best (merged, GGUF q8_0)",
+    "prompt_version": "qwen_v1",
+    "prompt_fingerprint": "754980a656e5",
+    "temperature": 0.8,
+    "top_p": 0.9,
+    "max_tokens": 512,
+    "n": 8,
+    "use_evidence": true,
+    "auto_repair": false,
+    "scorer_version": "compare_results_v1",
+    "dev_json_sha256": "630272f2b1c44d8cef2c3b246f623355cf0bbc1e832c81061df895530dfc2f06",
+    "questions_sha256": "a6a0481e00fa5cfe93b58a602eba0f57fe499e6ec3d9434c21967597a76e50b4",
+    "calibration_sha256": "8491d6b5170ad72553475432ee01134e21899c0ba35d9865e5fde5709402d8ac",
+    "test_sha256": "4ac9c898172e297a31e2a353ba8be61148e8e6a1e1a2d139ea8ee60feed18407"
+  },
+  "calibration_sweep": [
+    {
+      "green": 0.5,
+      "needs_agreeing": 4,
+      "trusted_count": 73,
+      "coverage": {
+        "k": 73,
+        "n": 150,
+        "rate": 0.4866666666666667,
+        "low": 0.4080157160222476,
+        "high": 0.5659835143549716
+      },
+      "trusted_correct": 56,
+      "trusted_wrong": 17,
+      "precision": {
+        "k": 56,
+        "n": 73,
+        "rate": 0.7671232876712328,
+        "low": 0.6583251745764003,
+        "high": 0.8492124092323698
+      },
+      "false_trust_rate": {
+        "k": 17,
+        "n": 73,
+        "rate": 0.2328767123287671,
+        "low": 0.15078759076763015,
+        "high": 0.3416748254235996
+      }
+    },
+    {
+      "green": 0.55,
+      "needs_agreeing": 5,
+      "trusted_count": 59,
+      "coverage": {
+        "k": 59,
+        "n": 150,
+        "rate": 0.3933333333333333,
+        "low": 0.3187585669410804,
+        "high": 0.47323527607667293
+      },
+      "trusted_correct": 46,
+      "trusted_wrong": 13,
+      "precision": {
+        "k": 46,
+        "n": 59,
+        "rate": 0.7796610169491526,
+        "low": 0.6586705755334912,
+        "high": 0.8664592747567625
+      },
+      "false_trust_rate": {
+        "k": 13,
+        "n": 59,
+        "rate": 0.22033898305084745,
+        "low": 0.13354072524323754,
+        "high": 0.34132942446650893
+      }
+    },
+    {
+      "green": 0.6,
+      "needs_agreeing": 5,
+      "trusted_count": 59,
+      "coverage": {
+        "k": 59,
+        "n": 150,
+        "rate": 0.3933333333333333,
+        "low": 0.3187585669410804,
+        "high": 0.47323527607667293
+      },
+      "trusted_correct": 46,
+      "trusted_wrong": 13,
+      "precision": {
+        "k": 46,
+        "n": 59,
+        "rate": 0.7796610169491526,
+        "low": 0.6586705755334912,
+        "high": 0.8664592747567625
+      },
+      "false_trust_rate": {
+        "k": 13,
+        "n": 59,
+        "rate": 0.22033898305084745,
+        "low": 0.13354072524323754,
+        "high": 0.34132942446650893
+      }
+    },
+    {
+      "green": 0.65,
+      "needs_agreeing": 6,
+      "trusted_count": 51,
+      "coverage": {
+        "k": 51,
+        "n": 150,
+        "rate": 0.34,
+        "low": 0.2690321465825542,
+        "high": 0.4189586179440758
+      },
+      "trusted_correct": 41,
+      "trusted_wrong": 10,
+      "precision": {
+        "k": 41,
+        "n": 51,
+        "rate": 0.803921568627451,
+        "low": 0.6754165732550456,
+        "high": 0.8898477516370072
+      },
+      "false_trust_rate": {
+        "k": 10,
+        "n": 51,
+        "rate": 0.19607843137254902,
+        "low": 0.11015224836299273,
+        "high": 0.32458342674495444
+      }
+    },
+    {
+      "green": 0.7,
+      "needs_agreeing": 6,
+      "trusted_count": 51,
+      "coverage": {
+        "k": 51,
+        "n": 150,
+        "rate": 0.34,
+        "low": 0.2690321465825542,
+        "high": 0.4189586179440758
+      },
+      "trusted_correct": 41,
+      "trusted_wrong": 10,
+      "precision": {
+        "k": 41,
+        "n": 51,
+        "rate": 0.803921568627451,
+        "low": 0.6754165732550456,
+        "high": 0.8898477516370072
+      },
+      "false_trust_rate": {
+        "k": 10,
+        "n": 51,
+        "rate": 0.19607843137254902,
+        "low": 0.11015224836299273,
+        "high": 0.32458342674495444
+      }
+    },
+    {
+      "green": 0.75,
+      "needs_agreeing": 6,
+      "trusted_count": 51,
+      "coverage": {
+        "k": 51,
+        "n": 150,
+        "rate": 0.34,
+        "low": 0.2690321465825542,
+        "high": 0.4189586179440758
+      },
+      "trusted_correct": 41,
+      "trusted_wrong": 10,
+      "precision": {
+        "k": 41,
+        "n": 51,
+        "rate": 0.803921568627451,
+        "low": 0.6754165732550456,
+        "high": 0.8898477516370072
+      },
+      "false_trust_rate": {
+        "k": 10,
+        "n": 51,
+        "rate": 0.19607843137254902,
+        "low": 0.11015224836299273,
+        "high": 0.32458342674495444
+      }
+    },
+    {
+      "green": 0.8,
+      "needs_agreeing": 7,
+      "trusted_count": 37,
+      "coverage": {
+        "k": 37,
+        "n": 150,
+        "rate": 0.24666666666666667,
+        "low": 0.18458062005199127,
+        "high": 0.3214047571151728
+      },
+      "trusted_correct": 31,
+      "trusted_wrong": 6,
+      "precision": {
+        "k": 31,
+        "n": 37,
+        "rate": 0.8378378378378378,
+        "low": 0.6886320070454415,
+        "high": 0.923488967647029
+      },
+      "false_trust_rate": {
+        "k": 6,
+        "n": 37,
+        "rate": 0.16216216216216217,
+        "low": 0.07651103235297099,
+        "high": 0.31136799295455864
+      }
+    },
+    {
+      "green": 0.85,
+      "needs_agreeing": 7,
+      "trusted_count": 37,
+      "coverage": {
+        "k": 37,
+        "n": 150,
+        "rate": 0.24666666666666667,
+        "low": 0.18458062005199127,
+        "high": 0.3214047571151728
+      },
+      "trusted_correct": 31,
+      "trusted_wrong": 6,
+      "precision": {
+        "k": 31,
+        "n": 37,
+        "rate": 0.8378378378378378,
+        "low": 0.6886320070454415,
+        "high": 0.923488967647029
+      },
+      "false_trust_rate": {
+        "k": 6,
+        "n": 37,
+        "rate": 0.16216216216216217,
+        "low": 0.07651103235297099,
+        "high": 0.31136799295455864
+      }
+    },
+    {
+      "green": 0.9,
+      "needs_agreeing": 8,
+      "trusted_count": 18,
+      "coverage": {
+        "k": 18,
+        "n": 150,
+        "rate": 0.12,
+        "low": 0.0772684043967938,
+        "high": 0.18170966135395242
+      },
+      "trusted_correct": 15,
+      "trusted_wrong": 3,
+      "precision": {
+        "k": 15,
+        "n": 18,
+        "rate": 0.8333333333333334,
+        "low": 0.6077750036164076,
+        "high": 0.9416352959953425
+      },
+      "false_trust_rate": {
+        "k": 3,
+        "n": 18,
+        "rate": 0.16666666666666666,
+        "low": 0.05836470400465757,
+        "high": 0.39222499638359243
+      }
+    },
+    {
+      "green": 0.95,
+      "needs_agreeing": 8,
+      "trusted_count": 18,
+      "coverage": {
+        "k": 18,
+        "n": 150,
+        "rate": 0.12,
+        "low": 0.0772684043967938,
+        "high": 0.18170966135395242
+      },
+      "trusted_correct": 15,
+      "trusted_wrong": 3,
+      "precision": {
+        "k": 15,
+        "n": 18,
+        "rate": 0.8333333333333334,
+        "low": 0.6077750036164076,
+        "high": 0.9416352959953425
+      },
+      "false_trust_rate": {
+        "k": 3,
+        "n": 18,
+        "rate": 0.16666666666666666,
+        "low": 0.05836470400465757,
+        "high": 0.39222499638359243
+      }
+    },
+    {
+      "green": 1.0,
+      "needs_agreeing": 8,
+      "trusted_count": 18,
+      "coverage": {
+        "k": 18,
+        "n": 150,
+        "rate": 0.12,
+        "low": 0.0772684043967938,
+        "high": 0.18170966135395242
+      },
+      "trusted_correct": 15,
+      "trusted_wrong": 3,
+      "precision": {
+        "k": 15,
+        "n": 18,
+        "rate": 0.8333333333333334,
+        "low": 0.6077750036164076,
+        "high": 0.9416352959953425
+      },
+      "false_trust_rate": {
+        "k": 3,
+        "n": 18,
+        "rate": 0.16666666666666666,
+        "low": 0.05836470400465757,
+        "high": 0.39222499638359243
+      }
+    }
+  ],
+  "calibration_yellow_sweep": [
+    {
+      "yellow": 0.5,
+      "shown": 99,
+      "shown_correct": {
+        "k": 57,
+        "n": 99,
+        "rate": 0.5757575757575758,
+        "low": 0.4773648481449719,
+        "high": 0.6684905255559431
+      },
+      "rejected": 51
+    },
+    {
+      "yellow": 0.55,
+      "shown": 78,
+      "shown_correct": {
+        "k": 47,
+        "n": 78,
+        "rate": 0.6025641025641025,
+        "low": 0.4916165517837074,
+        "high": 0.7038830474421142
+      },
+      "rejected": 72
+    },
+    {
+      "yellow": 0.6,
+      "shown": 78,
+      "shown_correct": {
+        "k": 47,
+        "n": 78,
+        "rate": 0.6025641025641025,
+        "low": 0.4916165517837074,
+        "high": 0.7038830474421142
+      },
+      "rejected": 72
+    },
+    {
+      "yellow": 0.65,
+      "shown": 65,
+      "shown_correct": {
+        "k": 42,
+        "n": 65,
+        "rate": 0.6461538461538462,
+        "low": 0.5247488020503202,
+        "high": 0.7512471073997797
+      },
+      "rejected": 85
+    },
+    {
+      "yellow": 0.7,
+      "shown": 65,
+      "shown_correct": {
+        "k": 42,
+        "n": 65,
+        "rate": 0.6461538461538462,
+        "low": 0.5247488020503202,
+        "high": 0.7512471073997797
+      },
+      "rejected": 85
+    },
+    {
+      "yellow": 0.75,
+      "shown": 65,
+      "shown_correct": {
+        "k": 42,
+        "n": 65,
+        "rate": 0.6461538461538462,
+        "low": 0.5247488020503202,
+        "high": 0.7512471073997797
+      },
+      "rejected": 85
+    },
+    {
+      "yellow": 0.8,
+      "shown": 45,
+      "shown_correct": {
+        "k": 32,
+        "n": 45,
+        "rate": 0.7111111111111111,
+        "low": 0.5663118252773978,
+        "high": 0.8227008196809984
+      },
+      "rejected": 105
+    },
+    {
+      "yellow": 0.85,
+      "shown": 45,
+      "shown_correct": {
+        "k": 32,
+        "n": 45,
+        "rate": 0.7111111111111111,
+        "low": 0.5663118252773978,
+        "high": 0.8227008196809984
+      },
+      "rejected": 105
+    },
+    {
+      "yellow": 0.9,
+      "shown": 24,
+      "shown_correct": {
+        "k": 16,
+        "n": 24,
+        "rate": 0.6666666666666666,
+        "low": 0.4670595949408046,
+        "high": 0.8202802131162036
+      },
+      "rejected": 126
+    },
+    {
+      "yellow": 0.95,
+      "shown": 24,
+      "shown_correct": {
+        "k": 16,
+        "n": 24,
+        "rate": 0.6666666666666666,
+        "low": 0.4670595949408046,
+        "high": 0.8202802131162036
+      },
+      "rejected": 126
+    },
+    {
+      "yellow": 1.0,
+      "shown": 24,
+      "shown_correct": {
+        "k": 16,
+        "n": 24,
+        "rate": 0.6666666666666666,
+        "low": 0.4670595949408046,
+        "high": 0.8202802131162036
+      },
+      "rejected": 126
+    }
+  ]
+}

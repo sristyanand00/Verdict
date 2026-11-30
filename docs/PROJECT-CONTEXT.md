@@ -20,7 +20,7 @@ The model is the team's own fine-tuned **Qwen2.5-Coder-1.5B**, served by Ollama 
 
 **Business model (decided 25 Nov):** Verdict is offered as a service. The provider (role `admin`) gives analysts accounts with credits. Asking a question costs credits; the provider adds or takes back credits and can turn accounts off.
 
-**What we do not claim:** that Trusted answers are right N% of the time (not measured yet), that nothing like this exists, or that agreement equals correctness. Agreement is one model agreeing with itself; see section 6.
+**What we do not claim:** more than the trust run measured (Trusted answers right 88 of 105 times, 84%, range 76-90%, on 300 BIRD dev questions; below our 85% target), that nothing like this exists, or that agreement equals correctness. Agreement is one model agreeing with itself; see section 6.
 
 ## 2. One question, end to end
 
@@ -67,7 +67,9 @@ Only numbers with a run behind them. Anything else is "not measured".
 - **BIRD dev (1,534 questions), execution accuracy:** Qwen2.5-Coder-1.5B base 24.6%; after SFT v2 43.5%. SFT v2 got 353 questions right that base missed and lost 64 (McNemar p about 1.7e-49).
 - **BIRD audit:** 1,531 of 1,534 gold queries run (99.8%). That means "runs", not "is correct".
 - **Agreement pilot** (34 BIRD questions, Gemini Flash-Lite): when 8 of 8 attempts agreed, the answer was right 54% of the time. So agreement alone is weak evidence.
-- **Not measured yet:** GRPO on 1.5B; trust thresholds (`thresholds.json` holds hand-picked placeholders, and `/api/health` says so); precision of Trusted; how often two meanings are real; speed of 8 attempts on the laptop.
+- **Trust run (30 Nov 2026, `docs/TRUST-RUN.md`):** 300 fresh BIRD dev questions, deployed model, 8 attempts each. With the current hand-picked rule (6 of 8 agree), Trusted answers were right 88 of 105 times (84%, range 76-90%). Fitted on 150 and tested on 150, no threshold reached the 85% target, so the thresholds file stays a placeholder. Voting over 8 attempts: 39% to 51% on the held-out half.
+- **GRPO on 1.5B:** v1 44.3%, v2 44.7% on BIRD dev; no significant gain over SFT (p = 0.13).
+- **Not measured yet:** how often two meanings are real; speed of 8 attempts on the laptop.
 
 ## 6. Known weaknesses (say them before a judge does)
 

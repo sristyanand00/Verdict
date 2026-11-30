@@ -103,7 +103,7 @@ def _check_join_fanout(
     has_distinct_agg = any(isinstance(a.this, exp.Distinct) for a in aggs)
     has_group = tree.args.get("group") is not None
     if not aggs or has_distinct_agg:
-        return SanityCheck("join_fanout", "pass", "Join conditions verified.")
+        return SanityCheck("join_fanout", "pass", "Join conditions checked.")
 
     # Build lightweight count queries for base table and joined tables.
     base_name = base_table.name
@@ -159,7 +159,7 @@ def _check_join_fanout(
                 f"Join increased row count from {base_n:,} to {join_n:,} while aggregating {base_name}.",
             )
 
-    return SanityCheck("join_fanout", "pass", f"Join row count verified ({join_n:,} joined rows).")
+    return SanityCheck("join_fanout", "pass", f"Join row count checked ({join_n:,} joined rows).")
 
 
 def _check_ranges(

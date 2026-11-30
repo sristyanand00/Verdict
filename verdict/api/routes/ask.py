@@ -453,7 +453,7 @@ def ask_stream(body: AskRequest, request: Request, user: dict = Depends(current_
             cacheable = _cacheable(s, body.parent_ask_id, conversation_context, body.mode)
             cached = s.store.cache_get(key) if cacheable else None
             if cached is not None:
-                yield _sse_event("stage", {"stage": "cache", "detail": "Matched verified cache"})
+                yield _sse_event("stage", {"stage": "cache", "detail": "Matched an earlier answer in the cache"})
                 resp = _cached_response(
                     cached, body.question, start, body.thread_id, body.parent_ask_id
                 )

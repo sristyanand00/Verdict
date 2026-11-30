@@ -350,7 +350,7 @@ function SqlWorkbench() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-sm font-semibold">Read-only SQL Workbench</h2>
-          <p className="mt-0.5 text-xs text-muted">Run verified read-only SQL directly against any available database.</p>
+          <p className="mt-0.5 text-xs text-muted">Run read-only SQL directly against any available database. The result is not checked for correctness.</p>
         </div>
         <button
           type="button"
