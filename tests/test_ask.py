@@ -37,3 +37,16 @@ def test_end_to_end_unanswerable(tmp_path):
 def test_empty_question_rejected(tmp_path):
     with pytest.raises(ValueError):
         ask(make_tiny_db(tmp_path), "  ", writer=FixedWriter(["x"]))
+
+
+def test_second_model_never_sees_sample_rows(tmp_path):
+    """The main model may see rows (qwen_v1, private); the second model, usually Gemini, must not."""
+    db = make_tiny_db(tmp_path)
+    sql = block("SELECT COUNT(*) FROM students")
+    main, second = FixedWriter([sql] * 8), FixedWriter([sql])
+    ask(db, "How many students?", writer=main, second_writer=second, thresholds=T,
+        prompt_style="qwen_v1", allow_sample_values=True)
+    assert "Priya" in main.prompts[0]  # a sample row value from the fixture
+    assert second.prompts, "the second model was not asked"
+    assert "Priya" not in second.prompts[0] and "Rahul" not in second.prompts[0]
+    assert "students" in second.prompts[0]  # it still gets the schema

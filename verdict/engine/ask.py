@@ -497,7 +497,14 @@ def ask(
     second_agrees: bool | None = None
     second_check: tuple[str, str] = ("off", "Off.")
     if second_writer is not None and not split:
-        second_agrees, second_check = _second_opinion(second_writer, schema, question, block, db_path, top)
+        # The second model is usually a cloud model (Gemini by default), so it
+        # never sees sample rows, whatever the main model is allowed to see.
+        second_schema = (
+            schema_text(prompt_style, db_path, allow_sample_values=False) if allow_sample_values else schema
+        )
+        second_agrees, second_check = _second_opinion(
+            second_writer, second_schema, question, block, db_path, top
+        )
 
     # Deterministic schema-coverage guard for explicit ungrounded domain concepts (e.g. "satisfaction").
     concept_gap = missing_schema_concept(
