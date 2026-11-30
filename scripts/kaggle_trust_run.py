@@ -48,6 +48,8 @@ OLLAMA = "http://127.0.0.1:11434"
 SERVED_GGUF_SHA256 = "a16acd4348d8b99986ea94f77465ddc525ea06ae7b60eada3b331f372375fcad"
 #: sha256 of datasets/dev.json on the laptop, which the question ids refer to.
 DEV_JSON_SHA256 = "630272f2b1c44d8cef2c3b246f623355cf0bbc1e832c81061df895530dfc2f06"
+#: Ollama digest of verdict-qwen on the laptop (GGUF + Modelfile parameters, GGUF's own chat template).
+LAPTOP_MODEL_DIGEST = "6225e8b19087f7bec14c60fcfbb33166730cef0faa6f720ce594ea513980148e"
 #: The laptop's Ollama version; tried first so sampling code is the same.
 OLLAMA_VERSION = "0.40.19"
 
@@ -108,14 +110,29 @@ def export_modelfile(gguf_name: str) -> str:
     raise SystemExit("MODELFILE not found in scripts/export_model.py")
 
 
-def create_model(gguf: Path) -> None:
+def create_model(gguf: Path) -> str:
+    """Build verdict-qwen exactly as the laptop's was built; return its Ollama digest.
+
+    The laptop's Modelfile was written by export_model.py on Windows, so its
+    lines end in CRLF and the chat template Ollama stored contains "\\r\\n"
+    after each role tag (training used "\\n"). Writing the same Modelfile with
+    CRLF here reproduces the laptop model byte for byte (same digest), so the
+    run measures what the laptop serves, this quirk included.
+    """
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     link = MODEL_DIR / "verdict-qwen.gguf"
     if not link.exists():
         link.symlink_to(gguf)
-    (MODEL_DIR / "Modelfile").write_text(export_modelfile("verdict-qwen.gguf"), encoding="utf-8")
-    print(">>> ollama create verdict-qwen", flush=True)
+    text = export_modelfile("verdict-qwen.gguf")
+    (MODEL_DIR / "Modelfile").write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+    print(">>> ollama create verdict-qwen (export Modelfile, CRLF line ends as on the laptop)", flush=True)
     subprocess.run(["ollama", "create", "verdict-qwen", "-f", "Modelfile"], cwd=MODEL_DIR, check=True)
+    with urllib.request.urlopen(f"{OLLAMA}/api/tags", timeout=10) as r:
+        tags = json.loads(r.read())
+    digest = next((m["digest"] for m in tags.get("models", []) if m["name"].startswith("verdict-qwen")), "")
+    same = "the SAME as" if digest == LAPTOP_MODEL_DIGEST else "DIFFERENT from"
+    print(f"Ollama model digest {digest}: {same} the laptop's {LAPTOP_MODEL_DIGEST[:12]}", flush=True)
+    return digest
 
 
 def prepare_dev() -> None:
@@ -184,10 +201,16 @@ def main() -> int:
     # Kaggle runs 3.13. The scripts import the repo from its folder.
     sh(sys.executable, "-m", "pip", "install", "-q", "sqlglot>=25.0", "python-dotenv", "bcrypt", "fastapi",
        "python-multipart", "psutil", "scikit-learn", "pandas", "numpy", "openpyxl")
-    version = install_ollama()
-    print(f"Ollama: {version}", flush=True)
+    install_ollama()
     start_ollama()
-    create_model(gguf)
+    with urllib.request.urlopen(f"{OLLAMA}/api/version", timeout=5) as r:
+        version = "Ollama " + json.loads(r.read()).get("version", "?")
+    print(version, flush=True)
+    model_digest = create_model(gguf)
+    if model_digest != LAPTOP_MODEL_DIGEST and not args.allow_other_model:
+        print("The Ollama model is not built like the laptop's (digest differs). Stopping; pass "
+              "--allow-other-model to run anyway (the manifest records the digest).")
+        return 1
 
     print("STEP 3/5 BIRD dev", flush=True)
     prepare_dev()
