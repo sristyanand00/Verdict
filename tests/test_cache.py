@@ -3,7 +3,7 @@
 import pytest
 
 from tests.test_accounts import admin_client
-from tests.test_api import ask, block, env  # noqa: F401  (env is a fixture)
+from tests.test_api import as_admin, ask, block, env  # noqa: F401  (env is a fixture)
 
 
 @pytest.fixture
@@ -35,7 +35,8 @@ def test_knowledge_change_skips_the_cache(cenv):
     client, w, _ = cenv
     w.replies = [block("SELECT COUNT(*) FROM students")] * 8
     ask(client, "How many students?")
-    client.post("/api/knowledge/meanings", json={"database_id": "tiny", "term": "x", "definition": "y"})
+    # knowledge on a shared database changes only through the provider
+    assert as_admin(client).post("/api/knowledge/meanings", json={"database_id": "tiny", "term": "x", "definition": "y"}).status_code == 200
     w.replies = [block("SELECT 99")] * 8
     r = ask(client, "How many students?")
     assert r["cache_hit"] is False and r["answer_text"] == "99"
@@ -76,7 +77,8 @@ def test_model_down_after_a_knowledge_change_serves_the_earlier_answer(cenv):
     client, w, _ = cenv
     w.replies = [block("SELECT COUNT(*) FROM students")] * 8
     ask(client, "How many students?")
-    client.post("/api/knowledge/meanings", json={"database_id": "tiny", "term": "x", "definition": "y"})
+    # knowledge on a shared database changes only through the provider
+    assert as_admin(client).post("/api/knowledge/meanings", json={"database_id": "tiny", "term": "x", "definition": "y"}).status_code == 200
     w.down = True
     r = ask(client, "How many students?")
     assert r["cache_hit"] is True and r["cache_stale"] is True and r["answer_text"] == "3"
@@ -106,7 +108,8 @@ def test_stream_also_serves_the_earlier_answer_when_the_model_is_down(cenv):
     client, w, _ = cenv
     w.replies = [block("SELECT COUNT(*) FROM students")] * 8
     ask(client, "How many students?")
-    client.post("/api/knowledge/meanings", json={"database_id": "tiny", "term": "x", "definition": "y"})
+    # knowledge on a shared database changes only through the provider
+    assert as_admin(client).post("/api/knowledge/meanings", json={"database_id": "tiny", "term": "x", "definition": "y"}).status_code == 200
     w.down = True
     events = _stream_events(client, "How many students?")
     kind, done = events[-1]

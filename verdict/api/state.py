@@ -75,6 +75,11 @@ DEFAULT_ASK_RATE = 10
 #: when more run at once, so the rest wait, up to DEFAULT_QUEUE_WAIT_S.
 DEFAULT_MAX_CONCURRENT_ASKS = 2
 DEFAULT_QUEUE_WAIT_S = 60
+#: Uploads expire after a week unless VERDICT_UPLOAD_TTL_HOURS says otherwise (0 keeps them).
+DEFAULT_UPLOAD_TTL_HOURS = 168
+#: Per-user upload quota (the provider has none).
+DEFAULT_UPLOAD_MAX_FILES = 20
+DEFAULT_UPLOAD_MAX_TOTAL_MB = 500
 
 
 def _on(value: str) -> bool:
@@ -97,11 +102,31 @@ class Database:
     dsn: str = ""
 
     def visible_to(self, user: dict | None) -> bool:
-        """Preloaded databases are for everyone; an upload only for its owner
-        and the provider. ``user`` None means a trusted internal caller."""
-        if self.source != "upload" or user is None:
+        """Preloaded SQLite databases are for everyone; an upload only for its
+        owner and the provider. A database on another engine (Postgres) only
+        for the provider: it has no SQLite authorizer, so its safety rests on
+        the filter and the database role. ``user`` None means a trusted
+        internal caller."""
+        if user is None or user.get("role") == "admin":
             return True
-        return user.get("role") == "admin" or user.get("id") == self.owner
+        if self.engine != "sqlite":
+            return False
+        if self.source != "upload":
+            return True
+        return user.get("id") == self.owner
+
+    def knowledge_editable_by(self, user: dict | None) -> bool:
+        """Who may add meanings, approved examples and known numbers.
+
+        Knowledge goes into the prompt of every user of the database, so on a
+        shared (preloaded) database only the provider may write it. Otherwise
+        one account could steer everyone's answers and make all 8 attempts
+        agree on a wrong one. On an upload, its owner may write it.
+        ``user`` None means a trusted internal caller.
+        """
+        if user is None or user.get("role") == "admin":
+            return True
+        return self.source == "upload" and user.get("id") == self.owner
 
     @property
     def available(self) -> bool:
@@ -356,7 +381,14 @@ class AppState:
     cache_enabled: bool = True
     # limits for a public server
     uploads_enabled: bool = True
-    upload_ttl_hours: float = 0
+    #: uploads (and everything made from them) are deleted after this many
+    #: hours; 0 keeps them. Default one week.
+    upload_ttl_hours: float = DEFAULT_UPLOAD_TTL_HOURS
+    #: per-user upload quota; the provider has none
+    upload_max_files: int = DEFAULT_UPLOAD_MAX_FILES
+    upload_max_total_mb: int = DEFAULT_UPLOAD_MAX_TOTAL_MB
+    #: parse uploads in a separate, killable process (tests may turn it off)
+    ingest_in_subprocess: bool = True
     ask_timeout_s: float = DEFAULT_ASK_TIMEOUT_S
     ask_rate_per_minute: int = DEFAULT_ASK_RATE
     max_concurrent_asks: int = DEFAULT_MAX_CONCURRENT_ASKS
@@ -368,6 +400,10 @@ class AppState:
     monitor_loop_enabled: bool = False
     # inspect-plan-repair loop after a failed or empty answer (extra model calls)
     auto_repair: bool = False
+    # Multi-step investigation mode (SQL + model-written Python). Off by default:
+    # the Python runs on the server behind a best-effort filter, not a real
+    # isolation boundary, and its answers are never Trusted.
+    investigation_enabled: bool = False
 
     def __post_init__(self) -> None:
         from concurrent.futures import ThreadPoolExecutor
@@ -408,7 +444,9 @@ class AppState:
             auth_rate_per_minute=int(env("VERDICT_AUTH_RATE", DEFAULT_AUTH_RATE)),
             cache_enabled=_on(env("VERDICT_CACHE", "on")),
             uploads_enabled=_on(env("VERDICT_UPLOADS", "on")),
-            upload_ttl_hours=float(env("VERDICT_UPLOAD_TTL_HOURS", 0)),
+            upload_ttl_hours=float(env("VERDICT_UPLOAD_TTL_HOURS", DEFAULT_UPLOAD_TTL_HOURS)),
+            upload_max_files=int(env("VERDICT_UPLOAD_MAX_FILES", DEFAULT_UPLOAD_MAX_FILES)),
+            upload_max_total_mb=int(env("VERDICT_UPLOAD_MAX_TOTAL_MB", DEFAULT_UPLOAD_MAX_TOTAL_MB)),
             ask_timeout_s=float(env("VERDICT_ASK_TIMEOUT_S", DEFAULT_ASK_TIMEOUT_S)),
             ask_rate_per_minute=int(env("VERDICT_ASK_RATE", DEFAULT_ASK_RATE)),
             max_concurrent_asks=int(env("VERDICT_MAX_CONCURRENT_ASKS", DEFAULT_MAX_CONCURRENT_ASKS)),
@@ -419,6 +457,7 @@ class AppState:
             # which costs model calls. "Check due" in Saved runs them on demand.
             monitor_loop_enabled=_on(env("VERDICT_MONITOR_LOOP", "off")),
             auto_repair=_on(env("VERDICT_AUTO_REPAIR", "off")),
+            investigation_enabled=_on(env("VERDICT_INVESTIGATION", "off")),
         )
 
     def prices(self) -> dict[str, int]:
@@ -463,7 +502,7 @@ class AppState:
             Database(d["id"], d["name"], Path(d["path"]), d["source"], d.get("user_id"))
             for d in self.store.list_databases()
         ]
-        return self.preloaded + [d for d in ups if d.visible_to(user)]
+        return [d for d in self.preloaded + ups if d.visible_to(user)]
 
     def database(self, db_id: str, user: dict | None = None) -> Database | None:
         return next((d for d in self.databases(user) if d.id == db_id), None)

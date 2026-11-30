@@ -45,6 +45,9 @@ from verdict.engine.ambiguity import find_split
 from verdict.engine.generate import missing_schema_concept
 from verdict.engine.group import AnswerGroup, Grouping
 from verdict.engine.trust import NEVER, needed_for_green, product_verdict, sanity_warning_of
+# BIRD's official rule, recorded next to ours; not used for trust. Same
+# function as before, now kept in one place (verdict.eval.bird_official).
+from verdict.eval.bird_official import bird_set_match  # noqa: F401
 from verdict.eval.metrics import rate
 from verdict.verifier.compare import SCORER_VERSION, _norm_row, compare_results, gold_has_order_by
 from verdict.verifier.pool import execute_isolated
@@ -194,18 +197,6 @@ def answer_shape(result: ExecutionResult | None) -> str | None:
     if len(result.rows) == 1 and len(result.rows[0]) == 1:
         return "single-cell"
     return "multi-cell"
-
-
-def bird_set_match(cand: ExecutionResult, gold: ExecutionResult) -> bool:
-    """BIRD's official rule: set(predicted rows) == set(gold rows), raw values.
-
-    Ignores duplicates and row order, but not column order or 94 vs 94.0 in
-    text. Recorded for comparison with the leaderboard; not used for trust.
-    """
-    try:
-        return set(map(tuple, cand.rows)) == set(map(tuple, gold.rows))
-    except TypeError:  # an unhashable value; BIRD's script would fail too
-        return False
 
 
 def _exec_dict(r: ExecutionResult) -> dict:

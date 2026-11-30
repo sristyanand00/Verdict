@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ResultTable } from '../components/ResultTable'
 import { api, notifyChanged } from '../lib/api'
+import { csvCell } from '../lib/export'
 import { useDatabase } from '../lib/useDatabase'
 import { describeError } from '../lib/errors'
 import { useNow } from '../lib/useNow'
@@ -295,10 +296,6 @@ function ServerDefaults() {
   )
 }
 
-function csvEscape(v: unknown): string {
-  const s = v === null || v === undefined ? '' : String(v)
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-}
 
 function SqlWorkbench() {
   const { databases, current } = useDatabase()
@@ -334,8 +331,8 @@ function SqlWorkbench() {
   function exportCsv() {
     if (!result) return
     const lines = [
-      result.columns.map(csvEscape).join(','),
-      ...result.rows.map((r) => r.map(csvEscape).join(',')),
+      result.columns.map(csvCell).join(','),
+      ...result.rows.map((r) => r.map(csvCell).join(',')),
     ]
     const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }))
     const link = document.createElement('a')

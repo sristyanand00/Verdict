@@ -99,6 +99,8 @@ def run_due_monitors(s, user_id: str | None = None) -> dict:
         if not db_id or (not sql.strip() and mode != "investigation"):
             continue
 
+        if mode == "investigation" and not s.investigation_enabled:
+            continue  # its Python steps would run; the mode is switched off
         try:
             db = get_database(s, db_id)
             if mode == "investigation":

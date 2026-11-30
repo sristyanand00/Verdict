@@ -144,20 +144,28 @@ export default function Knowledge({ mode }: { mode: Mode }) {
                       <div className="text-sm text-muted">{s.definition}</div>
                       {s.sql_hint && <code className="mt-1 block font-mono text-xs text-brand-text">{s.sql_hint}</code>}
                     </div>
-                    <button
-                      type="button"
-                      disabled={savingTerm === s.term}
-                      onClick={() => void confirmSuggestion(s)}
-                      className="shrink-0 rounded-full bg-accent px-4 py-1.5 text-xs font-bold text-on-accent disabled:opacity-50"
-                    >
-                      {savingTerm === s.term ? 'Saving...' : 'Confirm & save'}
-                    </button>
+                    {db.knowledge_editable && (
+                      <button
+                        type="button"
+                        disabled={savingTerm === s.term}
+                        onClick={() => void confirmSuggestion(s)}
+                        className="shrink-0 rounded-full bg-accent px-4 py-1.5 text-xs font-bold text-on-accent disabled:opacity-50"
+                      >
+                        {savingTerm === s.term ? 'Saving...' : 'Confirm & save'}
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>
             </section>
           )}
-          <AddMeaning databaseId={db.id} onAdded={load} />
+          {db.knowledge_editable ? (
+            <AddMeaning databaseId={db.id} onAdded={load} />
+          ) : (
+            <p className="mt-8 text-sm text-muted">
+              {db.name} is shared, so only the provider can add meanings here. You can add your own on databases you upload.
+            </p>
+          )}
           <section className="mt-10">
             <h2 className="text-sm font-semibold">Saved meanings ({data.meanings.length})</h2>
             {data.meanings.length === 0 ? (

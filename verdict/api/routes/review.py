@@ -10,6 +10,11 @@ analyst flags as wrong. Resolving an item:
 Approve and fix re-run the SQL through the verifier, then save it as an
 approved example (used in future prompts and in the conflict check) and,
 if asked, as a known number.
+
+Knowledge is shared by every user of a database, so it is only written by
+someone allowed to change it (Database.knowledge_editable_by): the provider
+on a shared database, the owner on an upload. Anyone else still resolves
+their own item; the answer is kept on the item, not added to the knowledge.
 """
 
 from __future__ import annotations
@@ -20,7 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from verdict.api.auth import current_user, is_admin
 
-from verdict.api.deps import get_database, run_sql, state
+from verdict.api.deps import get_database, require_knowledge_write, run_sql, state
 from verdict.api.present import json_rows, result_json
 from verdict.api.schemas import KnownNumberIn, MeaningIn, ResolveRequest
 
@@ -98,25 +103,35 @@ def get_item(item_id: str, request: Request, user: dict = Depends(current_user))
 
 def approve_with_sql(
     s, item: dict, ask: dict, sql: str, status: str, note: str | None,
-    meaning: MeaningIn | None, known: KnownNumberIn | None,
+    meaning: MeaningIn | None, known: KnownNumberIn | None, user: dict | None,
 ) -> dict:
-    """Run ``sql``, save it as the approved answer, and close the item."""
+    """Run ``sql``, save it as the approved answer, and close the item.
+
+    The approved example, known number and meaning are written only if
+    ``user`` may change this database's knowledge. Asking to save a meaning
+    or a known number without that right is a 403, checked before anything
+    changes.
+    """
     if item["status"] != "open":
         raise HTTPException(409, f"This item is already {item['status']}.")
     db = get_database(s, ask["database_id"])
+    can_write = db.knowledge_editable_by(user)
+    if (meaning is not None or known is not None) and not can_write:
+        require_knowledge_write(db, user)
     r = run_sql(db, sql)
     if not r.ok:
         raise HTTPException(400, {"message": "The SQL did not run.", "result": result_json(r)})
 
     cols, rows = list(r.columns), json_rows(r.rows, limit=10_000)
-    s.store.add_example(db.id, ask["question"], sql, cols, rows, from_review_id=item["id"])
-    if known is not None:
-        s.store.add_known_number(db.id, known.name, ask["question"], sql, cols, rows)
-    if meaning is not None:
-        s.store.add_meaning(db.id, meaning.term, meaning.definition, meaning.sql_hint)
+    if can_write:
+        s.store.add_example(db.id, ask["question"], sql, cols, rows, from_review_id=item["id"])
+        if known is not None:
+            s.store.add_known_number(db.id, known.name, ask["question"], sql, cols, rows)
+        if meaning is not None:
+            s.store.add_meaning(db.id, meaning.term, meaning.definition, meaning.sql_hint)
     updated = s.store.resolve_review_item(item["id"], status, sql, cols, rows, note)
     s.store.add_event(ask["ask_id"], "analyst", status, note)
-    return _item_view(s, updated)
+    return {**_item_view(s, updated), "knowledge_saved": can_write}
 
 
 @router.post("/review/{item_id}/resolve")
@@ -131,6 +146,7 @@ def resolve(
         if item["status"] != "open":
             raise HTTPException(409, f"This item is already {item['status']}.")
         if body.save_meaning is not None:
+            require_knowledge_write(get_database(s, ask["database_id"]), user)
             s.store.add_meaning(ask["database_id"], body.save_meaning.term,
                                 body.save_meaning.definition, body.save_meaning.sql_hint)
         updated = s.store.resolve_review_item(item_id, "rejected", None, None, None, body.note)
@@ -146,5 +162,5 @@ def resolve(
         if not sql.strip():
             raise HTTPException(400, "There is no draft SQL to approve. Send the SQL, or use fix.")
     return approve_with_sql(
-        s, item, ask, sql, status, body.note, body.save_meaning, body.save_known_number
+        s, item, ask, sql, status, body.note, body.save_meaning, body.save_known_number, user
     )

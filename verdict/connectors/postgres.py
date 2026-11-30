@@ -1,4 +1,14 @@
-"""Optional read-only Postgres connector using SET TRANSACTION READ ONLY."""
+"""Optional read-only Postgres connector.
+
+Postgres has no SQLite authorizer behind the AST filter, so the filter here
+fails closed (``safety.read_only_problem``): a query that cannot be parsed,
+more than one statement, anything that is not a plain query, or a blocked
+function is refused before a connection opens. The query is checked again
+after translation to Postgres, and a query that cannot be translated is
+refused instead of being sent as typed. ``SET TRANSACTION READ ONLY`` and a
+statement timeout follow. The real control is the database role: connect
+with a role that can only SELECT (see docs/DEPLOYMENT.md).
+"""
 
 from __future__ import annotations
 
@@ -9,7 +19,7 @@ import time
 import sqlglot
 
 from verdict.verifier.execute import MAX_ROWS
-from verdict.verifier.safety import looks_dangerous
+from verdict.verifier.safety import read_only_problem
 from verdict.verifier.types import ExecutionResult
 
 
@@ -21,11 +31,13 @@ def postgres_available() -> bool:
         return False
 
 
-def _transpile_to_postgres(sql: str) -> str:
+def _transpile_to_postgres(sql: str) -> str | None:
+    """The query in Postgres syntax, or None if it cannot be translated."""
     try:
-        return sqlglot.transpile(sql, read="sqlite", write="postgres")[0]
+        out = sqlglot.transpile(sql, read="sqlite", write="postgres")
     except Exception:
-        return sql
+        return None
+    return out[0] if len(out) == 1 else None
 
 
 class PostgresConnector:
@@ -42,8 +54,18 @@ class PostgresConnector:
         def ms() -> float:
             return round((time.perf_counter() - start) * 1000, 2)
 
-        if looks_dangerous(sql):
-            return ExecutionResult(status="blocked", error="rejected by read-only AST filter", elapsed_ms=ms())
+        def blocked(why: str) -> ExecutionResult:
+            return ExecutionResult(status="blocked", error=f"rejected by read-only filter: {why}", elapsed_ms=ms())
+
+        problem = read_only_problem(sql, read="sqlite")
+        if problem:
+            return blocked(problem)
+        pg_sql = _transpile_to_postgres(sql)
+        if pg_sql is None:
+            return blocked("the query could not be translated to PostgreSQL")
+        problem = read_only_problem(pg_sql, read="postgres")
+        if problem:
+            return blocked(problem)
         if not self.dsn:
             return ExecutionResult(status="error", error="Postgres DSN is not configured.", elapsed_ms=ms())
 
@@ -56,7 +78,6 @@ class PostgresConnector:
                 elapsed_ms=ms(),
             )
 
-        pg_sql = _transpile_to_postgres(sql)
         timeout_ms = max(250, int(timeout_s * 1000))
         try:
             with psycopg_mod.connect(self.dsn) as con:

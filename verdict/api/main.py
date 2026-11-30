@@ -22,6 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 from verdict.api.auth import RateLimiter, current_user
+from verdict.api.limits import BodyLimitMiddleware
 from verdict.api.routes import (
     accounts, admin_stats, arena_run, ask, data, knowledge, models, results, review, saved,
 )
@@ -79,6 +80,8 @@ def create_app(app_state: AppState | None = None, frontend_dist: Path | None = F
     app.add_middleware(
         CORSMiddleware, allow_origins=origins, allow_methods=["*"], allow_headers=["*"],
     )
+    # Body size limits, checked before any body is read or any login is checked.
+    app.add_middleware(BodyLimitMiddleware, state=state_obj)
 
     # Login, signup and the account pages check the login themselves. Every
     # other /api route needs a logged-in, active account. /api/health and the

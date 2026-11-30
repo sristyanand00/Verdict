@@ -208,6 +208,8 @@ export type ReviewDetail = {
   created_at: string
   resolved_at: string | null
   ask: AskResponse
+  // set on approve/fix/choose: false when the answer stayed on the item only (shared database)
+  knowledge_saved?: boolean
 }
 
 export type ResolveBody = {
@@ -395,6 +397,8 @@ export type DatabaseInfo = {
   source: 'preloaded' | 'upload'
   available: boolean // false: the file is not on the server yet
   tables_count: number
+  // may this user add meanings, approved examples and known numbers? Shared databases: provider only
+  knowledge_editable: boolean
 }
 
 export type DatabaseSchema = {

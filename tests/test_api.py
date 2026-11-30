@@ -1,6 +1,7 @@
 """The API end to end, on the tiny fixture database with fixed model replies."""
 
 import json
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -182,15 +183,33 @@ def test_two_meanings_then_choose(env):
 
     done = client.post(f"/api/asks/{r['ask_id']}/choose", json={"option": 1}).json()
     assert done["status"] == "approved" and done["final_rows"] == [[3]]
+    # "tiny" is shared and the analyst is not the provider: her choice closes
+    # her own item but does not become knowledge for everyone.
+    assert done["knowledge_saved"] is False
     kn = client.get("/api/knowledge", params={"database_id": "tiny"}).json()
-    assert kn["examples"][0]["question"] == "How many marks?"
+    assert kn["examples"] == []
     assert client.post(f"/api/asks/{r['ask_id']}/choose", json={"option": 5}).status_code == 400
+
+
+def test_provider_choice_becomes_knowledge(env):
+    client, w, _ = env
+    admin = as_admin(client)
+    w.replies = [block("SELECT COUNT(*) FROM marks")] * 4 + \
+                [block("SELECT COUNT(*) FROM marks WHERE score IS NOT NULL")] * 4
+    r = ask(admin, "How many marks?")
+    done = admin.post(f"/api/asks/{r['ask_id']}/choose", json={"option": 1}).json()
+    assert done["knowledge_saved"] is True
+    kn = admin.get("/api/knowledge", params={"database_id": "tiny"}).json()
+    assert kn["examples"][0]["question"] == "How many marks?"
 
 
 # -- the learning loop (plan flow 4) ------------------------------------------------
 
 def test_review_fix_then_similar_question_uses_it(env):
+    # The provider runs the loop: on a shared database only the provider may
+    # turn a fix into knowledge (the test_shared_knowledge_* tests cover analysts).
     client, w, _ = env
+    client = as_admin(client)
     # 1. Five of eight agree: review, goes to the queue.
     w.replies = [block("SELECT AVG(score) FROM marks")] * 5 + [block("SELECT 1")] * 2 + [block("SELECT 2")]
     r = ask(client, "What is the average DBMS score?")
@@ -277,23 +296,115 @@ def test_sql_run_is_read_only(env):
 
 def test_meanings_and_known_numbers(env):
     client, w, _ = env
-    m = client.post("/api/knowledge/meanings", json={
+    admin = as_admin(client)
+    m = admin.post("/api/knowledge/meanings", json={
         "database_id": "tiny", "term": "top student", "definition": "highest average score"}).json()
     assert client.get("/api/knowledge", params={"database_id": "tiny"}).json()["meanings"][0]["id"] == m["id"]
     # Knowledge is shared, so only the provider deletes it.
     assert client.delete(f"/api/knowledge/meanings/{m['id']}").status_code == 403
-    admin = as_admin(client)
     assert admin.delete(f"/api/knowledge/meanings/{m['id']}").json() == {"ok": True}
     assert admin.delete(f"/api/knowledge/meanings/{m['id']}").status_code == 404
     assert admin.delete("/api/knowledge/bogus/x").status_code == 400
 
     w.replies = [block("SELECT COUNT(*) FROM students")] * 5 + [block("SELECT 1")] * 2 + [block("SELECT 2")]
-    rid = ask(client, "students?")["review_id"]
-    client.post(f"/api/review/{rid}/resolve", json={
+    rid = ask(admin, "students?")["review_id"]
+    admin.post(f"/api/review/{rid}/resolve", json={
         "action": "approve", "save_known_number": {"name": "Students"}})
     k = client.get("/api/knowledge", params={"database_id": "tiny"}).json()["known_numbers"][0]
+    # Anyone who can use the database may re-check a known number.
     check = client.post(f"/api/knowledge/known/{k['id']}/recheck").json()
     assert check["ok"] and not check["changed"] and check["value_now"] == [[3]]
+
+
+# -- shared knowledge: only the provider writes it ----------------------------
+
+def _empty_knowledge(client):
+    kn = client.get("/api/knowledge", params={"database_id": "tiny"}).json()
+    return kn == {"meanings": [], "examples": [], "known_numbers": []}
+
+
+def test_shared_knowledge_analyst_cannot_add_meaning(env):
+    client, _, state = env
+    before = state.store.knowledge_version("tiny")
+    r = client.post("/api/knowledge/meanings", json={
+        "database_id": "tiny", "term": "revenue", "definition": "price times 10"})
+    assert r.status_code == 403 and "provider" in r.json()["detail"]
+    assert _empty_knowledge(client)
+    # A refused write must not clear everyone's cached answers either.
+    assert state.store.knowledge_version("tiny") == before
+
+
+def test_shared_knowledge_analyst_fix_does_not_become_knowledge(env):
+    client, w, state = env
+    w.replies = [block("SELECT AVG(score) FROM marks")] * 5 + [block("SELECT 1")] * 2 + [block("SELECT 2")]
+    rid = ask(client, "avg score?")["review_id"]
+    before = state.store.knowledge_version("tiny")
+    done = client.post(f"/api/review/{rid}/resolve", json={
+        "action": "fix", "sql": "SELECT AVG(score) * 10 FROM marks"}).json()
+    # Her own item is closed with her SQL ...
+    assert done["status"] == "fixed" and done["final_sql"] == "SELECT AVG(score) * 10 FROM marks"
+    assert done["knowledge_saved"] is False
+    # ... but nothing reaches the shared knowledge or the next prompt.
+    assert _empty_knowledge(client) and state.store.knowledge_version("tiny") == before
+    w.replies = [block("SELECT AVG(score) FROM marks")] * 8
+    ask(client, "What is the average score?")
+    assert "AVG(score) * 10" not in w.prompts[-1]
+
+
+@pytest.mark.parametrize("extra", [
+    {"save_meaning": {"term": "score", "definition": "score times 10"}},
+    {"save_known_number": {"name": "Average score"}},
+])
+def test_shared_knowledge_analyst_cannot_save_with_approval(env, extra):
+    client, w, _ = env
+    w.replies = [block("SELECT AVG(score) FROM marks")] * 5 + [block("SELECT 1")] * 2 + [block("SELECT 2")]
+    rid = ask(client, "avg score?")["review_id"]
+    r = client.post(f"/api/review/{rid}/resolve", json={"action": "approve", **extra})
+    assert r.status_code == 403
+    assert _empty_knowledge(client)
+    # Refused before anything changed: the item is still open.
+    assert client.get(f"/api/review/{rid}").json()["status"] == "open"
+
+
+def test_shared_knowledge_analyst_cannot_save_meaning_on_reject(env):
+    client, w, _ = env
+    w.replies = ["CANNOT_ANSWER"]
+    rid = ask(client, "attendance?")["review_id"]
+    r = client.post(f"/api/review/{rid}/resolve", json={
+        "action": "reject", "save_meaning": {"term": "attendance", "definition": "count of students"}})
+    assert r.status_code == 403
+    assert _empty_knowledge(client)
+    assert client.get(f"/api/review/{rid}").json()["status"] == "open"
+
+
+def test_shared_knowledge_analyst_cannot_save_meaning_on_choose(env):
+    client, w, _ = env
+    w.replies = [block("SELECT COUNT(*) FROM marks")] * 4 + \
+                [block("SELECT COUNT(*) FROM marks WHERE score IS NOT NULL")] * 4
+    r = ask(client, "How many marks?")
+    res = client.post(f"/api/asks/{r['ask_id']}/choose", json={
+        "option": 1, "save_meaning": {"term": "marks", "definition": "marks with a score"}})
+    assert res.status_code == 403
+    assert _empty_knowledge(client)
+
+
+def test_database_list_says_who_may_edit_knowledge(env):
+    client, _, _ = env
+    mine = {d["id"]: d["knowledge_editable"] for d in client.get("/api/databases").json()}
+    assert mine["tiny"] is False
+    admin = {d["id"]: d["knowledge_editable"] for d in as_admin(client).get("/api/databases").json()}
+    assert admin["tiny"] is True
+
+
+def test_knowledge_rule_on_uploads():
+    upload = Database("u1", "Mine", Path("x.sqlite"), "upload", owner="ana")
+    shared = Database("tiny", "Tiny", Path("x.sqlite"), "preloaded")
+    ana = {"id": "ana", "role": "analyst"}
+    bob = {"id": "bob", "role": "analyst"}
+    admin = {"id": "z", "role": "admin"}
+    assert upload.knowledge_editable_by(ana) and not upload.knowledge_editable_by(bob)
+    assert not shared.knowledge_editable_by(ana) and shared.knowledge_editable_by(admin)
+    assert upload.knowledge_editable_by(None) and shared.knowledge_editable_by(None)
 
 
 def test_settings(env):
@@ -469,6 +580,7 @@ def test_thread_cache_bypass_disambiguation_persistence_and_investigation_monito
         auth_rate_per_minute=0,
         cache_enabled=True,
         ask_rate_per_minute=0,
+        investigation_enabled=True,  # this test covers investigation mode
     )
     # Empty preloaded must not crash settings().
     assert state.settings()["database_id"] == ""
@@ -534,6 +646,11 @@ def test_thread_cache_isolated_saved_rerun_mode_and_postgres_upload(tmp_path, mo
         cache_enabled=True,
         ask_rate_per_minute=0,
         uploads_enabled=True,
+        investigation_enabled=True,  # this test covers investigation mode
+        admin_email="admin@test.local",
+        admin_password="admin-password-1",
+        # parse in-process, so the monkeypatched Parquet reader below is used
+        ingest_in_subprocess=False,
     )
     client = TestClient(create_app(state, frontend_dist=None))
     login_as(client, signup(client, "ana3@test.local"))
@@ -601,7 +718,9 @@ def test_thread_cache_isolated_saved_rerun_mode_and_postgres_upload(tmp_path, mo
             pass
 
     monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=lambda dsn: FakePgCon()))
-    sql_r = client.post("/api/sql/run", json={"database_id": "postgres", "sql": "SELECT 7 AS val"}).json()
+    # Postgres has no SQLite authorizer, so only the provider may query it.
+    assert client.post("/api/sql/run", json={"database_id": "postgres", "sql": "SELECT 7 AS val"}).status_code == 404
+    sql_r = as_admin(client).post("/api/sql/run", json={"database_id": "postgres", "sql": "SELECT 7 AS val"}).json()
     assert sql_r["status"] == "ok" and sql_r["rows"] == [[7]]
 
     # 4. Upload .parquet endpoint acceptance
@@ -612,3 +731,31 @@ def test_thread_cache_isolated_saved_rerun_mode_and_postgres_upload(tmp_path, mo
     )
     assert up.status_code == 200
     assert up.json()["tables"] == {"metrics": 1}
+
+
+# -- investigation mode is off unless the server turns it on ------------------
+
+def test_investigation_mode_is_off_by_default(env):
+    client, w, state = env
+    assert state.investigation_enabled is False
+    before = client.get("/api/me").json()["credits"]["balance"]
+    r = client.post("/api/ask", json={
+        "question": "Why did scores change?", "database_id": "tiny", "model": "fixed", "mode": "investigation"})
+    assert r.status_code == 400 and "switched off" in r.json()["detail"]
+    # Refused before anything ran or was charged.
+    assert w.prompts == []
+    assert client.get("/api/me").json()["credits"]["balance"] == before
+
+
+def test_investigation_mode_is_off_in_the_stream(env):
+    client, w, _ = env
+    r = client.post("/api/ask/stream", json={
+        "question": "Why did scores change?", "database_id": "tiny", "model": "fixed", "mode": "investigation"})
+    assert "event: error" in r.text and "switched off" in r.text
+    assert w.prompts == []
+
+
+def test_normal_mode_still_works_with_investigation_off(env):
+    client, w, _ = env
+    w.replies = [block("SELECT COUNT(*) FROM students")] * 8
+    assert ask(client, "How many students?")["analysis_mode"] != "investigation"

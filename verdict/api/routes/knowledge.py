@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from verdict.api.auth import admin_user, current_user
 
-from verdict.api.deps import get_database, run_sql, state
+from verdict.api.deps import get_database, require_knowledge_write, run_sql, state
 from verdict.api.present import json_rows, result_json
 from verdict.api.schemas import NewMeaningRequest
 from verdict.engine.knowledge import same_answer
@@ -39,8 +39,10 @@ def get_knowledge(database_id: str, request: Request, user: dict = Depends(curre
 @router.post("/knowledge/meanings")
 def add_meaning(body: NewMeaningRequest, request: Request, user: dict = Depends(current_user)) -> dict:
     s = state(request)
-    if s.database(body.database_id, user) is None:
+    db = s.database(body.database_id, user)
+    if db is None:
         raise HTTPException(404, f"Unknown database: {body.database_id}")
+    require_knowledge_write(db, user)
     return s.store.add_meaning(body.database_id, body.term, body.definition, body.sql_hint)
 
 

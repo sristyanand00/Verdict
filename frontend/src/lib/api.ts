@@ -27,7 +27,6 @@ import type {
   MonitorCadence,
   ResolveBody,
   ReviewDetail,
-  ReviewItem,
   ReviewList,
   SavedItem,
   Settings,
@@ -242,7 +241,7 @@ export const api = {
   askEvents: (id: string) => get<AskEvent[]>(`/asks/${q(id)}/events`),
   flagAsk: (id: string, note: string) => post<{ ok: true; review_id: string }>(`/asks/${q(id)}/flag`, { note }),
   chooseOption: (id: string, option: number, saveMeaning?: { term: string; definition: string }) =>
-    post<ReviewItem>(`/asks/${q(id)}/choose`, { option, save_meaning: saveMeaning }),
+    post<ReviewDetail>(`/asks/${q(id)}/choose`, { option, save_meaning: saveMeaning }),
 
   // review queue
   reviewList: (status: 'open' | '' = 'open') => get<ReviewList>(`/review?status=${status}`),

@@ -85,6 +85,70 @@ def looks_dangerous(sql: str) -> bool:
     return False
 
 
+#: Functions refused by read_only_problem. They read or write files, reach the
+#: network, sleep, change settings, run a query given as text, or take locks.
+#: A deny-list cannot be complete: the database role (read-only, no file or
+#: superuser rights) is the real control for Postgres. This list is a second wall.
+_BLOCKED_FUNCTIONS = frozenset({
+    # Postgres
+    "pg_sleep", "pg_sleep_for", "pg_sleep_until", "pg_read_file", "pg_read_binary_file",
+    "pg_ls_dir", "pg_stat_file", "pg_ls_logdir", "pg_ls_waldir", "pg_ls_tmpdir",
+    "lo_import", "lo_export", "lo_get", "lo_put", "lo_create", "lo_unlink", "lo_from_bytea",
+    "set_config", "pg_terminate_backend", "pg_cancel_backend", "pg_reload_conf", "pg_rotate_logfile",
+    "dblink", "dblink_exec", "dblink_connect", "dblink_send_query",
+    "query_to_xml", "query_to_xml_and_xmlschema", "query_to_xmlschema", "cursor_to_xml",
+    "pg_advisory_lock", "pg_advisory_xact_lock", "pg_try_advisory_lock",
+    "nextval", "setval", "pg_notify", "pg_logical_emit_message",
+    # DuckDB: file and network readers, environment
+    "read_csv", "read_csv_auto", "read_parquet", "parquet_scan", "parquet_metadata", "parquet_schema",
+    "read_json", "read_json_auto", "read_json_objects", "read_ndjson", "read_ndjson_objects",
+    "read_text", "read_blob", "glob", "sniff_csv", "iceberg_scan", "delta_scan",
+    "sqlite_scan", "sqlite_attach", "postgres_scan", "postgres_attach", "mysql_scan", "getenv",
+    # SQLite extensions (the SQLite path is guarded by the authorizer as well)
+    "load_extension", "readfile", "writefile", "edit", "fts3_tokenizer",
+})
+
+
+def _function_names(tree: exp.Expression) -> set[str]:
+    names = set()
+    for node in tree.find_all(exp.Func):
+        name = node.name if isinstance(node, exp.Anonymous) else node.sql_name()
+        names.add(str(name or "").lower())
+    return names
+
+
+def read_only_problem(sql: str, read: str = "sqlite") -> str | None:
+    """Why ``sql`` is refused, or None if it is one plain read-only query.
+
+    Fail-closed, for engines that have no SQLite authorizer behind the filter
+    (Postgres, DuckDB). Unlike ``looks_dangerous``, a query that cannot be
+    parsed is refused, not passed on. Accepted: exactly one statement whose
+    top level is a query (SELECT, WITH ... SELECT, UNION ...), with no write,
+    DDL or transaction node anywhere inside it, no SELECT INTO, and no
+    function from _BLOCKED_FUNCTIONS.
+    """
+    text = (sql or "").strip()
+    if not text:
+        return "empty query"
+    try:
+        trees = [t for t in sqlglot.parse(text, read=read) if t is not None]
+    except Exception:
+        return "the query could not be parsed, so it is not run"
+    if len(trees) != 1:
+        return "only one statement is allowed" if trees else "empty query"
+    tree = trees[0]
+    if not isinstance(tree, exp.Query):
+        return "only SELECT queries are allowed"
+    if any(tree.find(node) is not None for node in _DISALLOWED_NODES):
+        return "the query contains a write, DDL or transaction command"
+    if any(sel.args.get("into") is not None for sel in tree.find_all(exp.Select)):
+        return "SELECT INTO writes a table"
+    blocked = sorted(_function_names(tree) & _BLOCKED_FUNCTIONS)
+    if blocked:
+        return f"function not allowed: {', '.join(blocked)}"
+    return None
+
+
 # Layer 2: the SQLite driver refuses to open a writable handle.
 def read_only_uri(db_path: str | Path, immutable: bool = True) -> str:
     """Build ``file:///C:/path/db.sqlite?mode=ro``.

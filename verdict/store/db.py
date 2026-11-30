@@ -268,8 +268,39 @@ class Store:
             "SELECT * FROM databases WHERE source = 'upload' AND created_at < ?", (cutoff,)
         )
 
-    def delete_database(self, db_id: str) -> None:
-        self._run("DELETE FROM databases WHERE id = ?", (db_id,))
+    def delete_database(self, db_id: str) -> dict[str, int]:
+        """Delete an uploaded database's row and everything made from it.
+
+        Removed: its asks with their review items, events and saved entries,
+        its cached answers, its meanings, examples and known numbers, and its
+        knowledge version. Kept: the credit ledger amounts (an accounting
+        record; the question text on those rows is cleared) and the usage log
+        (counts and timings, no question text). Returns rows removed per table.
+        """
+        asks = "SELECT id FROM asks WHERE database_id = ?"
+        steps = [
+            ("review_items", f"DELETE FROM review_items WHERE ask_id IN ({asks})"),
+            ("ask_events", f"DELETE FROM ask_events WHERE ask_id IN ({asks})"),
+            ("saved", f"DELETE FROM saved WHERE ask_id IN ({asks})"),
+            ("credit_ledger_text", f"UPDATE credit_ledger SET question = NULL WHERE ask_id IN ({asks})"),
+            ("asks", "DELETE FROM asks WHERE database_id = ?"),
+            ("ask_cache", "DELETE FROM ask_cache WHERE database_id = ?"),
+            ("meanings", "DELETE FROM meanings WHERE database_id = ?"),
+            ("examples", "DELETE FROM examples WHERE database_id = ?"),
+            ("known_numbers", "DELETE FROM known_numbers WHERE database_id = ?"),
+            ("knowledge_versions", "DELETE FROM knowledge_versions WHERE database_id = ?"),
+            ("databases", "DELETE FROM databases WHERE id = ?"),
+        ]
+        removed = {}
+        with self._tx() as con:
+            for name, sql in steps:
+                removed[name] = con.execute(sql, (db_id,)).rowcount
+        return removed
+
+    def uploads_of(self, user_id: str) -> list[dict]:
+        return self._all(
+            "SELECT * FROM databases WHERE source = 'upload' AND user_id = ? ORDER BY created_at", (user_id,)
+        )
 
     # -- asks ----------------------------------------------------------------
 

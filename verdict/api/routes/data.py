@@ -21,15 +21,18 @@ from verdict.engine.ingest import (
     SQLITE_EXTS,
     IngestError,
     ingest,
+    ingest_isolated,
 )
 from verdict.engine.profiler import profile_database, profile_to_dict
 
 router = APIRouter()
 
 
-def _db_json(d) -> dict:
+def _db_json(d, user: dict | None) -> dict:
     out = {"id": d.id, "name": d.name, "description": d.description, "source": d.source,
-           "available": d.available, "tables_count": None}
+           "available": d.available, "tables_count": None,
+           # whether this user may add meanings, examples and known numbers
+           "knowledge_editable": d.knowledge_editable_by(user)}
     if d.available:
         try:
             if d.engine != "sqlite":
@@ -46,7 +49,7 @@ def _db_json(d) -> dict:
 
 @router.get("/databases")
 def list_databases(request: Request, user: dict = Depends(current_user)) -> list[dict]:
-    return [_db_json(d) for d in state(request).databases(user)]
+    return [_db_json(d, user) for d in state(request).databases(user)]
 
 
 @router.get("/databases/{db_id}/schema")
@@ -96,6 +99,20 @@ def profile(db_id: str, request: Request, user: dict = Depends(current_user)) ->
     return profile_to_dict(profile_database(db.path), database_id=db.id)
 
 
+def _check_upload_quota(s, user: dict) -> None:
+    """429 when the user already has the most uploads, or the most megabytes, allowed."""
+    if is_admin(user):
+        return
+    mine = s.store.uploads_of(user["id"])
+    if len(mine) >= s.upload_max_files:
+        raise HTTPException(
+            429, f"You have {len(mine)} uploads, the most allowed. Delete one to upload another.")
+    used = sum(Path(d["path"]).stat().st_size for d in mine if Path(d["path"]).is_file())
+    if used >= s.upload_max_total_mb * 1024 * 1024:
+        raise HTTPException(
+            429, f"Your uploads use {used // (1024 * 1024)} MB, the most allowed. Delete one to upload another.")
+
+
 @router.post("/databases/upload")
 def upload(request: Request, file: UploadFile = File(...), user: dict = Depends(current_user)) -> dict:
     s = state(request)
@@ -105,6 +122,7 @@ def upload(request: Request, file: UploadFile = File(...), user: dict = Depends(
     ext = Path(name).suffix.lower()
     if ext not in CSV_EXTS | EXCEL_EXTS | SQLITE_EXTS | PARQUET_EXTS:
         raise HTTPException(400, "Upload a CSV, Excel (.xlsx), Parquet or SQLite file.")
+    _check_upload_quota(s, user)
 
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / name
@@ -120,7 +138,9 @@ def upload(request: Request, file: UploadFile = File(...), user: dict = Depends(
                     raise HTTPException(413, f"File is larger than {MAX_BYTES // (1024 * 1024)} MB.")
                 out.write(chunk)
         try:
-            result = ingest(src)
+            # In a separate process with a time limit (and a memory limit on
+            # Linux), so a hostile file costs that process, not the server.
+            result = ingest_isolated(src) if s.ingest_in_subprocess else ingest(src)
         except IngestError as e:
             raise HTTPException(400, str(e)) from None
 
@@ -130,7 +150,7 @@ def upload(request: Request, file: UploadFile = File(...), user: dict = Depends(
     )
     return {
         "id": row["id"], "name": row["name"], "source": "upload", "available": True,
-        "tables_count": len(result.tables), "tables": result.tables, "columns": result.columns,
+        "knowledge_editable": True, "tables_count": len(result.tables), "tables": result.tables, "columns": result.columns,
     }
 
 

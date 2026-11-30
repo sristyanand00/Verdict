@@ -55,7 +55,7 @@ export default function Ask() {
   const { me } = useSession()
   const { current: db, databases, choose } = useDatabase()
   const w = useWorkspace()
-  const { draft, followUp, mode, thread, task, replay } = w.ws.ask
+  const { draft, followUp, thread, task, replay } = w.ws.ask
   const { setAskDraft, openThread } = w
   const [receiptFor, setReceiptFor] = useState<AskResponse | null>(null)
   const [openError, setOpenError] = useState<{ title: string; text: string } | null>(null)
@@ -145,21 +145,9 @@ export default function Ask() {
           )}
         </div>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          {/* Investigation mode (SQL + model-written Python) is hidden: the server
+              refuses it unless VERDICT_INVESTIGATION is on. Every ask is the 8-attempt check. */}
           <DatabasePicker disabled={busy} />
-          <div className="flex items-center gap-1 rounded-full border border-line bg-surface p-0.5 text-xs" role="group" aria-label="How to check">
-            {(['auto', 'investigation'] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => w.setAskMode(m)}
-                disabled={busy}
-                title={m === 'auto' ? 'Write the SQL 8 times and compare the answers' : 'Several SQL and Python steps for "why" questions. Always goes to review.'}
-                className={`rounded-full px-3 py-1 ${mode === m ? 'bg-brand text-on-brand' : 'text-muted hover:text-ink'}`}
-              >
-                {m === 'auto' ? 'Check' : 'Investigate'}
-              </button>
-            ))}
-          </div>
         </div>
 
         {/* question box */}
@@ -370,6 +358,10 @@ function VerdictCard({
   const [chosen, setChosen] = useState<number | null>(savedIdx >= 0 ? savedIdx : null)
   const [approved, setApproved] = useState(savedIdx >= 0)
   const [meaningTerm, setMeaningTerm] = useState('')
+  const [knowledgeSaved, setKnowledgeSaved] = useState(true)
+  const { databases } = useDatabase()
+  // Shared databases: only the provider saves meanings and approved answers.
+  const canTeach = databases?.find((d) => d.id === ask.database_id)?.knowledge_editable ?? false
   const [flagOpen, setFlagOpen] = useState(false)
   const [flagNote, setFlagNote] = useState('')
   const [flagged, setFlagged] = useState(ask.flagged)
@@ -397,9 +389,10 @@ function VerdictCard({
     setBusy(true)
     setErr(null)
     try {
-      const term = meaningTerm.trim()
+      const term = canTeach ? meaningTerm.trim() : ''
       const picked = ask.options[chosen]
-      await api.chooseOption(ask.ask_id, chosen, term ? { term, definition: picked.label } : undefined)
+      const done = await api.chooseOption(ask.ask_id, chosen, term ? { term, definition: picked.label } : undefined)
+      setKnowledgeSaved(done.knowledge_saved !== false)
       setApproved(true)
       onApproved(ask.ask_id, chosen, picked)
       notifyChanged()
@@ -464,12 +457,14 @@ function VerdictCard({
           {option && !approved && (
             <div className="mt-4 flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-surface-2 p-4">
               <span className="text-sm">Approve "{option.label}" as the right reading?</span>
-              <input
-                value={meaningTerm}
-                onChange={(e) => setMeaningTerm(e.target.value)}
-                placeholder='Save as a meaning, e.g. "revenue" (optional)'
-                className="min-w-[16rem] flex-1 rounded-xl border border-line bg-surface px-3 py-2 text-sm text-ink focus:border-brand focus:outline-none"
-              />
+              {canTeach && (
+                <input
+                  value={meaningTerm}
+                  onChange={(e) => setMeaningTerm(e.target.value)}
+                  placeholder='Save as a meaning, e.g. "revenue" (optional)'
+                  className="min-w-[16rem] flex-1 rounded-xl border border-line bg-surface px-3 py-2 text-sm text-ink focus:border-brand focus:outline-none"
+                />
+              )}
               <button onClick={() => void approveChoice()} disabled={busy} className="rounded-xl bg-accent px-5 py-2 text-sm font-bold text-on-accent disabled:opacity-50">
                 Approve this reading
               </button>
@@ -477,7 +472,9 @@ function VerdictCard({
           )}
           {approved && option && (
             <p className="mt-4 text-sm text-lv-green">
-              Approved "{option.label}". Saved as an approved answer{meaningTerm.trim() ? ` and as the meaning of "${meaningTerm.trim()}"` : ''}.
+              {knowledgeSaved
+                ? <>Approved "{option.label}". Saved as an approved answer{canTeach && meaningTerm.trim() ? ` and as the meaning of "${meaningTerm.trim()}"` : ''}.</>
+                : <>Approved "{option.label}" for this question. This database is shared, so it was not added to what Verdict knows.</>}
             </p>
           )}
         </div>

@@ -67,6 +67,7 @@ def test_full_stack_analyst_and_admin_e2e_lifecycle(tmp_path, monkeypatch):
         ask_rate_per_minute=0,
         cache_enabled=True,
         uploads_enabled=True,
+        investigation_enabled=True,  # this flow covers investigation mode
     )
     app = create_app(state, frontend_dist=None)
     # warm_databases skips non-sqlite preloaded databases without crashing
@@ -283,15 +284,19 @@ def test_full_stack_analyst_and_admin_e2e_lifecycle(tmp_path, monkeypatch):
     recheck = client.post(f"/api/knowledge/known/{known_item['id']}/recheck", headers=_auth(tok1)).json()
     assert recheck["ok"] is True and recheck["changed"] is False
 
-    # 9. Non-SQLite Postgres guard -> 400 on /api/ask and [] on /api/knowledge/suggestions
+    # 9. Postgres is the provider's only: an analyst gets 404. The provider
+    #    gets the non-SQLite guard: 400 on /api/ask, [] on suggestions.
+    assert client.post(
+        "/api/ask", headers=_auth(tok1), json={"question": "How many rows?", "database_id": "pg_warehouse"},
+    ).status_code == 404
     pg_ask = client.post(
         "/api/ask",
-        headers=_auth(tok1),
+        headers=_auth(adm_tok),
         json={"question": "How many rows?", "database_id": "pg_warehouse"},
     )
     assert pg_ask.status_code == 400
     assert "PostgreSQL" in pg_ask.json()["detail"]
-    pg_sugg = client.get("/api/knowledge/suggestions?database_id=pg_warehouse", headers=_auth(tok1))
+    pg_sugg = client.get("/api/knowledge/suggestions?database_id=pg_warehouse", headers=_auth(adm_tok))
     assert pg_sugg.status_code == 200 and pg_sugg.json() == []
 
 
@@ -391,7 +396,8 @@ def test_end_product_stream_threads_delete_and_pool_shutdown(tmp_path, monkeypat
         assert "event: error" in low_raw and '"status": 402' in low_raw
 
         # DELETE /api/databases/{id} permissions and cleanup
-        assert client.delete("/api/databases/pg_preloaded", headers=_auth(tok1)).status_code == 403
+        # A Postgres database is the provider's only: analysts do not even see it.
+        assert client.delete("/api/databases/pg_preloaded", headers=_auth(tok1)).status_code == 404
         assert client.delete(f"/api/databases/{db_id}", headers=_auth(tok2)).status_code == 404
         deleted = client.delete(f"/api/databases/{db_id}", headers=_auth(tok1))
         assert deleted.status_code == 200 and deleted.json() == {"ok": True, "id": db_id}

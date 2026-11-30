@@ -10,7 +10,7 @@ from pathlib import Path
 import sqlglot
 
 from verdict.verifier.execute import MAX_ROWS
-from verdict.verifier.safety import looks_dangerous
+from verdict.verifier.safety import read_only_problem
 from verdict.verifier.types import ExecutionResult
 
 
@@ -22,11 +22,13 @@ def duckdb_available() -> bool:
         return False
 
 
-def _transpile_to_duckdb(sql: str) -> str:
+def _transpile_to_duckdb(sql: str) -> str | None:
+    """The query in DuckDB syntax, or None if it cannot be translated."""
     try:
-        return sqlglot.transpile(sql, read="sqlite", write="duckdb")[0]
+        out = sqlglot.transpile(sql, read="sqlite", write="duckdb")
     except Exception:
-        return sql
+        return None
+    return out[0] if len(out) == 1 else None
 
 
 class DuckDBConnector:
@@ -57,8 +59,21 @@ class DuckDBConnector:
         def ms() -> float:
             return round((time.perf_counter() - start) * 1000, 2)
 
-        if looks_dangerous(sql):
-            return ExecutionResult(status="blocked", error="rejected by read-only AST filter", elapsed_ms=ms())
+        # Experimental: no API route reaches this connector. DuckDB has no
+        # SQLite authorizer, so the filter fails closed, before and after
+        # translation, and blocks its file and network reader functions.
+        def blocked(why: str) -> ExecutionResult:
+            return ExecutionResult(status="blocked", error=f"rejected by read-only filter: {why}", elapsed_ms=ms())
+
+        problem = read_only_problem(sql, read="sqlite")
+        if problem:
+            return blocked(problem)
+        duck_sql = _transpile_to_duckdb(sql)
+        if duck_sql is None:
+            return blocked("the query could not be translated to DuckDB")
+        problem = read_only_problem(duck_sql, read="duckdb")
+        if problem:
+            return blocked(problem)
 
         try:
             duckdb_mod = importlib.import_module("duckdb")
@@ -69,7 +84,6 @@ class DuckDBConnector:
                 elapsed_ms=ms(),
             )
 
-        duck_sql = _transpile_to_duckdb(sql)
         try:
             con = self._connect(duckdb_mod)
             timer = threading.Timer(max(0.1, float(timeout_s)), con.interrupt)

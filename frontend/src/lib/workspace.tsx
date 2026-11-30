@@ -214,7 +214,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const now = wsRef.current.ask
       const last = now.thread[now.thread.length - 1]
       const launch = {
-        mode: now.mode,
+        // Always the 8-attempt check. Investigation mode is hidden, and a mode
+        // kept in sessionStorage from an older session must not bring it back.
+        mode: 'auto' as const,
         threadId: isFollowUp ? (last?.thread_id ?? last?.ask_id) : undefined,
         parentAskId: isFollowUp ? last?.ask_id : undefined,
       }

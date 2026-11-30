@@ -197,6 +197,17 @@ def _cacheable(s, parent_ask_id: str | None, conversation_context: str | None, m
     return s.cache_enabled and not parent_ask_id and not conversation_context and mode == "auto"
 
 
+INVESTIGATION_OFF = (
+    "Investigation mode is switched off on this server. Ask the question in the normal mode."
+)
+
+
+def check_mode(s, mode: str) -> None:
+    """400 for investigation mode unless the server turns it on (VERDICT_INVESTIGATION)."""
+    if mode == "investigation" and not s.investigation_enabled:
+        raise HTTPException(400, INVESTIGATION_OFF)
+
+
 def perform_ask(
     s, user: dict, question: str, database_id: str | None, model_id: str | None, fresh: bool = False,
     thread_id: str | None = None, parent_ask_id: str | None = None, mode: str = "auto",
@@ -210,6 +221,7 @@ def perform_ask(
     is down, an answer cached before the last knowledge change is shown with
     ``cache_stale: true``.
     """
+    check_mode(s, mode)
     db, model, m2, key, price, conversation_context = _prepare_ask(
         s, user, question, database_id, model_id, thread_id=thread_id
     )
@@ -446,6 +458,7 @@ def ask_stream(body: AskRequest, request: Request, user: dict = Depends(current_
         reserved_price = 0
         stream_cancel = threading.Event()
         try:
+            check_mode(s, body.mode)
             db, model, m2, key, reserved_price, conversation_context = _prepare_ask(
                 s, user, body.question, body.database_id, body.model, thread_id=body.thread_id
             )
@@ -609,5 +622,5 @@ def choose(ask_id: str, body: ChooseRequest, request: Request, user: dict = Depe
     s.store.add_event(ask_id, "analyst", "chosen", label)
     return approve_with_sql(
         s, item, a, options[body.option]["sql"], "approved",
-        note=f"Chose: {label}", meaning=body.save_meaning, known=None,
+        note=f"Chose: {label}", meaning=body.save_meaning, known=None, user=user,
     )

@@ -5,10 +5,14 @@ import type { AskResponse } from './types'
 
 const LEVEL_WORD = { trusted: 'Trusted', review: 'Review', reject: 'Reject' } as const
 
-function csvCell(v: unknown): string {
+// One CSV cell. Text that starts with = + - @ (or a tab or carriage return) would run as a
+// formula when the file is opened in Excel or Sheets, so it gets a leading ' (OWASP's advice).
+// Numbers are left alone: -5 is data, not a formula.
+export function csvCell(v: unknown): string {
   if (v === null || v === undefined) return ''
-  const s = String(v)
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+  let s = String(v)
+  if (typeof v !== 'number' && typeof v !== 'bigint' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 
 export function toCsv(a: AskResponse): string {

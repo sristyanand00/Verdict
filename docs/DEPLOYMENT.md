@@ -23,7 +23,8 @@ How Verdict runs in each of its three setups. The same code runs in all of them.
 | `VERDICT_WARM_DATABASES` | `off` skips reading the database files once at start. On by default: the first query on a large file not yet in memory can otherwise take seconds and hit the 5 s query limit. | `on` |
 | `VERDICT_OLIST_PATH` | Location of the Olist SQLite file | `datasets/olist/olist.sqlite` |
 | `VERDICT_APP_DB` | Location of the app's own database (asks, review queue, knowledge) | `data/app.db` |
-| `VERDICT_POSTGRES_DSN` | Optional read-only PostgreSQL DSN exposed as preloaded database `postgres` on `/api/sql/run` | not set |
+| `VERDICT_POSTGRES_DSN` | Optional PostgreSQL DSN, offered as database `postgres` on `/api/sql/run` to the provider (admin) only. Use a role that can only read: `CREATE ROLE verdict_ro LOGIN PASSWORD '...'; GRANT CONNECT ON DATABASE analytics TO verdict_ro; GRANT USAGE ON SCHEMA public TO verdict_ro; GRANT SELECT ON ALL TABLES IN SCHEMA public TO verdict_ro;` (no superuser, no `pg_read_server_files`). The role is the real control; the query filter is a second wall. | not set |
+| `VERDICT_INVESTIGATION` | `on` allows investigation mode (SQL plus model-written Python). Off by default: the Python runs on the server behind a best-effort filter, not a real sandbox. The Ask screen does not offer it either way. | `off` |
 | `VERDICT_FRONTEND_DIST` | Optional path to built frontend static files (`dist`) | `frontend/dist` |
 | `VERDICT_CORS_ORIGINS` | Website addresses allowed to call the API, comma-separated | `http://localhost:5173,http://127.0.0.1:5173` |
 | `VERDICT_DATA_ROOT`, `VERDICT_RESULTS_ROOT`, `VERDICT_UPLOADS_ROOT` | Where BIRD, results files and uploads live | `datasets/`, `results/`, `uploads/` |
@@ -32,7 +33,9 @@ How Verdict runs in each of its three setups. The same code runs in all of them.
 | `VERDICT_PRICE_ASK` | Credits for one question (flat, however many attempts) | `1` |
 | `VERDICT_CACHE` | `off` answers every question fresh. When on, a repeated question on the same database is answered from the cache until that database's knowledge changes. | `on` |
 | `VERDICT_UPLOADS` | `off` turns file uploads off (do this on a public server) | `on` |
-| `VERDICT_UPLOAD_TTL_HOURS` | Delete uploaded databases older than this many hours; `0` keeps them | `0` |
+| `VERDICT_UPLOAD_TTL_HOURS` | Delete uploaded databases older than this many hours, with the questions, answers, review items and knowledge made from them; `0` keeps them | `168` (one week) |
+| `VERDICT_UPLOAD_MAX_FILES`, `VERDICT_UPLOAD_MAX_TOTAL_MB` | Per-user upload quota (429 after that). The provider has none. | `20`, `500` |
+| `VERDICT_INGEST_MEMORY_MB` | Memory limit of the process that parses an upload (Linux only; `0` for none). The process is also stopped after 120 s. | `2048` |
 | `VERDICT_ASK_TIMEOUT_S` | Stop a question after this many seconds (504, not charged) | `180` |
 | `VERDICT_ASK_RATE` | Questions per user per minute (429 after that) | `10` |
 | `VERDICT_MAX_CONCURRENT_ASKS` | Fresh questions running at the same time; the rest wait. Keep it low on a CPU-only machine. | `2` |
@@ -201,6 +204,9 @@ Steps, as run (as root over SSH):
    ```
    139-84-142-13.sslip.io {
        encode gzip
+       request_body {
+           max_size 52MB
+       }
        reverse_proxy 127.0.0.1:8000 {
            header_up -CF-Connecting-IP
            transport http {
@@ -211,6 +217,8 @@ Steps, as run (as root over SSH):
    ```
    Caddy sends each visitor's address in `X-Forwarded-For`, which `VERDICT_TRUST_PROXY=1` reads for
    the login limit. The `CF-Connecting-IP` header is removed so a visitor cannot fake it.
+   `request_body max_size` stops oversized bodies at the proxy. The API refuses them too, before
+   reading them (1 MB for JSON, 51 MB for an upload), so the limit holds even without Caddy.
 8. Firewall: `ufw allow 22/tcp; ufw allow 80/tcp; ufw allow 443/tcp; ufw --force enable`.
 9. Check: `curl -s http://127.0.0.1:8000/api/health` on the server, then the public link, then log
    in and ask one question.

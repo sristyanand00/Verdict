@@ -12,6 +12,7 @@ import { GROUP_COLORS, groupLetter } from '../lib/groups'
 import { ResultTable } from '../components/ResultTable'
 import { api, notifyChanged } from '../lib/api'
 import { formatCell, seconds, timeAgo } from '../lib/format'
+import { useDatabase } from '../lib/useDatabase'
 import { useNow } from '../lib/useNow'
 import { elapsedSeconds, useWorkspace, type ReviewDraft } from '../lib/useWorkspace'
 import type { ResolveBody, ReviewDetail as Detail } from '../lib/types'
@@ -22,6 +23,7 @@ export default function ReviewDetail() {
   const [error, setError] = useState<string | null>(null)
 
   const w = useWorkspace()
+  const { databases } = useDatabase()
   const draftState: ReviewDraft = w.ws.reviewDrafts[id] ?? {}
   const task = w.ws.reviewRuns[id] ?? null
   const edit = (patch: ReviewDraft) => w.setReviewDraft(id, patch)
@@ -37,6 +39,8 @@ export default function ReviewDetail() {
   const run = task && task.status !== 'running' ? task.result : null
   const ranSql = task?.result ? task.sql : null
   const now = useNow(running)
+  // Shared databases: only the provider changes what Verdict knows (meanings, examples, known numbers).
+  const canTeach = item ? (databases?.find((d) => d.id === item.ask.database_id)?.knowledge_editable ?? false) : false
 
   const setSql = (v: string) => edit({ sql: v })
   const setRun = (r: null) => {
@@ -72,7 +76,7 @@ export default function ReviewDetail() {
     const body: ResolveBody = { action }
     if (note.trim()) body.note = note.trim()
     if (action === 'fix') body.sql = sql
-    if (action !== 'reject') {
+    if (action !== 'reject' && canTeach) {
       if (meaningOn && term.trim() && definition.trim()) body.save_meaning = { term: term.trim(), definition: definition.trim() }
       if (knownOn && knownName.trim()) body.save_known_number = { name: knownName.trim() }
     }
@@ -219,6 +223,12 @@ export default function ReviewDetail() {
       {open && (
         <div className="mt-6 rounded-2xl border border-brand/40 bg-surface p-6">
           <h2 className="mb-4 text-lg font-bold">Your decision</h2>
+          {!canTeach && (
+            <p className="mb-5 rounded-xl border border-line bg-surface-2 p-4 text-sm text-muted">
+              This database is shared, so only the provider can change what Verdict knows about it. Your decision is saved on this item.
+            </p>
+          )}
+          {canTeach && (
           <div className="mb-5 grid gap-4 md:grid-cols-2">
             <div className="rounded-xl border border-line bg-surface-2 p-4">
               <label className="flex items-center gap-2 text-sm font-semibold">
@@ -244,6 +254,7 @@ export default function ReviewDetail() {
               )}
             </div>
           </div>
+          )}
           <input
             value={note}
             onChange={(e) => edit({ note: e.target.value })}

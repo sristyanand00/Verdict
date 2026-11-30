@@ -9,6 +9,13 @@ Accepted inputs:
 Every upload becomes a new file in the uploads folder, so the original is never
 touched and the verifier can open the copy read-only.
 
+Limits. A 50 MB file can still expand to gigabytes: Excel and Parquet are
+compressed, and a CSV can hold millions of rows. So the size is checked before
+parsing where the format allows it (the unpacked size of an .xlsx, the row
+count of a Parquet file), and rows, columns and tables are checked again after
+parsing. ``ingest_isolated`` runs all of it in a separate process with a time
+limit and, on Linux, a memory limit, so a bad file cannot take the server down.
+
 Column names are cleaned because the AI writes SQL against them. A header like
 "Order Date" forces the model to quote the name correctly every time, and a
 column called "order" collides with the SQL keyword. Clean names remove both
@@ -18,21 +25,37 @@ and the receipt can show users the names they recognise.
 
 from __future__ import annotations
 
+import multiprocessing
+import os
 import re
 import shutil
 import sqlite3
 import uuid
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pandas as pd
 
 from verdict.config import uploads_root
-from verdict.verifier.safety import read_only_uri
+from verdict.verifier.safety import attach_deadline, read_only_uri
 
 #: Largest upload accepted. Big enough for a real business spreadsheet, small
 #: enough that the free-tier backend does not run out of memory.
 MAX_BYTES = 50 * 1024 * 1024
+
+#: Limits on what a file may expand to. Generous for a business spreadsheet.
+MAX_TABLE_ROWS = 1_000_000
+MAX_COLUMNS = 500
+MAX_TABLES = 50
+MAX_CELLS = 20_000_000
+#: Unpacked size of an .xlsx (a zip of XML files): a guard against zip bombs.
+MAX_UNPACKED_BYTES = 300 * 1024 * 1024
+
+#: ingest_isolated: seconds before the parsing process is killed, and its
+#: address-space limit in MB (Linux only; VERDICT_INGEST_MEMORY_MB, 0 = none).
+INGEST_TIMEOUT_S = 120.0
+DEFAULT_INGEST_MEMORY_MB = 2048
 
 CSV_EXTS = {".csv"}
 EXCEL_EXTS = {".xlsx", ".xlsm"}
@@ -110,7 +133,9 @@ def _dedupe(names: list[str]) -> list[str]:
 def _read_csv(path: Path) -> pd.DataFrame:
     for enc in CSV_ENCODINGS:
         try:
-            return pd.read_csv(path, encoding=enc)
+            df = pd.read_csv(path, encoding=enc, nrows=MAX_TABLE_ROWS + 1)
+            _check_shape(path.stem, df)
+            return df
         except UnicodeDecodeError:
             continue
         except pd.errors.EmptyDataError:
@@ -120,14 +145,62 @@ def _read_csv(path: Path) -> pd.DataFrame:
     raise IngestError(f"Could not read {path.name}: unknown text encoding.")
 
 
-def _read_excel(path: Path) -> dict[str, pd.DataFrame]:
+def _check_shape(table: str, df: pd.DataFrame) -> None:
+    """Refuse a table with more rows, columns or cells than the limits."""
+    rows, cols = df.shape
+    if rows > MAX_TABLE_ROWS:
+        raise IngestError(f"'{table}' has more than {MAX_TABLE_ROWS:,} rows.")
+    if cols > MAX_COLUMNS:
+        raise IngestError(f"'{table}' has {cols:,} columns; the limit is {MAX_COLUMNS}.")
+    if rows * cols > MAX_CELLS:
+        raise IngestError(f"'{table}' has more than {MAX_CELLS:,} cells.")
+
+
+def _check_xlsx_unpacked(path: Path) -> None:
+    """An .xlsx is a zip. Refuse it if its parts unpack to more than the limit."""
     try:
-        return pd.read_excel(path, sheet_name=None)
+        with zipfile.ZipFile(path) as z:
+            unpacked = sum(i.file_size for i in z.infolist())
+    except zipfile.BadZipFile:
+        raise IngestError(f"Could not read {path.name} as an Excel file.") from None
+    if unpacked > MAX_UNPACKED_BYTES:
+        raise IngestError(
+            f"{path.name} unpacks to more than {MAX_UNPACKED_BYTES // (1024 * 1024)} MB."
+        )
+
+
+def _read_excel(path: Path) -> dict[str, pd.DataFrame]:
+    _check_xlsx_unpacked(path)
+    try:
+        frames = pd.read_excel(path, sheet_name=None)
     except Exception as e:
         raise IngestError(f"Could not read {path.name} as an Excel file: {e}") from None
+    if len(frames) > MAX_TABLES:
+        raise IngestError(f"{path.name} has more than {MAX_TABLES} sheets.")
+    return frames
+
+
+def _check_parquet_metadata(path: Path) -> None:
+    """Rows and columns from the Parquet footer, before any data is read.
+
+    Needs pyarrow. Without it the shape is checked after reading.
+    """
+    try:
+        import pyarrow.parquet as pq
+    except ImportError:
+        return
+    try:
+        meta = pq.ParquetFile(path).metadata
+    except Exception as e:
+        raise IngestError(f"Could not read {path.name} as a Parquet file: {e}") from None
+    if meta.num_rows > MAX_TABLE_ROWS:
+        raise IngestError(f"{path.name} has more than {MAX_TABLE_ROWS:,} rows.")
+    if meta.num_columns > MAX_COLUMNS:
+        raise IngestError(f"{path.name} has {meta.num_columns:,} columns; the limit is {MAX_COLUMNS}.")
 
 
 def _read_parquet(path: Path) -> pd.DataFrame:
+    _check_parquet_metadata(path)
     try:
         return pd.read_parquet(path)
     except ImportError:
@@ -153,6 +226,8 @@ def _write_tables(frames: dict[str, pd.DataFrame], db_path: Path) -> IngestResul
     frames = {k: v for k, v in frames.items() if not v.dropna(how="all").empty}
     if not frames:
         raise IngestError("The file has no data rows.")
+    for name, df in frames.items():
+        _check_shape(str(name), df)
 
     table_names = _dedupe([clean_name(k, f"table_{i + 1}") for i, k in enumerate(frames)])
     tables: dict[str, int] = {}
@@ -181,16 +256,26 @@ def _copy_sqlite(src: Path, db_path: Path) -> IngestResult:
     shutil.copyfile(src, db_path)
 
     con = sqlite3.connect(read_only_uri(db_path, immutable=False), uri=True)
+    # The file is untrusted: stop any statement on it after a few seconds.
+    attach_deadline(con, 10.0)
     try:
         names = [r[0] for r in con.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
         )]
+        if len(names) > MAX_TABLES:
+            raise IngestError(f"{src.name} has more than {MAX_TABLES} tables.")
         tables: dict[str, int] = {}
         columns: dict[str, dict[str, str]] = {}
         for n in names:
             quoted = '"' + n.replace('"', '""') + '"'
             tables[n] = con.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()[0]
             columns[n] = {row[1]: row[1] for row in con.execute(f"PRAGMA table_info({quoted})")}
+            if len(columns[n]) > MAX_COLUMNS:
+                raise IngestError(f"Table '{n}' has more than {MAX_COLUMNS} columns.")
+    except IngestError:
+        con.close()
+        db_path.unlink(missing_ok=True)
+        raise
     except sqlite3.Error as e:
         con.close()
         db_path.unlink(missing_ok=True)
@@ -203,12 +288,13 @@ def _copy_sqlite(src: Path, db_path: Path) -> IngestResult:
     return IngestResult(db_path=db_path, tables=tables, columns=columns)
 
 
-def ingest(src: str | Path, out_dir: str | Path | None = None) -> IngestResult:
+def ingest(src: str | Path, out_dir: str | Path | None = None, db_name: str | None = None) -> IngestResult:
     """Build a new SQLite database from ``src`` and return what was created.
 
     The database is written to ``out_dir`` (default: the uploads folder) under a
-    random name, so two uploads of the same file never collide. Raises
-    IngestError with a user-facing message if the file cannot be used.
+    random name (or ``db_name``), so two uploads of the same file never collide.
+    Raises IngestError with a user-facing message if the file cannot be used.
+    This runs in the calling process; the API uses ``ingest_isolated``.
     """
     src = Path(src)
     if not src.is_file():
@@ -218,7 +304,7 @@ def ingest(src: str | Path, out_dir: str | Path | None = None) -> IngestResult:
 
     out = Path(out_dir) if out_dir else uploads_root()
     out.mkdir(parents=True, exist_ok=True)
-    db_path = out / f"{uuid.uuid4().hex[:12]}.sqlite"
+    db_path = out / (db_name or f"{uuid.uuid4().hex[:12]}.sqlite")
 
     ext = src.suffix.lower()
     try:
@@ -236,3 +322,74 @@ def ingest(src: str | Path, out_dir: str | Path | None = None) -> IngestResult:
     if ext == ".xls":
         raise IngestError("Old .xls files are not supported. Save the file as .xlsx and upload again.")
     raise IngestError(f"Unsupported file type '{ext}'. Upload a CSV, Excel (.xlsx), Parquet or SQLite file.")
+
+
+# -- parsing in a separate process ---------------------------------------------
+
+def _ingest_memory_mb() -> int:
+    try:
+        return int(os.environ.get("VERDICT_INGEST_MEMORY_MB", DEFAULT_INGEST_MEMORY_MB))
+    except ValueError:
+        return DEFAULT_INGEST_MEMORY_MB
+
+
+def _ingest_child(src: str, out_dir: str, db_name: str, memory_mb: int, conn) -> None:
+    """Runs in the child process: limit memory (Linux), ingest, send the outcome back."""
+    if memory_mb > 0:
+        try:
+            import resource
+
+            limit = memory_mb * 1024 * 1024
+            resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        except (ImportError, ValueError, OSError):
+            pass  # Windows has no rlimit; the time limit still applies
+    try:
+        conn.send(("ok", ingest(src, out_dir, db_name=db_name)))
+    except IngestError as e:
+        conn.send(("error", str(e)))
+    except MemoryError:
+        conn.send(("error", "The file needs more memory to read than this server allows."))
+    except Exception as e:  # pandas and the readers raise many kinds
+        conn.send(("error", f"Could not read the file ({type(e).__name__})."))
+    finally:
+        conn.close()
+
+
+def ingest_isolated(
+    src: str | Path, out_dir: str | Path | None = None, timeout_s: float = INGEST_TIMEOUT_S,
+) -> IngestResult:
+    """``ingest`` in a separate process that is killed after ``timeout_s``.
+
+    Parsing a hostile file (zip bomb, huge sheet) then costs that process, not
+    the API. On Linux the process also gets an address-space limit
+    (VERDICT_INGEST_MEMORY_MB, default 2048). Raises IngestError on any failure.
+    """
+    out = Path(out_dir) if out_dir else uploads_root()
+    out.mkdir(parents=True, exist_ok=True)
+    db_name = f"{uuid.uuid4().hex[:12]}.sqlite"
+    ctx = multiprocessing.get_context("spawn")
+    parent, child = ctx.Pipe(duplex=False)
+    proc = ctx.Process(
+        target=_ingest_child, args=(str(src), str(out), db_name, _ingest_memory_mb(), child), daemon=True,
+    )
+    proc.start()
+    child.close()
+    try:
+        if not parent.poll(timeout_s):
+            raise IngestError(f"Reading the file took longer than {int(timeout_s)} s.")
+        try:
+            kind, value = parent.recv()
+        except EOFError:
+            raise IngestError("The file could not be read: the reader stopped (too large?).") from None
+    except IngestError:
+        (out / db_name).unlink(missing_ok=True)
+        raise
+    finally:
+        parent.close()
+        if proc.is_alive():
+            proc.kill()
+        proc.join(5)
+    if kind != "ok":
+        (out / db_name).unlink(missing_ok=True)
+        raise IngestError(value)
+    return value

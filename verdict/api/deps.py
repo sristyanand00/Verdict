@@ -24,6 +24,18 @@ def get_database(s: AppState, db_id: str, user: dict | None = None) -> Database:
     return db
 
 
+SHARED_KNOWLEDGE_MESSAGE = (
+    "This database is shared, so only the provider can change what Verdict knows about it. "
+    "Your answer is still saved in your review queue."
+)
+
+
+def require_knowledge_write(db: Database, user: dict | None) -> None:
+    """403 unless ``user`` may change the knowledge of ``db`` (see Database.knowledge_editable_by)."""
+    if not db.knowledge_editable_by(user):
+        raise HTTPException(403, SHARED_KNOWLEDGE_MESSAGE)
+
+
 def run_sql(db: Database, sql: str) -> ExecutionResult:
     """Every query from the API goes through the same isolated, read-only verifier."""
     if db.engine != "sqlite":
