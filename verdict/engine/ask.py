@@ -49,7 +49,17 @@ from verdict.engine.profiler import format_profile_for_prompt, profile_database
 from verdict.engine.prompts import is_create_table, schema_text
 from verdict.engine.repair import repair_if_needed
 from verdict.engine.sanity import SanityReport, check_sanity
-from verdict.engine.trust import FinalVerdict, Level, Reason, Verdict, decide, final_verdict, load_thresholds
+from verdict.engine.trust import (
+    FinalVerdict,
+    Level,
+    Reason,
+    Verdict,
+    decide,
+    final_verdict,
+    load_thresholds,
+    product_verdict,
+    sanity_warning_of,
+)
 
 DEFAULT_ATTEMPTS = 8
 
@@ -202,11 +212,14 @@ def ask(
     cancel_event: threading.Event | None = None,
     deadline: float | None = None,
     on_stage: Callable[[str, str], None] | None = None,
+    hint: str | None = None,
 ) -> Answer:
     """Answer ``question`` from the database at ``db_path``, with a trust level.
 
     ``knowledge``: {"meanings": [...], "examples": [...], "known_numbers": [...]}
     as saved by the store. ``second_writer``: optional second model.
+    ``hint``: extra text for the prompt's hint line. The API never sets it;
+    the trust run passes BIRD's evidence here (eval/trust_run.py).
     """
     def _emit(stage: str, detail: str) -> None:
         if on_stage is not None:
@@ -432,7 +445,7 @@ def ask(
     _emit("generating", f"Generating {n} SQL candidate(s)")
     use_diverse = diverse_prompts and (len(profile.tables) > 1 or not is_create_table(prompt_style))
     attempts = generate_attempts(
-        writer, schema, question, n, knowledge=block, style=prompt_style,
+        writer, schema, question, n, hint=hint, knowledge=block, style=prompt_style,
         profile_context=profile_ctx, conversation_context=conversation_context,
         diverse_prompts=use_diverse,
         cancel_event=cancel_event, deadline=deadline,
@@ -486,7 +499,6 @@ def ask(
     if second_writer is not None and not split:
         second_agrees, second_check = _second_opinion(second_writer, schema, question, block, db_path, top)
 
-    final = final_verdict(grouping, t, split, conflict_text, second_agrees)
     # Deterministic schema-coverage guard for explicit ungrounded domain concepts (e.g. "satisfaction").
     concept_gap = missing_schema_concept(
         question,
@@ -494,21 +506,18 @@ def ask(
         knowledge_terms=[str(m.get("term", "")) for m in kn.get("meanings", [])],
         generated_sql=top.sqls[0] if top is not None else "",
     )
-    if concept_gap is not None and not any(r.code == "not_in_data" for r in final.reasons):
-        final = FinalVerdict(
-            "reject",
-            [Reason("not_in_data", f"Schema does not include '{concept_gap}' required to answer this question.")],
-            "unanswerable",
-        )
+    # Trusted -> review when the deterministic sanity check flagged the top answer.
+    sanity_warning = sanity_warning_of(sanity)
+    if concept_gap is not None and not any(
+        r.code == "not_in_data" for r in final_verdict(grouping, t, split, conflict_text, second_agrees).reasons
+    ):
         options = None
-        split = None
-    # Downgrade trusted -> review if deterministic sanity check flagged join fan-out or range bounds.
-    if final.level == "trusted" and sanity is not None and sanity.should_repair and sanity.warnings:
-        final = FinalVerdict(
-            "review",
-            [Reason("sanity", sanity.warnings[0])],
-            final.agreement_level,
-        )
+        split_for_verdict, split = split, None
+    else:
+        split_for_verdict = split
+    final = product_verdict(
+        grouping, t, split_for_verdict, conflict_text, second_agrees, concept_gap, sanity_warning
+    )
 
     checks = build_checks(
         grouping,

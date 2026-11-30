@@ -226,3 +226,41 @@ def final_verdict(
     if second_model_agrees:
         good.append(Reason("second_model", "The second model gives the same answer."))
     return FinalVerdict("trusted", good, base)
+
+
+def sanity_warning_of(sanity) -> str | None:
+    """The warning that downgrades trusted to review, or None (``sanity``: a SanityReport or None)."""
+    if sanity is not None and getattr(sanity, "should_repair", False) and getattr(sanity, "warnings", None):
+        return sanity.warnings[0]
+    return None
+
+
+def product_verdict(
+    grouping: Grouping,
+    thresholds: dict[str, float] | None = None,
+    split: list[AnswerGroup] | None = None,
+    conflict: str | None = None,
+    second_model_agrees: bool | None = None,
+    concept_gap: str | None = None,
+    sanity_warning: str | None = None,
+) -> FinalVerdict:
+    """The verdict the product shows: ``final_verdict`` plus the two late rules.
+
+    ``concept_gap``: a concept the question needs and the schema lacks
+    (generate.missing_schema_concept); it turns any verdict into reject.
+    ``sanity_warning``: the first warning of a sanity report that asks for a
+    repair (sanity.check_sanity on the top answer); it turns trusted into review.
+
+    engine/ask.py and eval/trust_run.py both call this, so the experiment
+    scores exactly the rules the product applies.
+    """
+    final = final_verdict(grouping, thresholds, split, conflict, second_model_agrees)
+    if concept_gap is not None and not any(r.code == "not_in_data" for r in final.reasons):
+        return FinalVerdict(
+            "reject",
+            [Reason("not_in_data", f"Schema does not include '{concept_gap}' required to answer this question.")],
+            "unanswerable",
+        )
+    if final.level == "trusted" and sanity_warning:
+        return FinalVerdict("review", [Reason("sanity", sanity_warning)], final.agreement_level)
+    return final
