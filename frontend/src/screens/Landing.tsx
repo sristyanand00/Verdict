@@ -1,7 +1,12 @@
-// Intro screen: headline, how a verdict is made, and tested numbers.
-// Tested numbers stay empty until the full evaluation writes results.json.
+// Intro screen: headline, how a verdict is made, and the tested number.
+// The tested number comes from /api/tested-trust (results.json, written by the trust run).
+// Without that file it shows "Not measured yet".
 
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { api } from '../lib/api'
+import type { TestedTrust } from '../lib/types'
+import { useSession } from '../lib/useSession'
 import { LevelBadge } from '../components/LevelBadge'
 import { AnimatedHeadline, AnimatedWords } from '../components/AnimatedText'
 import { FlowStory } from '../components/FlowStory'
@@ -19,6 +24,24 @@ const FACTS: { title: string; body: string }[] = [
 const SOURCES = ['Olist e-commerce', 'BIRD benchmark databases', 'Your CSV or Excel', 'Any SQLite file']
 
 export default function Landing() {
+  const { me } = useSession()
+  const isAdmin = me?.user.role === 'admin'
+  const [tested, setTested] = useState<TestedTrust | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    api
+      .testedTrust()
+      .then((r) => {
+        const t = r.tested_trust
+        if (alive && t && typeof t.precision === 'number') setTested(t)
+      })
+      .catch(() => {}) // no results.json yet: keep "Not measured yet"
+    return () => {
+      alive = false
+    }
+  }, [])
+
   return (
     <div className="relative overflow-hidden">
       <Backdrop />
@@ -27,7 +50,7 @@ export default function Landing() {
         <Logo />
         <nav className="flex gap-[1.375rem] text-[0.8125rem] tracking-wide text-muted">
           <a href="#how">How it works</a>
-          <Link to="/arena">Model Arena</Link>
+          {isAdmin && <Link to="/arena">Model Arena</Link>}
         </nav>
         <div className="flex-1" />
         <Link to="/ask" className={`${BTN} border-transparent bg-accent px-4 py-2 text-xs text-on-accent`}>
@@ -133,14 +156,12 @@ export default function Landing() {
         </div>
       </section>
 
-      {/* tested numbers: empty until results.json exists */}
+      {/* tested number: from results.json, empty until it exists */}
       <section className="pt-24">
         <h2 className="mb-2 text-[2.125rem] font-bold tracking-tight">Tested, not guessed</h2>
-        <p className="mb-8 text-muted">These will come from the full evaluation on held-out questions, each with a range. Until it has run, they stay empty.</p>
+        <p className="mb-8 text-muted">Measured on questions the model had never seen, with a range, not a guess.</p>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <PendingStat label="How often Trusted was right" />
-          <PendingStat label="Questions that needed no human" />
-          <PendingStat label="Unanswerable questions caught" />
+          {tested ? <TestedStat t={tested} /> : <PendingStat label="How often Trusted was right" />}
         </div>
       </section>
 
@@ -193,6 +214,20 @@ function LevelExplain({ level, body }: { level: 'trusted' | 'review' | 'reject';
     <div className="rounded-2xl border border-dashed border-line p-5">
       <div className="mb-3"><LevelBadge level={level} stamp /></div>
       <p className="text-sm leading-relaxed text-muted">{body}</p>
+    </div>
+  )
+}
+
+function TestedStat({ t }: { t: TestedTrust }) {
+  const pct = (x: number) => `${Math.round(x * 100)}%`
+  const counts = t.trusted != null && t.trusted_correct != null ? `${t.trusted_correct} of ${t.trusted} Trusted answers were right. ` : ''
+  return (
+    <div className="rounded-2xl border border-line bg-surface p-6">
+      <div className="mb-2 font-mono text-4xl font-bold text-ink">{pct(t.precision)}</div>
+      <div className="mb-1 font-semibold">How often Trusted was right</div>
+      <div className="text-xs leading-relaxed text-muted">
+        {counts}95% range {pct(t.low)} to {pct(t.high)}. On {t.on}.
+      </div>
     </div>
   )
 }

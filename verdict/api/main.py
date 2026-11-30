@@ -22,6 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 from verdict.api.auth import RateLimiter, current_user
+from verdict.api.deps import tested_trust
 from verdict.api.limits import BodyLimitMiddleware
 from verdict.api.routes import (
     accounts, admin_stats, arena_run, ask, data, knowledge, models, results, review, saved,
@@ -110,6 +111,12 @@ def create_app(app_state: AppState | None = None, frontend_dist: Path | None = F
             "thresholds_placeholder": source.upper().startswith("PLACEHOLDER"),
             "results_ready": s.results_file("results.json") is not None,
         }
+
+    @app.get("/api/tested-trust")
+    def public_tested_trust(request: Request) -> dict:
+        """The published trust number, for the landing page. Open like /api/health:
+        it holds only the measured rate and where it was measured, no user data."""
+        return {"tested_trust": tested_trust(request.app.state.verdict)}
 
     if frontend_dist is not None and (frontend_dist / "index.html").is_file():
         _serve_frontend(app, frontend_dist)

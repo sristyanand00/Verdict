@@ -104,6 +104,17 @@ def test_health(env):
     assert h["models"] == {"fixed": True} and h["results_ready"] is False
 
 
+def test_tested_trust_is_public_and_empty_without_results(env):
+    client, _, state = env
+    client.headers.pop("Authorization", None)
+    assert client.get("/api/tested-trust").json() == {"tested_trust": None}
+    state.results_dir.mkdir(parents=True, exist_ok=True)
+    (state.results_dir / "results.json").write_text(
+        '{"tested_trust": {"precision": 0.84, "low": 0.76, "high": 0.9, "on": "test"}}', encoding="utf-8")
+    assert client.get("/api/tested-trust").json()["tested_trust"]["precision"] == 0.84
+    assert client.get("/api/results").status_code == 401
+
+
 def test_databases_and_schema(env):
     client, _, _ = env
     dbs = {d["id"]: d for d in client.get("/api/databases").json()}

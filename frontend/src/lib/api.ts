@@ -31,6 +31,7 @@ import type {
   SavedItem,
   Settings,
   SqlRunResult,
+  TestedTrust,
   ThreadSummary,
   UploadResult,
 } from './types'
@@ -292,6 +293,7 @@ export const api = {
 
   // proof pages and the Model Arena
   results: () => get<Record<string, unknown>>('/results'), // 404 until the evaluation writes results.json
+  testedTrust: () => get<{ tested_trust: TestedTrust | null }>('/tested-trust'), // open, no login
   arenaScores: () => get<ArenaScore[]>('/arena/models'),
   arenaKeys: () => get<string[]>('/arena'),
   arenaCached: (key: string) => get<unknown>(`/arena/${q(key)}`), // shape not fixed in docs/API.md yet
