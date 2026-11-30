@@ -1,0 +1,154 @@
+{
+  "questions_compared": 300,
+  "arms": {
+    "standard_v1": {
+      "n": 300,
+      "correct": 72,
+      "result_accuracy": 0.24,
+      "result_accuracy_ci95": [
+        0.1952,
+        0.2914
+      ],
+      "execution_rate": 0.7667,
+      "invalid_sql": 70,
+      "abstained": 0,
+      "no_sql": 0,
+      "ran_wrong": 158,
+      "avg_latency_ms": 8575,
+      "median_latency_ms": 7133,
+      "avg_prompt_tokens": 574,
+      "avg_completion_tokens": 58,
+      "failures": {
+        "OperationalError: no such column: T2.lin": 6,
+        "OperationalError: no such column: T2.att": 3,
+        "OperationalError: no such column: T2.mol": 2,
+        "OperationalError: no such column: T1.for": 2,
+        "OperationalError: no such column: T2.set": 2,
+        "OperationalError: no such column: T1.rac": 2
+      },
+      "by_difficulty": {
+        "simple": {
+          "n": 182,
+          "correct": 57,
+          "accuracy": 0.3132
+        },
+        "moderate": {
+          "n": 89,
+          "correct": 10,
+          "accuracy": 0.1124
+        },
+        "challenging": {
+          "n": 29,
+          "correct": 5,
+          "accuracy": 0.1724
+        }
+      }
+    },
+    "qwen_v1": {
+      "n": 300,
+      "correct": 115,
+      "result_accuracy": 0.3833,
+      "result_accuracy_ci95": [
+        0.3301,
+        0.4395
+      ],
+      "execution_rate": 0.8433,
+      "invalid_sql": 47,
+      "abstained": 0,
+      "no_sql": 0,
+      "ran_wrong": 138,
+      "avg_latency_ms": 10012,
+      "median_latency_ms": 7536,
+      "avg_prompt_tokens": 1992,
+      "avg_completion_tokens": 57,
+      "failures": {
+        "OperationalError: no such column: T2.bon": 4,
+        "OperationalError: no such column: T2.mol": 2,
+        "OperationalError: no such column: T1.for": 2,
+        "OperationalError: no such column: T1.Cre": 2,
+        "OperationalError: no such column: year": 2,
+        "OperationalError: no such column: T3.Cur": 2
+      },
+      "by_difficulty": {
+        "simple": {
+          "n": 182,
+          "correct": 82,
+          "accuracy": 0.4505
+        },
+        "moderate": {
+          "n": 89,
+          "correct": 25,
+          "accuracy": 0.2809
+        },
+        "challenging": {
+          "n": 29,
+          "correct": 8,
+          "accuracy": 0.2759
+        }
+      }
+    }
+  },
+  "paired": {
+    "standard_v1 vs qwen_v1": {
+      "both_correct": 62,
+      "only_standard_v1": 10,
+      "only_qwen_v1": 53,
+      "mcnemar_exact_p": 0.0
+    }
+  },
+  "parity_with_kaggle_eval": [
+    {
+      "arm": "standard_v1",
+      "questions": 300,
+      "kaggle_correct": 123,
+      "served_correct": 72,
+      "same_outcome": 239,
+      "same_outcome_rate": 0.7967,
+      "kaggle_file": "results\\training\\kaggle_sft_v2_gguf\\eval\\eval_sft_v2_gguf.jsonl"
+    },
+    {
+      "arm": "qwen_v1",
+      "questions": 300,
+      "kaggle_correct": 123,
+      "served_correct": 115,
+      "same_outcome": 274,
+      "same_outcome_rate": 0.9133,
+      "kaggle_file": "results\\training\\kaggle_sft_v2_gguf\\eval\\eval_sft_v2_gguf.jsonl"
+    }
+  ],
+  "run": {
+    "model_name": "verdict-qwen",
+    "checkpoint": "sft_v2/best (merged, GGUF q8_0)",
+    "prompt_version": [
+      "qwen_v1",
+      "standard_v1"
+    ],
+    "temperature": 0.0,
+    "top_p": null,
+    "max_tokens": 512,
+    "dataset": "BIRD dev, 300 questions from questions.json (proportional sample by (db_id, difficulty), random.Random(0), from 1534 dev questions)",
+    "scorer_version": "compare_results_v1",
+    "timestamp": "2026-11-30T06:52:10+00:00",
+    "git_commit": "9e7b977d9363ccb55ec3bb1072c00631cc97d134-dirty",
+    "model_digest": "6225e8b19087f7bec14c60fcfbb33166730cef0faa6f720ce594ea513980148e",
+    "server": "http://127.0.0.1:11434/v1",
+    "arms": {
+      "standard_v1": {
+        "prompt_version": "standard_v1",
+        "allow_cannot_answer": true,
+        "prompt_fingerprint": "7f20b4bf20f9"
+      },
+      "qwen_v1": {
+        "prompt_version": "qwen_v1",
+        "allow_cannot_answer": true,
+        "prompt_fingerprint": "754980a656e5"
+      }
+    },
+    "exec_timeout_s": 30.0,
+    "workers": 1,
+    "started": "2026-11-29T20:24:04+00:00",
+    "resumed": [
+      "2026-11-30T06:52:10+00:00"
+    ]
+  }
+}

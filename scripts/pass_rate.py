@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from verdict.data.loaders import has_database, load_bird_train  # noqa: E402
 from verdict.train.batch import holdout_split  # noqa: E402
+from verdict.engine.prompts import QWEN_V1  # noqa: E402
 from verdict.train.data_prep import SchemaStore, render_prompt  # noqa: E402
 from verdict.train.grpo_utils import repeat_per_group  # noqa: E402
 from verdict.train.modeling import load_for_inference  # noqa: E402
@@ -53,7 +54,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--num-samples", type=int, default=8, help="answers per question (use GRPO's group size)")
     p.add_argument("--temperature", type=float, default=0.9, help="use GRPO's temperature")
     p.add_argument("--max-tokens", type=int, default=256)
-    p.add_argument("--max-schema-chars", type=int, default=6000,
+    p.add_argument("--max-schema-chars", type=int, default=QWEN_V1.max_schema_chars,
                    help="schema text limit in characters; use the same value for SFT, pass rate, GRPO and evaluation")
     p.add_argument("--reward-timeout", type=float, default=30.0,
                    help="seconds each SQL execution may run when scoring samples (matches eval 30s)")

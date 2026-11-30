@@ -55,7 +55,8 @@ from pathlib import Path
 from typing import Callable
 
 from verdict.config import REPO_ROOT, data_root, db_path, results_root
-from verdict.engine.generate import QWEN_SYSTEM_INSTRUCTION
+from verdict.engine.prompts import get_version
+from verdict.engine.serving import PRODUCTION_DECODING, qwen_prompt_version
 from verdict.engine.llm import FixedWriter, GeminiWriter, OpenAICompatWriter, SQLWriter
 from verdict.store.db import Store
 from verdict.verifier.safety import read_only_uri
@@ -190,8 +191,13 @@ class ModelEntry:
     api_key_env: str = ""
     #: max concurrent requests sent to this model (1-2 for local Ollama, higher for vLLM/cloud)
     max_parallel: int | None = None
-    #: prompt format ("qwen" for trained local Qwen, "standard" otherwise)
-    prompt_style: str = "standard"
+    #: prompt version from verdict.engine.prompts ("qwen_v1", "standard_v1")
+    prompt_version: str = "standard_v1"
+
+    @property
+    def prompt_style(self) -> str:
+        """Old name of ``prompt_version``, still read by the ask route."""
+        return self.prompt_version
 
     @property
     def role(self) -> str:
@@ -224,13 +230,11 @@ def _local_max_parallel() -> int:
 
 
 def _qwen_prompt_style() -> str:
-    """Prompt format for the local Qwen models (VERDICT_QWEN_PROMPT_STYLE).
+    """Prompt version for the local Qwen models.
 
-    "standard" (default) is the prompt the trust thresholds and cached answers
-    were made with. "qwen" is the training format (system instruction, DDL,
-    ### headings); switch to it only after re-running the evaluation."""
-    style = os.environ.get("VERDICT_QWEN_PROMPT_STYLE", "standard").strip().lower()
-    return style if style in ("standard", "qwen") else "standard"
+    Set in verdict.engine.serving (PRODUCTION_PROMPT_VERSION), the same value
+    the evaluation reads; VERDICT_QWEN_PROMPT_VERSION overrides it."""
+    return qwen_prompt_version()
 
 
 def default_models() -> list[ModelEntry]:
@@ -242,7 +246,7 @@ def default_models() -> list[ModelEntry]:
         ModelEntry(
             "qwen", "Qwen 1.5B (trained), private", "openai", True,
             base_url=qwen_url, model=os.environ.get("VERDICT_QWEN_MODEL", "verdict-qwen"),
-            max_parallel=local_parallel, prompt_style=qwen_style,
+            max_parallel=local_parallel, prompt_version=qwen_style,
         ),
     ]
     base = os.environ.get("VERDICT_QWEN_BASE_MODEL", "qwen2.5-coder:1.5b")
@@ -250,7 +254,7 @@ def default_models() -> list[ModelEntry]:
         out.append(ModelEntry(
             "qwen-base", "Qwen 1.5B base (not trained)", "openai", True,
             base_url=qwen_url, model=base, arena_only=True,
-            max_parallel=local_parallel, prompt_style=qwen_style,
+            max_parallel=local_parallel, prompt_version=qwen_style,
         ))
     out.append(ModelEntry(
         "gemini", "Gemini (cloud)", "gemini", False,
@@ -261,7 +265,7 @@ def default_models() -> list[ModelEntry]:
             out.append(ModelEntry(
                 mid, label, "openai", False, base_url=url,
                 model=os.environ.get(model_env, default_model), own=False, api_key_env=key_env,
-                max_parallel=8, prompt_style="standard",
+                max_parallel=8, prompt_version="standard_v1",
             ))
     return out
 
@@ -270,7 +274,8 @@ def load_models() -> list[ModelEntry]:
     """Models from VERDICT_MODELS_FILE if set, else the two defaults.
 
     File format: a JSON list of {"id", "label", "kind", "private", "base_url", "model", "own",
-    "arena_only", "api_key_env", "max_parallel", "prompt_style"}. "own" defaults to true for
+    "arena_only", "api_key_env", "max_parallel", "prompt_version"} ("prompt_style" is read as an
+    old name for "prompt_version"). "own" defaults to true for
     kind "openai" (vLLM or Ollama serving Qwen) and false for kind "gemini".
     """
     path = os.environ.get("VERDICT_MODELS_FILE")
@@ -281,14 +286,14 @@ def load_models() -> list[ModelEntry]:
     for m in raw:
         private = bool(m.get("private", m["kind"] != "gemini"))
         default_mp = _local_max_parallel() if private else 8
-        default_style = _qwen_prompt_style() if (m["kind"] == "openai" and private) else "standard"
+        default_style = _qwen_prompt_style() if (m["kind"] == "openai" and private) else "standard_v1"
         out.append(ModelEntry(
             m["id"], m.get("label", m["id"]), m["kind"], private,
             base_url=m.get("base_url", ""), model=m.get("model", ""),
             own=bool(m.get("own", m["kind"] != "gemini")),
             arena_only=bool(m.get("arena_only", False)), api_key_env=m.get("api_key_env", ""),
             max_parallel=int(m["max_parallel"]) if m.get("max_parallel") is not None else default_mp,
-            prompt_style=m.get("prompt_style", default_style),
+            prompt_version=get_version(m.get("prompt_version") or m.get("prompt_style") or default_style).name,
         ))
     return out
 
@@ -296,12 +301,19 @@ def load_models() -> list[ModelEntry]:
 def make_writer(m: ModelEntry) -> SQLWriter:
     if m.kind == "openai":
         key = os.environ.get(m.api_key_env) if m.api_key_env else None
-        sys_prompt = QWEN_SYSTEM_INSTRUCTION if m.prompt_style == "qwen" else None
+        # The system message belongs to the prompt version, so the writer and
+        # the user message can never come from two different versions.
+        sys_prompt = get_version(m.prompt_version).system
         max_parallel = m.max_parallel if m.max_parallel is not None else (
             _local_max_parallel() if m.private else 8
         )
+        # The user's own models get the product's decoding settings, top_p
+        # included. Outside APIs keep their own top_p default.
+        top_p = PRODUCTION_DECODING.top_p if m.own else None
         return OpenAICompatWriter(
-            m.base_url, m.model, api_key=key, system_prompt=sys_prompt, max_parallel=max_parallel
+            m.base_url, m.model, api_key=key, system_prompt=sys_prompt, max_parallel=max_parallel,
+            temperature=PRODUCTION_DECODING.temperature, max_tokens=PRODUCTION_DECODING.max_tokens,
+            top_p=top_p,
         )
     if m.kind == "gemini":
         return GeminiWriter(model=m.model or None)

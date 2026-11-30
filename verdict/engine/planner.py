@@ -576,7 +576,7 @@ def run_investigation(
     schema: str | None = None,
     knowledge_block: str = "",
     conversation_context: str | None = None,
-    prompt_style: Literal["standard", "qwen"] = "standard",
+    prompt_style: str = "standard_v1",  # a version from verdict.engine.prompts
     allow_sample_values: bool = False,
     cancel_event: threading.Event | None = None,
     deadline: float | None = None,

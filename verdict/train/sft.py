@@ -35,7 +35,8 @@ from pathlib import Path
 import torch
 
 from verdict.data.loaders import BirdTask
-from verdict.train.data_prep import SchemaStore, render_prompt, sql_answer
+from verdict.engine.prompts import get_version
+from verdict.train.data_prep import TRAINING_PROMPT_VERSION, SchemaStore, render_prompt, sql_answer
 from verdict.train.evaluation import evaluate_tasks
 from verdict.train.modeling import (
     amp_dtype,
@@ -76,8 +77,10 @@ class SFTConfig:
     amp: bool = True
 
     # Prompt: identical to GRPO, so the model is trained on what it will see.
-    max_schema_chars: int = 6000
-    schema_sample_rows: int = 2
+    # From the training prompt version (verdict.engine.prompts), so the
+    # schema the model learns on is the one it is evaluated and served with.
+    max_schema_chars: int = get_version(TRAINING_PROMPT_VERSION).max_schema_chars
+    schema_sample_rows: int = get_version(TRAINING_PROMPT_VERSION).sample_rows
     include_evidence: bool = True
     max_answer_tokens: int = 256  # longer gold answers are skipped (GRPO generates at most 256)
     max_total_tokens: int = 4096  # prompt + answer; longer examples are skipped

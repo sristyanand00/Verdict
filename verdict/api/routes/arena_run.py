@@ -24,7 +24,9 @@ from pydantic import BaseModel, Field
 
 from verdict.api.auth import admin_user
 from verdict.api.deps import get_database, state
-from verdict.api.routes.ask import NO_USAGE, _run_fresh, earlier_cached, log_failure, log_success, outcome_of
+from verdict.api.routes.ask import (
+    NO_USAGE, _run_fresh, earlier_cached, log_failure, log_success, outcome_of, prompt_key_part,
+)
 from verdict.engine.knowledge import normalize
 
 router = APIRouter()
@@ -45,7 +47,7 @@ class ArenaRunRequest(BaseModel):
 
 def _key(s, db_id: str, question: str, model_id: str, n: int, version: int | None = None) -> str:
     v = s.store.knowledge_version(db_id) if version is None else version
-    parts = ["arena", db_id, normalize(question), model_id, str(n), str(v)]
+    parts = ["arena", db_id, normalize(question), model_id, str(n), str(v)] + prompt_key_part(s, model_id)
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
 
 

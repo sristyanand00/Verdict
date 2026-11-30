@@ -45,10 +45,10 @@ from verdict.engine.knowledge import PromptKnowledge, find_conflict, pick_knowle
 from verdict.engine.llm import SQLWriter
 from verdict.engine.narrative import Narrative, build_narrative
 from verdict.engine.planner import AnalysisMode, AnalysisStep, classify_intent, run_investigation
-from verdict.engine.profiler import format_profile_for_prompt, profile_comments_by_table, profile_database
+from verdict.engine.profiler import format_profile_for_prompt, profile_database
+from verdict.engine.prompts import is_create_table, schema_text
 from verdict.engine.repair import repair_if_needed
 from verdict.engine.sanity import SanityReport, check_sanity
-from verdict.engine.schema import describe_ddl, describe_schema
 from verdict.engine.trust import FinalVerdict, Level, Reason, Verdict, decide, final_verdict, load_thresholds
 
 DEFAULT_ATTEMPTS = 8
@@ -190,7 +190,7 @@ def ask(
     thresholds: dict[str, float] | None = None,
     knowledge: dict[str, list[dict]] | None = None,
     second_writer: SQLWriter | None = None,
-    prompt_style: Literal["standard", "qwen"] = "standard",
+    prompt_style: str = "standard_v1",  # a version from verdict.engine.prompts
     allow_sample_values: bool = False,
     mode: Literal["auto", "direct", "investigation"] = "auto",
     conversation_context: str | None = None,
@@ -229,17 +229,13 @@ def ask(
     picked: PromptKnowledge = pick_knowledge(question, kn.get("meanings", []), kn.get("examples", []))
     block = picked.prompt_block()
 
-    if prompt_style == "qwen":
-        schema = describe_ddl(
-            db_path,
-            sample_rows=2 if allow_sample_values else 0,
-            profile_comments=profile_comments_by_table(profile, include_values=allow_sample_values),
-        )
+    # The schema text comes from the prompt version (verdict.engine.prompts),
+    # the same code training and evaluation use.
+    schema = schema_text(prompt_style, db_path, allow_sample_values=allow_sample_values)
+    if is_create_table(prompt_style):
         profile_ctx = None
     else:
-        schema = describe_schema(db_path)
-        # Off by default so the prompt stays byte-identical to the one the
-        # thresholds were calibrated on.
+        # Off by default so the prompt stays byte-identical to standard_v1.
         profile_ctx = (
             format_profile_for_prompt(profile, include_values=allow_sample_values)
             if profile_in_prompt else None
@@ -434,7 +430,7 @@ def ask(
         analysis_mode = "direct"
 
     _emit("generating", f"Generating {n} SQL candidate(s)")
-    use_diverse = diverse_prompts and (len(profile.tables) > 1 or prompt_style != "qwen")
+    use_diverse = diverse_prompts and (len(profile.tables) > 1 or not is_create_table(prompt_style))
     attempts = generate_attempts(
         writer, schema, question, n, knowledge=block, style=prompt_style,
         profile_context=profile_ctx, conversation_context=conversation_context,

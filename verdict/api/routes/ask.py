@@ -45,7 +45,17 @@ def cache_key(s, db_id: str, question: str, model_id: str, second_id: str, versi
     setup, same knowledge version: same key."""
     v = s.store.knowledge_version(db_id) if version is None else version
     parts = [db_id, normalize(question), model_id, second_id, str(s.attempts), str(v)]
+    parts += prompt_key_part(s, model_id)
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+
+
+def prompt_key_part(s, model_id: str) -> list[str]:
+    """The model's prompt version, so an answer made with one prompt is never
+    served after the prompt changes. Left out for standard_v1, the prompt every
+    answer cached before versions existed was made with, so those stay valid."""
+    m = next((x for x in s.models if x.id == model_id), None)
+    pv = getattr(m, "prompt_version", "standard_v1") if m is not None else "standard_v1"
+    return [] if pv == "standard_v1" else [f"prompt={pv}"]
 
 
 def earlier_cached(s, db_id: str, key_for) -> dict | None:
@@ -404,6 +414,7 @@ def _pipeline(
         thread_id=thread_id or ask_id, parent_ask_id=parent_ask_id,
     )
     resp["cache_hit"] = False
+    resp["prompt_version"] = getattr(model, "prompt_version", "standard_v1")
     resp["cached_at"] = None
     metered = [w for w in (writer, second) if w is not None]
     resp["usage"] = {

@@ -18,6 +18,10 @@ import sqlglot
 
 from verdict.verifier.types import ExecutionResult, VerificationResult
 
+#: Saved with every evaluation result. Change it whenever the rules above change,
+#: so scores made with different rules are never compared as if equal.
+SCORER_VERSION = "compare_results_v1"
+
 #: Decimal places kept when comparing numbers. Rounding, rather than a pairwise
 #: tolerance, lets values be hashed into a Counter. Trade-off: two values on
 #: either side of a rounding boundary compare as different.

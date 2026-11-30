@@ -39,7 +39,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from verdict.config import data_root, results_root  # noqa: E402
 from verdict.data.loaders import DIFFICULTIES, load_bird_dev  # noqa: E402
-from verdict.train.data_prep import SchemaStore, render_prompt  # noqa: E402
+from verdict.engine.prompts import QWEN_V1  # noqa: E402
+from verdict.engine.serving import Decoding, run_metadata  # noqa: E402
+from verdict.train.data_prep import TRAINING_PROMPT_VERSION, SchemaStore, render_prompt  # noqa: E402
+from verdict.verifier.compare import SCORER_VERSION  # noqa: E402
 from verdict.eval.metrics import wilson  # noqa: E402
 from verdict.train.evaluation import OUTCOME, evaluate_tasks, score_texts  # noqa: E402
 from verdict.train.modeling import amp_dtype, load_for_inference  # noqa: E402
@@ -58,7 +61,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--label", required=True, help="short name used in the output file names")
     p.add_argument("--max-tasks", type=int, default=None, help="evaluate only N questions (spread across databases)")
     p.add_argument("--max-tokens", type=int, default=256)
-    p.add_argument("--max-schema-chars", type=int, default=6000)
+    p.add_argument("--max-schema-chars", type=int, default=QWEN_V1.max_schema_chars)
     p.add_argument("--timeout", type=float, default=5.0, help="seconds each query may run (reports use 30)")
     p.add_argument("--workers", type=int, default=8, help="queries run at the same time (reports use 4)")
     p.add_argument("--gen-batch", type=int, default=1, help="questions generated together; 8 suits a 12 GB GPU")
@@ -137,7 +140,7 @@ def main() -> int:
     else:
         logger.info("Loading %s", args.model)
         model, tokenizer = load_for_inference(args.model, args.device)
-        schemas = SchemaStore(db_root, sample_rows=2, max_chars=args.max_schema_chars)
+        schemas = SchemaStore(db_root, sample_rows=QWEN_V1.sample_rows, max_chars=args.max_schema_chars)
         prompts = [render_prompt(tokenizer, t, schemas(t.db_id)) for t in tasks]
         logger.info("Answering %d BIRD dev questions (timeout %.0fs, %d workers, batch %d, precision %s)",
                     len(tasks), args.timeout, args.workers, args.gen_batch,
@@ -167,7 +170,13 @@ def main() -> int:
     summary.update(model=source, seconds=result.seconds, failures=dict(failures), gold_failed=gold_failed,
                    settings={"max_schema_chars": args.max_schema_chars, "timeout_s": args.timeout,
                              "workers": args.workers, "max_tokens": args.max_tokens,
-                             "gen_batch": args.gen_batch, "rescore": bool(args.rescore)})
+                             "gen_batch": args.gen_batch, "rescore": bool(args.rescore)},
+                   run=run_metadata(
+                       model_name=str(args.model), checkpoint=source,
+                       prompt_version=TRAINING_PROMPT_VERSION,
+                       decoding=Decoding(temperature=0.0, top_p=None, max_tokens=args.max_tokens),
+                       dataset=f"bird_dev ({len(tasks)} questions)", scorer_version=SCORER_VERSION,
+                       max_schema_chars=args.max_schema_chars))
     (out / f"eval_{args.label}_summary.json").write_text(json.dumps(summary, indent=2))
     print(f"\nTook {result.seconds / 60:.1f} minutes. Saved {out / f'eval_{args.label}.jsonl'}")
 

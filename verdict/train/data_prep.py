@@ -2,22 +2,29 @@
 
 Each example holds the prompt (system instruction, schema, question, optional
 hint) and the metadata the reward function needs (gold SQL, db_id).
+
+The prompt is prompt version TRAINING_PROMPT_VERSION from
+verdict.engine.prompts, the same code the product and the evaluation use.
 """
 
 import json
 import logging
 import sqlite3
-from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from verdict.data.loaders import BirdTask
-from verdict.data.schema import get_schema, get_schema_cached
-from verdict.engine.generate import QWEN_SYSTEM_INSTRUCTION
+from verdict.data.schema import get_schema_cached
+from verdict.engine import prompts
+from verdict.engine.prompts import create_table_schema, shorten_schema  # noqa: F401 (shorten_schema re-exported)
 
 logger = logging.getLogger(__name__)
 
-SYSTEM_INSTRUCTION = QWEN_SYSTEM_INSTRUCTION
+#: The prompt version SFT v2 and the GRPO runs were trained on.
+TRAINING_PROMPT_VERSION = "qwen_v1"
+_TRAINING = prompts.get_version(TRAINING_PROMPT_VERSION)
+
+SYSTEM_INSTRUCTION = _TRAINING.system
 
 
 @dataclass
@@ -32,31 +39,15 @@ class TrainingExample:
 
 
 def build_prompt(task: BirdTask, schema: str, include_evidence: bool = True) -> list[dict]:
-    """Chat messages for one task: system instruction, then schema + question (+ hint)."""
-    user = f"### Database Schema\n{schema}\n\n### Question\n{task.question}"
-    if include_evidence and task.evidence:
-        user += f"\n\n### Hint\n{task.evidence}"
-    user += "\n\nWrite a SQL query to answer this question."
-    return [
-        {"role": "system", "content": SYSTEM_INSTRUCTION},
-        {"role": "user", "content": user},
-    ]
+    """Chat messages for one task: system instruction, then schema + question (+ hint).
 
-
-def shorten_schema(with_rows: str, without_rows: str | Callable[[], str], limit: int) -> str:
-    """Fit a schema into ``limit`` characters.
-
-    Sample rows are dropped first. If the schema is still too long it is cut
-    at a line break and marked. The prompt itself is never cut, because the
-    question sits at its end.
+    No CANNOT_ANSWER line: BIRD training questions all have an answer.
     """
-    schema = with_rows
-    if len(schema) > limit:
-        schema = without_rows() if callable(without_rows) else without_rows
-    if len(schema) > limit:
-        cut = schema.rfind("\n", 0, limit)
-        schema = schema[: cut if cut > 0 else limit] + "\n-- (schema truncated)"
-    return schema
+    user = prompts.user_prompt(
+        _TRAINING, schema, task.question,
+        hint=task.evidence if include_evidence else None, allow_cannot_answer=False,
+    )
+    return prompts.messages(_TRAINING, user)
 
 
 class SchemaStore:
@@ -74,8 +65,8 @@ class SchemaStore:
         self,
         db_root: Path | str | None = None,
         schemas_file: Path | str | None = None,
-        sample_rows: int = 2,
-        max_chars: int = 6000,
+        sample_rows: int = _TRAINING.sample_rows,
+        max_chars: int = _TRAINING.max_schema_chars,
     ):
         self.db_root = Path(db_root) if db_root else None
         self.sample_rows = sample_rows
@@ -94,11 +85,7 @@ class SchemaStore:
     def _build(self, db_id: str) -> str:
         db = self.db_root / db_id / f"{db_id}.sqlite" if self.db_root else None
         if db is not None and db.exists():
-            return shorten_schema(
-                get_schema(db, num_samples=self.sample_rows),
-                lambda: get_schema(db, num_samples=0),
-                self.max_chars,
-            )
+            return create_table_schema(db, self.sample_rows, self.max_chars)
         if db_id in self._saved:
             saved = self._saved[db_id]
             first = saved["with_rows"] if self.sample_rows > 0 else saved["no_rows"]

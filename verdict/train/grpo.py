@@ -44,7 +44,8 @@ import torch
 from transformers import AutoModelForCausalLM
 
 from verdict.data.loaders import BirdTask
-from verdict.train.data_prep import SchemaStore, render_prompt
+from verdict.engine.prompts import get_version
+from verdict.train.data_prep import TRAINING_PROMPT_VERSION, SchemaStore, render_prompt
 from verdict.train.evaluation import evaluate_tasks
 from verdict.train.grpo_utils import group_advantages, repeat_per_group
 from verdict.train.modeling import (
@@ -94,8 +95,10 @@ class GRPOTrainingConfig:
     # Prompt. BIRD schemas can be very long; the schema is shortened (fewer
     # sample rows, then cut) to fit, rather than truncating the prompt, which
     # would cut off the question at its end.
-    max_schema_chars: int = 6000
-    schema_sample_rows: int = 2
+    # From the training prompt version (verdict.engine.prompts), so the
+    # schema the model learns on is the one it is evaluated and served with.
+    max_schema_chars: int = get_version(TRAINING_PROMPT_VERSION).max_schema_chars
+    schema_sample_rows: int = get_version(TRAINING_PROMPT_VERSION).sample_rows
     include_evidence: bool = True
     # Saved schemas for databases that are not on disk (BIRD train preparation).
     schemas_file: Path | None = None

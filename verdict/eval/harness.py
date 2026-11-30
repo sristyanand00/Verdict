@@ -29,10 +29,10 @@ import logging
 from pathlib import Path
 
 from verdict.data.loaders import BirdTask
-from verdict.engine.generate import build_prompt, parse_reply
+from verdict.engine import prompts
+from verdict.engine.generate import parse_reply
 from verdict.engine.group import run_and_group
 from verdict.engine.llm import SQLWriter
-from verdict.engine.schema import describe_schema
 from verdict.verifier.compare import compare_results
 from verdict.verifier.pool import execute_isolated
 
@@ -56,9 +56,17 @@ def load_records(path: str | Path) -> list[dict]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def evaluate_one(task: BirdTask, writer: SQLWriter, n: int = 8, answerable: bool = True) -> dict:
-    """Run one question through the engine and score it against gold."""
-    prompt = build_prompt(describe_schema(task.db_path), task.question, hint=task.evidence)
+def evaluate_one(
+    task: BirdTask, writer: SQLWriter, n: int = 8, answerable: bool = True,
+    prompt_version: str = "standard_v1",
+) -> dict:
+    """Run one question through the engine and score it against gold.
+
+    ``prompt_version``'s system message, if it has one, must be set on the
+    writer; the record saves the version so the two can be checked.
+    """
+    v = prompts.get_version(prompt_version)
+    prompt = prompts.user_prompt(v, prompts.schema_text(v, task.db_path), task.question, hint=task.evidence)
     attempts = [parse_reply(r) for r in writer.write(prompt, n)]
     g = run_and_group(attempts, task.db_path, timeout_s=ATTEMPT_TIMEOUT_S)
 
@@ -69,6 +77,7 @@ def evaluate_one(task: BirdTask, writer: SQLWriter, n: int = 8, answerable: bool
         "difficulty": task.difficulty,
         "answerable": answerable,
         "n": n,
+        "prompt_version": v.name,
         "n_cannot": g.n_cannot_answer,
         "n_failed": g.n_failed,
         "group_sizes": [grp.size for grp in g.groups],
@@ -102,6 +111,7 @@ def evaluate(
     out_path: str | Path,
     n: int = 8,
     answerable: bool = True,
+    prompt_version: str = "standard_v1",
 ) -> list[dict]:
     """Evaluate every task not already in ``out_path``; return all records.
 
@@ -116,7 +126,7 @@ def evaluate(
 
     with out_path.open("a", encoding="utf-8") as f:
         for i, task in enumerate(todo, 1):
-            rec = evaluate_one(task, writer, n, answerable)
+            rec = evaluate_one(task, writer, n, answerable, prompt_version)
             f.write(json.dumps(rec) + "\n")
             f.flush()
             top = rec["group_sizes"][0] if rec["group_sizes"] else 0

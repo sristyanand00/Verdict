@@ -18,7 +18,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from verdict.config import REPO_ROOT, results_root  # noqa: E402
-from verdict.engine.generate import QWEN_SYSTEM_INSTRUCTION  # noqa: E402
+from verdict.engine.prompts import get_version  # noqa: E402
+from verdict.engine.serving import PRODUCTION_DECODING, qwen_prompt_version  # noqa: E402
 from verdict.engine.llm import GeminiWriter, LLMError, OpenAICompatWriter  # noqa: E402
 from verdict.eval.v1_suite import run_v1_suite  # noqa: E402
 
@@ -34,11 +35,16 @@ def _make_live_writer_factory(
     if provider == "ollama":
         url = os.environ.get("VERDICT_QWEN_URL", "http://127.0.0.1:11434/v1")
         model = model_override or os.environ.get("VERDICT_QWEN_MODEL", "verdict-qwen")
+        # The same prompt version and decoding the product serves the model with.
+        version = qwen_prompt_version()
         writer = OpenAICompatWriter(
             url,
             model,
-            system_prompt=QWEN_SYSTEM_INSTRUCTION,
+            system_prompt=get_version(version).system,
             max_parallel=1,
+            temperature=PRODUCTION_DECODING.temperature,
+            top_p=PRODUCTION_DECODING.top_p,
+            max_tokens=PRODUCTION_DECODING.max_tokens,
         )
         if not writer.reachable():
             raise LLMError(f"Ollama/Qwen server is not reachable at {url}.")
@@ -46,7 +52,7 @@ def _make_live_writer_factory(
             "model_id": "qwen",
             "label": f"{model} (local)",
             "kind": "own",
-            "prompt_style": "qwen",
+            "prompt_style": version,
             "allow_sample_values": True,
         }
         return (lambda _case: writer), meta

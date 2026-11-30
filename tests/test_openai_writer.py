@@ -104,16 +104,21 @@ def test_cancellation_stops_remaining_attempts(server):
     assert len(server.requests) == 0
 
 
-def test_local_qwen_keeps_standard_prompt_by_default(monkeypatch):
+def test_local_qwen_uses_the_production_prompt_version_by_default(monkeypatch):
     from verdict.api.state import default_models, make_writer
+    from verdict.engine.prompts import get_version
+    from verdict.engine.serving import PRODUCTION_DECODING, PRODUCTION_PROMPT_VERSION
 
     monkeypatch.delenv("VERDICT_QWEN_MAX_PARALLEL", raising=False)
     monkeypatch.delenv("VERDICT_QWEN_PROMPT_STYLE", raising=False)
+    monkeypatch.delenv("VERDICT_QWEN_PROMPT_VERSION", raising=False)
     models = {m.id: m for m in default_models()}
-    assert models["qwen"].prompt_style == "standard"
+    assert models["qwen"].prompt_version == PRODUCTION_PROMPT_VERSION
     w = make_writer(models["qwen"])
     assert isinstance(w, OpenAICompatWriter)
-    assert w.system_prompt is None
+    assert w.system_prompt == get_version(PRODUCTION_PROMPT_VERSION).system
+    assert (w.temperature, w.top_p, w.max_tokens) == (
+        PRODUCTION_DECODING.temperature, PRODUCTION_DECODING.top_p, PRODUCTION_DECODING.max_tokens)
     assert w.max_parallel == 8
 
 
@@ -122,9 +127,18 @@ def test_local_qwen_training_prompt_and_low_parallelism_are_opt_in(monkeypatch):
     from verdict.engine.generate import QWEN_SYSTEM_INSTRUCTION
 
     monkeypatch.setenv("VERDICT_QWEN_MAX_PARALLEL", "1")
-    monkeypatch.setenv("VERDICT_QWEN_PROMPT_STYLE", "qwen")
+    monkeypatch.delenv("VERDICT_QWEN_PROMPT_VERSION", raising=False)
+    monkeypatch.setenv("VERDICT_QWEN_PROMPT_STYLE", "qwen")  # the old variable still works
     models = {m.id: m for m in default_models()}
     w = make_writer(models["qwen"])
-    assert models["qwen"].prompt_style == "qwen"
+    assert models["qwen"].prompt_version == "qwen_v1"
     assert w.system_prompt == QWEN_SYSTEM_INSTRUCTION
     assert w.max_parallel == 1
+
+
+def test_top_p_is_sent_only_when_set(server):
+    OpenAICompatWriter(server.url, "verdict-qwen", max_parallel=1).write("p", 1)
+    OpenAICompatWriter(server.url, "verdict-qwen", max_parallel=1, top_p=0.9).write("p", 1)
+    (_, unset, _), (_, set_, _) = server.requests
+    assert "top_p" not in unset
+    assert set_["top_p"] == 0.9

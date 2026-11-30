@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Protocol
 
 from verdict.config import REPO_ROOT
+from verdict.engine.serving import PRODUCTION_DECODING
 
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 
@@ -39,7 +40,8 @@ RETRY_WAITS_S = (5, 20, 40)
 
 #: Above 0 so the 8 attempts can differ. If every attempt were identical,
 #: agreement would always be 8/8 and would say nothing about trust.
-DEFAULT_TEMPERATURE = 0.8
+#: Set in verdict.engine.serving with the other decoding settings.
+DEFAULT_TEMPERATURE = PRODUCTION_DECODING.temperature
 
 
 class LLMError(RuntimeError):
@@ -287,16 +289,19 @@ class OpenAICompatWriter(_CountsTokens):
         base_url: str,
         model: str,
         temperature: float = DEFAULT_TEMPERATURE,
-        max_tokens: int = 512,
+        max_tokens: int = PRODUCTION_DECODING.max_tokens,
         timeout_s: float = 120.0,
         max_parallel: int = 8,
         system_prompt: str | None = None,
         api_key: str | None = None,
+        top_p: float | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.temperature = temperature
         self.max_tokens = max_tokens
+        #: None leaves top_p out of the request, so the server's default applies
+        self.top_p = top_p
         self.timeout_s = timeout_s
         self.max_parallel = max_parallel
         self.system_prompt = system_prompt
@@ -332,12 +337,15 @@ class OpenAICompatWriter(_CountsTokens):
         messages = [{"role": "user", "content": prompt}]
         if self.system_prompt:
             messages.insert(0, {"role": "system", "content": self.system_prompt})
-        body = json.dumps({
+        payload = {
             "model": self.model,
             "messages": messages,
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
-        }).encode("utf-8")
+        }
+        if self.top_p is not None:
+            payload["top_p"] = self.top_p
+        body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             f"{self.base_url}/chat/completions", data=body, headers=self._headers(), method="POST"
         )

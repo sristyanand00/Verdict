@@ -238,7 +238,7 @@ def repair_if_needed(
     grouping: Grouping,
     knowledge_block: str,
     profile: DatabaseProfile,
-    prompt_style: Literal["standard", "qwen"] = "standard",
+    prompt_style: str = "standard_v1",  # a version from verdict.engine.prompts
     allow_sample_values: bool = False,
     profile_context: str | None = None,
     conversation_context: str | None = None,
