@@ -34,6 +34,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from verdict.config import results_root  # noqa: E402
+from verdict.train.run_record import save_record, training_record  # noqa: E402
 from verdict.data.loaders import has_database, load_bird_train  # noqa: E402
 from verdict.train.batch import holdout_split  # noqa: E402
 from verdict.train.sft import SFTConfig, SFTTrainer  # noqa: E402
@@ -125,15 +126,24 @@ def main() -> int:
         init_from=args.resume,
     )
 
+    # Saved before training starts, so even a stopped run says how it was made.
+    record = training_record("sft", args, data_files={
+        "train_all.json": args.train_dir / "train_all.json", "schemas.json": args.train_dir / "schemas.json",
+    })
+    save_record(record, args.checkpoint_dir)
+
     start = time.time()
     result = trainer.fit(train_tasks, val_tasks, resume_from=args.resume)
     elapsed = time.time() - start
+    record["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    save_record(record, args.checkpoint_dir)
 
     results_path = results_root() / "sft_results.json"
     results_path.parent.mkdir(parents=True, exist_ok=True)
     results_path.write_text(json.dumps(
         {
             "config": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
+            "record": record,
             "data": {"questions": len(tasks), "train": len(train_tasks), "val": len(val_tasks)},
             "training": {"duration_s": elapsed, **result},
         },

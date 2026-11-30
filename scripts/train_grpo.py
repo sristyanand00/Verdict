@@ -21,6 +21,7 @@ Environment:
 """
 
 import argparse
+import hashlib
 import json
 import logging
 import sys
@@ -40,6 +41,7 @@ from verdict.train.batch import (  # noqa: E402
     stratified_train_val_split,
 )
 from verdict.train.grpo import GRPOTrainer, GRPOTrainingConfig  # noqa: E402
+from verdict.train.run_record import grpo_reward, save_record, training_record  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -175,10 +177,27 @@ def main() -> int:
     )
     trainer = GRPOTrainer(config=config, db_root=db_root)
 
+    # Saved before training starts, so even a stopped run says how it was made.
+    if args.train_dir is None:
+        data_files = {"dev.json": data_root() / "dev.json"}
+    else:
+        data_files = {"train_all.json": args.train_dir / "train_all.json",
+                      "schemas.json": args.train_dir / "schemas.json"}
+    if args.task_ids:
+        data_files["task_ids"] = args.task_ids
+    record = training_record("grpo", args, data_files=data_files,
+                             reward=grpo_reward(config.reward_scheme, config.reward_timeout_s))
+    record["learning_rate"] = lr
+    record["train_question_ids_sha256"] = hashlib.sha256(
+        json.dumps(sorted(t.question_id for t in train_tasks)).encode()).hexdigest()
+    save_record(record, config.checkpoint_dir)
+
     start = time.time()
     result = trainer.fit(train_tasks, val_tasks)
     elapsed = time.time() - start
     metrics = result["metrics"]
+    record["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    save_record(record, config.checkpoint_dir)
 
     results_path = results_root() / "training_results.json"
     results_path.parent.mkdir(parents=True, exist_ok=True)
@@ -186,6 +205,7 @@ def main() -> int:
         json.dumps(
             {
                 "config": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
+                "record": record,
                 "learning_rate": lr,
                 "data": {
                     "total_tasks": len(all_tasks),
