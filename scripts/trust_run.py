@@ -385,7 +385,9 @@ def step_publish(args) -> int:
         "trusted": trusted["count"], "trusted_correct": trusted["correct"],
         "on": (f"{s['questions']} BIRD dev questions not used before, deployed model "
                f"{manifest['model_name']} ({manifest['prompt_version']}), "
-               f"{manifest['timestamp'][:10]}"),
+               f"{manifest['timestamp'][:10]}"
+               + ("; the prompt included BIRD's hints, which real users do not give, so real use may be lower"
+                  if manifest.get("use_evidence") else "")),
         "rule": f"Trusted when at least {tr.needed_for_green(manifest['n'], live)} of {manifest['n']} attempts "
                 f"agree (hand-picked threshold {live['green']}, not fitted on this data)",
         "source": OUT.relative_to(REPO_ROOT).as_posix() if OUT.is_relative_to(REPO_ROOT) else OUT.as_posix(),
