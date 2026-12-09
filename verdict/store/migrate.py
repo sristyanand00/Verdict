@@ -169,10 +169,33 @@ def _sqlite_0002_enterprise(con: sqlite3.Connection) -> None:
     con.executescript(_SQLITE_0002)
 
 
+# Audit events are deleted only by the retention purge (Store.purge_audit_events):
+# inside one transaction it sets audit_retention.purge_before to its cutoff,
+# deletes, and clears it; a delete of a row not older than that is refused. The
+# purge keeps at least min_days (default 30). Same table as PostgreSQL's 0003.
+_SQLITE_0003 = """
+CREATE TABLE IF NOT EXISTS audit_retention (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    min_days INTEGER NOT NULL DEFAULT 30 CHECK (min_days >= 0),
+    purge_before TEXT
+);
+INSERT OR IGNORE INTO audit_retention (id, min_days) VALUES (1, 30);
+DROP TRIGGER IF EXISTS audit_events_no_delete;
+CREATE TRIGGER audit_events_no_delete BEFORE DELETE ON audit_events
+WHEN NOT (OLD.at < COALESCE((SELECT purge_before FROM audit_retention WHERE id = 1), ''))
+BEGIN SELECT RAISE(ABORT, 'audit events are deleted only by the retention purge'); END;
+"""
+
+
+def _sqlite_0003_audit_purge(con: sqlite3.Connection) -> None:
+    con.executescript(_SQLITE_0003)
+
+
 #: (version, name, step). Keep the versions in step with the PostgreSQL files.
 SQLITE_MIGRATIONS: list[tuple[str, str, Callable[[sqlite3.Connection], None]]] = [
     ("0001", "baseline", _sqlite_0001_baseline),
     ("0002", "enterprise", _sqlite_0002_enterprise),
+    ("0003", "audit_purge", _sqlite_0003_audit_purge),
 ]
 
 

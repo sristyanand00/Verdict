@@ -36,7 +36,7 @@ from typing import Any, overload
 import psycopg
 from psycopg_pool import ConnectionPool
 
-from verdict.store.db import Store
+from verdict.store.db import AuditRetentionRefused, Store
 from verdict.store.scope import current_scope
 
 #: Advisory-lock key for _tx: one writing transaction at a time.
@@ -244,8 +244,20 @@ class PostgresStore(Store):
         with self._session(commit=True, lock=True) as con:
             yield con
 
-    def _allow_audit_purge(self, con: Any) -> None:
-        con.execute("SELECT set_config('app.audit_purge', 'on', true)")   # this transaction only
+    def purge_audit_events(self, before: str) -> int:
+        """Through audit_purge(), which runs as the table owner (migration 0003):
+        this role cannot open the delete guard itself. Raises AuditRetentionRefused
+        when ``before`` is newer than the owner's minimum retention."""
+        try:
+            with self._write() as con:
+                row = con.execute("SELECT audit_purge(?) AS n", (before,)).fetchone()
+        except psycopg.errors.RaiseException as e:
+            if "kept at least" in str(e):
+                raise AuditRetentionRefused(str(e).splitlines()[0]) from None
+            raise
+        if row is None:
+            raise RuntimeError("audit_purge returned no row")
+        return int(row["n"] if isinstance(row, dict) else row[0])
 
     def pending_migrations(self) -> list[str]:
         from verdict.store.migrate import pending_postgres
@@ -290,3 +302,8 @@ def grant_runtime_role(owner_dsn: str, role: str) -> None:
         raw.execute(sql.SQL("REVOKE INSERT, UPDATE, DELETE ON schema_migrations FROM {}").format(r))
         # Receipts are an audit record: the trigger refuses deletes; the role cannot even try.
         raw.execute(sql.SQL("REVOKE DELETE, TRUNCATE ON receipts FROM {}").format(r))
+        # Audit events: written, never changed; deleted only through audit_purge(),
+        # which runs as the owner and keeps the owner's minimum retention.
+        raw.execute(sql.SQL("REVOKE UPDATE, DELETE, TRUNCATE ON audit_events FROM {}").format(r))
+        raw.execute(sql.SQL("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON audit_retention FROM {}").format(r))
+        raw.execute(sql.SQL("GRANT EXECUTE ON FUNCTION audit_purge(text) TO {}").format(r))

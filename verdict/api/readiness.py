@@ -9,7 +9,10 @@ no migration is pending, a model is configured for Ask, and stored connection
 settings can be decrypted. GET /ready returns 200 or 503 with booleans only.
 
 ``purge_audit_events``: delete audit events older than
-VERDICT_AUDIT_RETENTION_DAYS (default 365; 0 keeps them forever).
+VERDICT_AUDIT_RETENTION_DAYS (default 365; 0 keeps them forever). On
+PostgreSQL the database also keeps them at least ``audit_retention.min_days``
+(default 30, set by the owner of the tables); a shorter setting is refused
+there and logged, and nothing is deleted.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from verdict.agents.roster import ROLES, RosterError, resolve_roster
+from verdict.store.db import AuditRetentionRefused
 from verdict.store.scope import SYSTEM, use_scope
 
 log = logging.getLogger(__name__)
@@ -79,7 +83,11 @@ def purge_audit_events(store: Any, days: int | None = None) -> int:
     if keep <= 0:
         return 0
     before = (datetime.now(UTC) - timedelta(days=keep)).isoformat(timespec="seconds")
-    n = store.purge_audit_events(before)
+    try:
+        n = store.purge_audit_events(before)
+    except AuditRetentionRefused as e:
+        log.warning("audit retention: VERDICT_AUDIT_RETENTION_DAYS=%d refused: %s", keep, e)
+        return 0
     if n:
         log.info("audit retention: removed %d events older than %d days", n, keep)
     return n

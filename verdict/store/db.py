@@ -200,6 +200,11 @@ WHEN NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.user_id IS NOT 
 BEGIN SELECT RAISE(ABORT, 'receipts are immutable'); END;
 """
 
+class AuditRetentionRefused(ValueError):
+    """The purge asked to delete audit events the database must still keep (the
+    owner's minimum retention on PostgreSQL, migration 0003)."""
+
+
 #: Account roles: "admin" is the provider (every org), "analyst" everyone else.
 USER_ROLES = ("analyst", "admin")
 
@@ -1672,13 +1677,22 @@ class Store:
                 for r in self._all(sql, tuple(args))]
 
     def purge_audit_events(self, before: str) -> int:
-        """Delete events older than ``before`` (ISO time): the retention policy."""
+        """Delete events older than ``before`` (ISO time): the retention policy.
+        A trigger refuses every other delete: the cutoff is set in
+        ``audit_retention.purge_before`` for this transaction only (migration
+        0003). Raises AuditRetentionRefused when ``before`` is newer than
+        ``audit_retention.min_days`` (default 30) ago."""
         with self._write() as con:
-            self._allow_audit_purge(con)
-            return con.execute("DELETE FROM audit_events WHERE at < ?", (before,)).rowcount
-
-    def _allow_audit_purge(self, con: Any) -> None:
-        """PostgreSQL's trigger refuses deletes unless the purge says so; SQLite has no such trigger."""
+            row = con.execute("SELECT min_days FROM audit_retention WHERE id = 1").fetchone()
+            floor = int(row[0]) if row is not None else 30
+            if datetime.fromisoformat(before) > datetime.now(UTC) - timedelta(days=floor):
+                raise AuditRetentionRefused(f"audit events are kept at least {floor} days "
+                                            "(audit_retention.min_days)")
+            con.execute("UPDATE audit_retention SET purge_before = ? WHERE id = 1", (before,))
+            try:
+                return con.execute("DELETE FROM audit_events WHERE at < ?", (before,)).rowcount
+            finally:
+                con.execute("UPDATE audit_retention SET purge_before = NULL WHERE id = 1")
 
     def pending_migrations(self) -> list[str]:
         """Migration versions this database has not applied (readiness check)."""
