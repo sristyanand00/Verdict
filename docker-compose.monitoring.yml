@@ -1,0 +1,63 @@
+# Prometheus, Grafana and a /ready probe next to Verdict. Add it to either setup:
+#
+#   GRAFANA_ADMIN_PASSWORD=... docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up -d
+#   GRAFANA_ADMIN_PASSWORD=... VERDICT_DB_PASSWORD=... VERDICT_RUNTIME_PASSWORD=... POSTGRES_PASSWORD=... \
+#     docker compose -f docker-compose.yml -f docker-compose.postgres.yml -f docker-compose.monitoring.yml up -d
+#
+# Grafana: http://localhost:3000 (admin / $GRAFANA_ADMIN_PASSWORD), dashboard "Verdict overview".
+# Prometheus: http://localhost:9090 (alerts under Alerts; rules in docker/monitoring/rules/).
+# Both listen on 127.0.0.1 only. If the API sets VERDICT_METRICS_TOKEN (in .env or the
+# environment), Prometheus sends the same token. Alertmanager is not included: point
+# prometheus.yml's `alerting` section at yours to be notified.
+services:
+  verdict:
+    environment:
+      VERDICT_METRICS: "on"
+
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    entrypoint: ["/bin/sh", "-c"]
+    # the token file is written from the environment, so it never sits in the repository
+    command:
+      - >-
+        umask 077 && printf '%s' "$$VERDICT_METRICS_TOKEN" > /prometheus/metrics_token &&
+        exec /bin/prometheus --config.file=/etc/prometheus/prometheus.yml
+        --storage.tsdb.path=/prometheus --storage.tsdb.retention.time=15d --web.enable-lifecycle
+    environment:
+      VERDICT_METRICS_TOKEN: ${VERDICT_METRICS_TOKEN:-}
+    volumes:
+      - ./docker/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./docker/monitoring/rules:/etc/prometheus/rules:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    depends_on:
+      - verdict
+      - blackbox
+
+  blackbox:
+    image: prom/blackbox-exporter:v0.25.0
+    command: ["--config.file=/etc/blackbox/blackbox.yml"]
+    volumes:
+      - ./docker/monitoring/blackbox.yml:/etc/blackbox/blackbox.yml:ro
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/verdict-overview.json
+    volumes:
+      - ./docker/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  prometheus_data:
+  grafana_data:
