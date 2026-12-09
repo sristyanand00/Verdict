@@ -111,7 +111,10 @@ Shared base capability: the server's configured models and the code's prompts (v
      now. Backend (`VERDICT_VECTOR_STORE`, default `auto`): an in-memory index per org built from
      the app database's chunk rows (rebuilt when a document changes; survives restarts because
      the rows do), or `PgVectorStore` when the app database is PostgreSQL with the `vector`
-     extension (the chunk rows stay the source of truth and are mirrored into it).
+     extension (the chunk rows stay the source of truth and are mirrored into it). The first use
+     creates `knowledge_chunks` (needs the table owner); afterwards a DML-only runtime role uses
+     it as it is. A table of another dimension is not used until `scripts/reindex_documents.py`
+     (run as the owner) rebuilds it.
    - *At question time* (`trustflow.knowledge_passages`): the profile's `max_passages` is shared
      as meanings first, then the top document chunks for the question and the asker's principal
      (org, user, role), then approved examples (when the database has examples, at least half of
@@ -276,8 +279,11 @@ tuned on `dev` only. Rules and the review checklist: `verdict/eval/questions/REA
 ## 11. Remaining gaps
 
 - **Document RAG limits**: retrieval quality has not been measured with a real embedding model
-  (the offline `HashingEmbedder` matches words, not meaning); the scripted DemoShop exam does
-  not read passages, so it cannot show a gain (it was unchanged with retrieval on). No OCR
+  (the offline `HashingEmbedder` matches words, not meaning); the scripted DemoShop exam's agents
+  do not read passages, so it cannot show a gain: with retrieval on it was unchanged (73/73 cases
+  the same outcome), also with a metric handbook, an owners-only note and a prompt-injection
+  document seeded into the demo org (57 of 73 receipts referenced document chunks; the
+  owners-only chunk never reached the analyst). A live run is needed to measure the benefit. No OCR
   (scanned PDFs fail with a reason). Documents are org-wide, not per database. The ACL is by org
   role or user id; the UI sets roles only (user ids through the API). The in-memory index holds
   each org's vectors in each server process (fine for thousands of chunks; use pgvector beyond).
