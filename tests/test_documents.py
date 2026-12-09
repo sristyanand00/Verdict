@@ -715,3 +715,26 @@ def test_reindex_script_rebuilds_the_pgvector_table_for_a_new_dimension(pg_store
         hits = new.search(Principal(org_id=a["org_id"], user_id=a["id"], roles=frozenset({"owner"})),
                           "net revenue delivered", 3)
     assert [h.title for h in hits] == ["handbook"]
+
+
+def test_an_existing_pgvector_table_is_used_without_ddl_and_a_wrong_size_is_refused(pg_store, monkeypatch):
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+    from verdict.store import vectors
+
+    test_db = conninfo_to_dict(pg_store.dsn)["dbname"]
+    with psycopg.connect(make_conninfo(ADMIN_DSN, dbname=test_db), autocommit=True) as admin:
+        try:
+            admin.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        except psycopg.Error:
+            pytest.skip("pgvector is not installed on this PostgreSQL server")
+    assert _pg_service(pg_store, "pgvector").backend == "pgvector"       # creates the 64-dimension table
+
+    def no_ddl(self):
+        raise AssertionError("a runtime role cannot alter the schema")
+
+    monkeypatch.setattr(vectors.PgVectorStore, "ensure_schema", no_ddl)
+    assert _pg_service(pg_store, "auto").backend == "pgvector"            # used as it is, no DDL
+    other = DocumentService(pg_store, HashingEmbedder(dim=32), "hashing-32", settings=SETTINGS, backend="auto")
+    assert other.backend == "memory"                                      # another model's table: fall back
+    with pytest.raises(DocumentError, match="reindex_documents"):
+        DocumentService(pg_store, HashingEmbedder(dim=32), "hashing-32", settings=SETTINGS, backend="pgvector")

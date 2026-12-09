@@ -455,15 +455,26 @@ class DocumentService:
         try:
             with use_scope(SYSTEM), self.store._read() as con:
                 has = con.execute("SELECT 1 AS x FROM pg_extension WHERE extname = 'vector'").fetchone()
+                table = con.execute(
+                    "SELECT a.atttypmod AS dim FROM pg_attribute a WHERE a.attrelid = to_regclass('knowledge_chunks')"
+                    " AND a.attname = 'embedding'").fetchone()
             if has is None:
                 raise DocumentError("the vector extension is not installed", 503)
             pg = PgVectorStore(self.store, self.embedder.dim)
-            with use_scope(SYSTEM):
-                pg.ensure_schema()
+            if table is None:            # first use: create it (needs the role that owns the tables)
+                with use_scope(SYSTEM):
+                    pg.ensure_schema()
+            elif int(table["dim"]) != self.embedder.dim:
+                # Another model's table: run scripts/reindex_documents.py (as the table owner).
+                raise DocumentError(f"knowledge_chunks has {table['dim']} dimensions, the embedder "
+                                    f"{self.embedder.dim}; run scripts/reindex_documents.py", 503)
+            # An existing table of the right size is used as it is: a DML-only runtime role
+            # (VERDICT_APP_DB_MIGRATE=off) can read and write it but not alter it.
         except Exception as e:  # noqa: BLE001  (auto falls back to the in-memory index; pgvector forced fails)
             if wanted == "pgvector":
-                raise DocumentError(f"pgvector is not usable: {type(e).__name__}", 503) from None
-            log.info("document search uses the in-memory index (pgvector not usable: %s)", type(e).__name__)
+                why = str(e) if isinstance(e, DocumentError) else type(e).__name__
+                raise DocumentError(f"pgvector is not usable: {why}", 503) from None
+            log.warning("document search uses the in-memory index (pgvector not usable: %s)", e)
             return "memory"
         self._pg = pg
         return "pgvector"
