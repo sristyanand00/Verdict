@@ -28,11 +28,15 @@ MANAGE_MEMBERS = "manage_members"
 MANAGE_POLICIES = "manage_policies"
 MANAGE_KEYS = "manage_keys"
 RUN_EVALUATIONS = "run_evaluations"
+APPROVE_PROFILE = "approve_profile"
+MANAGE_PROFILES = "manage_profiles"
+MANAGE_CONNECTIONS = "manage_connections"
+READ_AUDIT = "read_audit"
 
 _VIEWER = frozenset({READ})
 _ANALYST = _VIEWER | {ASK, VERIFY, UPLOAD, DRAFT_CONTRACT}
-_APPROVER = _ANALYST | {APPROVE_CONTRACT, RESOLVE_REVIEW, RUN_EVALUATIONS}
-_OWNER = _APPROVER | {MANAGE_MEMBERS, MANAGE_POLICIES, MANAGE_KEYS}
+_APPROVER = _ANALYST | {APPROVE_CONTRACT, RESOLVE_REVIEW, RUN_EVALUATIONS, APPROVE_PROFILE, READ_AUDIT}
+_OWNER = _APPROVER | {MANAGE_MEMBERS, MANAGE_POLICIES, MANAGE_KEYS, MANAGE_PROFILES, MANAGE_CONNECTIONS}
 
 PERMISSIONS: dict[str, frozenset[str]] = {
     "viewer": _VIEWER, "analyst": _ANALYST, "approver": _APPROVER, "owner": _OWNER,
@@ -50,7 +54,8 @@ def org_role(user: dict) -> str:
 
 #: What an API key may never do, whatever its role: approvals need a person, so a
 #: key cannot stand in for a second approver (four eyes) or approve its own work.
-PEOPLE_ONLY = frozenset({APPROVE_CONTRACT, RESOLVE_REVIEW, MANAGE_MEMBERS, MANAGE_POLICIES, MANAGE_KEYS})
+PEOPLE_ONLY = frozenset({APPROVE_CONTRACT, RESOLVE_REVIEW, MANAGE_MEMBERS, MANAGE_POLICIES, MANAGE_KEYS,
+                         APPROVE_PROFILE, MANAGE_PROFILES, MANAGE_CONNECTIONS})
 
 
 def can(user: dict | None, permission: str) -> bool:

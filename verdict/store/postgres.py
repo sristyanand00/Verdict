@@ -244,6 +244,14 @@ class PostgresStore(Store):
         with self._session(commit=True, lock=True) as con:
             yield con
 
+    def _allow_audit_purge(self, con: Any) -> None:
+        con.execute("SELECT set_config('app.audit_purge', 'on', true)")   # this transaction only
+
+    def pending_migrations(self) -> list[str]:
+        from verdict.store.migrate import pending_postgres
+
+        return pending_postgres(self.dsn)
+
     def size_bytes(self) -> int:
         row = self._one("SELECT pg_database_size(current_database()) AS n")
         return int(row["n"]) if row else 0
