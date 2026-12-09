@@ -342,6 +342,37 @@ export type KnownNumber = {
 
 export type Knowledge = { meanings: Meaning[]; examples: Example[]; known_numbers: KnownNumber[] }
 
+// Company documents for retrieval (GET /api/knowledge/documents). Org-wide, not per database.
+export type DocumentStatus = 'processing' | 'ready' | 'failed'
+export type KnowledgeDocument = {
+  id: string
+  title: string
+  filename: string
+  kind: 'pdf' | 'markdown' | 'text'
+  size_bytes: number
+  pages: number | null
+  status: DocumentStatus
+  error: string | null
+  chunk_count: number
+  embed_model: string | null
+  embed_dim: number | null
+  created_at: string
+  updated_at: string
+  needs_reindex: boolean
+  access: 'org' | 'restricted'
+  // only for approvers and owners
+  allowed_roles?: OrgRole[]
+  allowed_user_ids?: string[]
+}
+export type DocumentList = {
+  documents: KnowledgeDocument[]
+  can_manage: boolean
+  embedding_model: string
+  vector_store: 'memory' | 'pgvector'
+  limits: { max_mb: number; max_pages: number; types: string[] }
+}
+export type DocumentAcl = { allowed_roles: OrgRole[]; allowed_user_ids: string[] }
+
 export type AskEvent = { actor: 'verdict' | 'analyst'; action: string; detail: string | null; created_at: string }
 
 export type MonitorCadence = 'manual' | 'hourly' | 'daily' | 'weekly'

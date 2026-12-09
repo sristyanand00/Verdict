@@ -33,6 +33,9 @@ import type {
   EvaluationSuite,
   HealthStatus,
   Knowledge,
+  KnowledgeDocument,
+  DocumentAcl,
+  DocumentList,
   LedgerEntry,
   Me,
   Meaning,
@@ -350,6 +353,19 @@ export const api = {
     post<Meaning>('/knowledge/meanings', { database_id: databaseId, ...m }),
   deleteKnowledge: (kind: 'meanings' | 'examples' | 'known', id: string) =>
     del<{ ok: true }>(`/knowledge/${kind}/${q(id)}`),
+  // company documents (org-wide): upload is processed in the background; poll the list for status
+  documents: (signal?: AbortSignal) => get<DocumentList>('/knowledge/documents', signal),
+  uploadDocument(file: File, opts: { title?: string } & Partial<DocumentAcl> = {}, signal?: AbortSignal): Promise<KnowledgeDocument> {
+    const form = new FormData()
+    form.append('file', file)
+    if (opts.title) form.append('title', opts.title)
+    if (opts.allowed_roles?.length) form.append('allowed_roles', opts.allowed_roles.join(','))
+    if (opts.allowed_user_ids?.length) form.append('allowed_user_ids', opts.allowed_user_ids.join(','))
+    return request<KnowledgeDocument>('/knowledge/documents', { method: 'POST', body: form, signal }, false)
+  },
+  setDocumentAcl: (id: string, acl: DocumentAcl) =>
+    request<KnowledgeDocument>(`/knowledge/documents/${q(id)}`, { method: 'PATCH', body: JSON.stringify(acl) }),
+  deleteDocument: (id: string) => del<{ ok: true; id: string; chunks_removed: number }>(`/knowledge/documents/${q(id)}`),
   recheckKnown: (id: string, signal?: AbortSignal) =>
     post<{ ok: boolean; changed: boolean; saved_value: unknown; value_now: unknown; result: SqlRunResult }>(
       `/knowledge/known/${q(id)}/recheck`,
