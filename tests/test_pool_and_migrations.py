@@ -138,19 +138,21 @@ def test_pool_settings_are_validated(pg_dsn):
 # -- migrations: PostgreSQL ---------------------------------------------------------
 
 def test_migrations_apply_once_and_are_recorded(pg_dsn):
-    assert migrate.pending_postgres(pg_dsn) == ["0001"]
-    assert migrate.migrate_postgres(pg_dsn) == ["0001"]
+    every = [m.version for m in migrate.postgres_migrations()]
+    assert every[:2] == ["0001", "0002"]
+    assert migrate.pending_postgres(pg_dsn) == every
+    assert migrate.migrate_postgres(pg_dsn) == every
     assert migrate.migrate_postgres(pg_dsn) == []
     assert migrate.pending_postgres(pg_dsn) == []
     with psycopg.connect(pg_dsn) as raw:
-        rows = raw.execute("SELECT version, name, checksum FROM schema_migrations").fetchall()
-    assert rows == [("0001", "baseline", migrate.postgres_migrations()[0].checksum)]
+        rows = raw.execute("SELECT version, name, checksum FROM schema_migrations ORDER BY version").fetchall()
+    assert rows == [(m.version, m.name, m.checksum) for m in migrate.postgres_migrations()]
 
 
 def test_two_migrators_at_once_apply_each_migration_once(pg_dsn):
     with ThreadPoolExecutor(2) as pool:
         results = list(pool.map(lambda _: migrate.migrate_postgres(pg_dsn), range(2)))
-    assert sorted(results) == [[], ["0001"]]
+    assert sorted(results) == [[], [m.version for m in migrate.postgres_migrations()]]
 
 
 def test_an_applied_migration_that_changed_is_refused(pg_dsn):
@@ -178,7 +180,8 @@ def test_migrate_as_owner_then_run_as_a_dml_only_role(pg_dsn):
         with use_scope(SYSTEM):
             assert store.create_user("Ana", "ana@x", "h")["org_id"]
         with psycopg.connect(runtime) as raw:
-            assert raw.execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == 1
+            assert raw.execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == len(
+                migrate.postgres_migrations())
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 raw.execute("INSERT INTO schema_migrations VALUES ('9999', 'x', 'x', 'x')")
         with psycopg.connect(runtime) as raw, pytest.raises(psycopg.errors.InsufficientPrivilege):
@@ -219,7 +222,8 @@ def test_sqlite_migrations_run_once(tmp_path):
     Store(p)
     Store(p)
     with sqlite3.connect(p) as con:
-        assert con.execute("SELECT version, name FROM schema_migrations").fetchall() == [("0001", "baseline")]
+        assert con.execute("SELECT version, name FROM schema_migrations ORDER BY version").fetchall() == [
+            (v, n) for v, n, _ in migrate.SQLITE_MIGRATIONS]
     assert migrate.main(["--url", f"sqlite:///{p}", "--status"]) == 0
 
 

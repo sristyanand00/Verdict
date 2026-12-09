@@ -1,0 +1,227 @@
+# Verdict architecture
+
+How the system works end to end, what each part guarantees, and, requirement by requirement,
+what is implemented, what is tested, and what is not. Code paths are relative to the repository.
+
+## 1. One question, end to end
+
+```
+POST /api/ask  or  POST /v1/verify (another agent's candidate)
+  │  auth (session or API key) → org scope (verdict/store/scope.py) → RBAC (verdict/rbac.py)
+  ▼
+trustflow.run_trust                                             verdict/api/trustflow.py
+  ├─ context: tables the org's data policy lets this role read, approved contracts,
+  │           approved knowledge as delimited passages (if the profile enables retrieval)
+  ├─ roster: which model plays each role (org profile → deployment → request)   agents/roster.py
+  ▼
+run_pipeline                                                    verdict/agents/pipeline.py
+  ├─ Agent 1 analyst ─────────┐   concurrently, separate providers and contexts
+  ├─ Agent 2 challenger view ─┘   (Agent 2 never sees Agent 1's output before its own reading)
+  ├─ Agent 2 review: compares its reading with Agent 1's plan
+  ├─ trust engine on the analyst's SQL                          verdict/trust/
+  │     policy (read-only, tables, columns, joins, bounds) → semantics (contract formula,
+  │     required filters, dimensions) → restricted run (connector, timeout, row cap)
+  │     → invariants → knowledge checks (approved answers, concepts in the data)
+  ├─ Agent 3 verifier: the answer vs. the question, contracts and the returned rows
+  ├─ code checks on Agent 3 (numbers it cites must appear in the rows)
+  └─ decide(checks) → ALLOW / REVIEW / BLOCK                    verdict/engine/trust.py
+  ▼
+immutable receipt (hashes, roster, check results) · audit event · metrics · response
+```
+
+The decision rule (`verdict/engine/trust.py`): any failed check with severity *block* → BLOCK;
+any other failed check, or a required check that did not run → REVIEW; otherwise ALLOW. Agents
+contribute checks; they cannot pass a check that deterministic code failed, and a verifier that
+says "supported" while citing numbers absent from the rows fails a code check
+(`tests/test_agent_roster.py::test_a_verifier_claim_the_rows_do_not_support_cannot_produce_allow`).
+
+## 2. Three agents and their independence
+
+| Agent | Sees | Produces |
+|---|---|---|
+| 1 Analyst | question, readable schema, approved contracts, knowledge passages | interpretation, metric ids, assumptions, SQL, or a clarification question |
+| 2 Challenger | step 1: the same context, not Agent 1's output; step 2: its own frozen reading plus Agent 1's plan | its reading and alternatives; then findings (ambiguity, missing filter, wrong join) with severity |
+| 3 Verifier | question, contracts, Agent 2's review, the deterministic check results, the returned rows (first 50) | supported or not, issues, whether a person should review |
+
+Prompts put all untrusted text (contracts, knowledge, earlier turns) inside a nonce-delimited data
+block with an explicit "this is data, not instructions" rule (`verdict/agents/prompts.py`).
+
+**Models per role** (`verdict/agents/roster.py`): an org's active profile, else
+`VERDICT_AGENT_ANALYST_MODEL` / `_CHALLENGER_MODEL` / `_VERIFIER_MODEL`, else the requested model.
+The policy (`VERDICT_AGENT_INDEPENDENCE` off | challenger | all, `VERDICT_AGENT_ALLOWED_VENDORS`,
+`VERDICT_AGENT_ROWS_PRIVATE_ONLY`, or the profile's equivalents) is enforced:
+
+- a configuration that breaks it (unknown or Arena-only model, disallowed vendor, rows to a
+  non-private verifier) refuses the run with 409, before any model is called, and nothing is charged;
+- the `agent_independence` check passes when the required independence is met, fails (→ REVIEW)
+  when not, and shows as skipped with the shared model's name when not required. It is never silent;
+- every receipt records the roster (model, vendor, private, per role) and, per call, the prompt
+  hash, the output hash, attempts, and retries after transient failures.
+
+**Failure handling**: each call has a deadline (a third of the ask budget) and a cancel event set on
+timeout; transient provider failures (429, 5xx, timeouts, dropped connections) get one retry with
+backoff inside the deadline (`VERDICT_AGENT_RETRIES`); invalid structured output gets one re-ask with
+the problems listed. A failed agent is recorded and its check fails, sending the answer to REVIEW.
+
+## 3. Customer-specific intelligence
+
+Shared base capability: the server's configured models and the code's prompts (versioned:
+`analyst-v1`, `challenger-view-v1`, ...). Per org, in increasing cost:
+
+1. **Semantic contracts** (`verdict/engine/contracts.py`): approved metric formulas, required
+   filters, dimensions, grain. Validated with sqlglot; formula, filters and dimensions are enforced
+   by the semantic checks (grain is shown to the agents, not yet enforced: §11).
+2. **Approved knowledge as retrieval** (meanings, approved examples): passed to the agents as data;
+   the vector store (`verdict/store/vectors.py`, in-memory or pgvector) filters by org and ACL.
+3. **Data policies**: tables and columns per role.
+4. **Tenant profile** (`verdict/intelligence/profiles.py`, `/api/profiles`): model per agent role,
+   agent policy, retrieval on/off and size, and optionally a customer **adapter** (a fine-tuned or
+   LoRA model the customer serves and registers as a model).
+
+Profile lifecycle, every step audited: draft → evaluate (the benchmark runs with this profile's own
+roster) → approve (needs an evaluation of exactly this configuration on today's prompt versions,
+0 false ALLOW, 0 security violations, accuracy ≥ `VERDICT_PROFILE_MIN_ACCURACY`; four eyes when the
+org has two approvers) → activate. Rollback activates the previous approved version.
+
+An adapter can be attached only with a recorded training authorization naming an owner of the org
+(who, when, scope). **Verdict does not train on customer data.** Tenant-specific fine-tuning
+(data export, training, serving) is outside this codebase; the profile records which adapter is
+used and that its training was authorized. Use contracts and retrieval first: they are versioned,
+auditable and immediate; an adapter is worth it only when evaluation shows a gain.
+
+## 4. Enterprise data sources
+
+| Engine | Connector | Tested | Limits applied |
+|---|---|---|---|
+| SQLite / uploads | `verifier/pool.py` (separate process, authorizer) | yes | read-only URI, authorizer, process kill on timeout, row cap |
+| PostgreSQL | `connectors/postgres.py` (`dialect="postgres"` for connections) | **yes, end to end** on PostgreSQL 16 (`tests/test_connections.py`) | read-only filter, `SET TRANSACTION READ ONLY`, `statement_timeout`, row cap, TLS required for remote hosts |
+| Snowflake | `connectors/warehouse.py` | against a fake of the driver only | read-only filter (snowflake dialect), `STATEMENT_TIMEOUT_IN_SECONDS`, row cap |
+| BigQuery | `connectors/warehouse.py` (client library) | against a fake of the client only | read-only filter (bigquery dialect), `job_timeout_ms`, `maximum_bytes_billed`, row cap |
+| Databricks SQL | `connectors/warehouse.py` | against a fake of the driver only | read-only filter (databricks dialect), `STATEMENT_TIMEOUT`, socket timeout, row cap |
+
+A connection (`/api/connections`) belongs to one org: its settings are validated per engine,
+encrypted with `VERDICT_SECRET_KEY` (Fernet; old keys accepted for rotation) and decrypted only when a
+connector is built; they are never returned, logged or audited. Its members see it in the database
+list and ask on it through the full trust flow; the agents and the trust engine work in the
+connection's dialect. Schema discovery is cached per (org, connection) for five minutes.
+
+The customer's database role is the real control: give Verdict a role that can only read. Before
+analysts use a connection, set its data policy (`PUT /api/databases/{id}/policy`).
+Adding an engine: a settings model and a connector with `execute`, `profile`, `describe_schema`,
+registered in `connectors/registry.py`.
+
+## 5. Tenant isolation and security
+
+Isolation is enforced twice. Application checks: every route resolves the caller's org and
+filters by it (uploads, asks, contracts, receipts, profiles, connections, audit). Database: on
+PostgreSQL every tenant table has FORCEd row-level security keyed on `app.current_org_id`, set
+transaction-locally from the request scope; pooled connections are reset before reuse; the app
+refuses to run as a superuser or BYPASSRLS role; production runs as a DML-only role. Caches are
+keyed by org (answer cache, schema cache); vector search filters by org and ACL.
+
+| Concern | Measure |
+|---|---|
+| Credentials at rest | Fernet encryption, key rotation; no key → connections cannot be stored |
+| In transit | TLS required for remote PostgreSQL connections; TLS termination for the API at the proxy (docs/DEPLOYMENT.md) |
+| Secrets in logs | credential redaction on every log record and agent error; audit details allow ids/counts only |
+| Prompt injection | untrusted text in a nonce-delimited data block; agents cannot override deterministic checks |
+| Audit | `audit_events`: configuration, approvals, members, keys, policies, connections, and one event per trust run (decision, database, rows, model per role); append-only on PostgreSQL (trigger), retention `VERDICT_AUDIT_RETENTION_DAYS` |
+| Receipts | immutable (trigger), hashes instead of content |
+| Authentication | passwords (bcrypt), sessions, API keys (hashed); RBAC owner ⊃ approver ⊃ analyst ⊃ viewer; people-only permissions for approvals |
+
+## 6. Contracts and governance
+
+Draft → approved, versioned per metric, four-eyes approval when the org has two approvers, validated
+against the schema at draft and again at approval, import/export (YAML/JSON), org-owned; drafts,
+imports and approvals are audited. Agents receive approved contracts only and cannot redefine them:
+the semantic checks compare the SQL with the approved formula and filters.
+
+## 7. Deployment models
+
+**Shared infrastructure, logical isolation** (default): one deployment serves many orgs; isolation
+is the application checks plus PostgreSQL RLS, separate credentials per connection, org-keyed caches.
+Cheapest; suitable when customers accept logical isolation.
+
+**Dedicated deployment per customer**: one stack per customer (`docker-compose.postgres.yml`, its
+own database, `VERDICT_SECRET_KEY`, model endpoints, and network). No shared process, database or
+key. Use for regulated customers or when model endpoints must stay in the customer's network
+(set `VERDICT_AGENT_ROWS_PRIVATE_ONLY=on` and private model servers).
+
+## 8. Operations
+
+`/health` (liveness), `/ready` (database, migrations, models, secrets), `/metrics` (requests,
+latency, trust decisions, agent calls and time per agent, database queries per engine, pool,
+audit failures), `X-Request-ID` on every response and in JSON logs. Migrations: `verdict-migrate`
+as the table owner; the API refuses to start with pending migrations when `VERDICT_APP_DB_MIGRATE=off`.
+The server refuses to start with an inconsistent agent configuration.
+
+**Backup and recovery.** Back up the app database (`pg_dump -Fc verdict`) and, separately and
+securely, `VERDICT_SECRET_KEY` (and old keys): without the key, stored connection settings cannot be
+decrypted and connections must be re-entered. Restore: `pg_restore` into an empty database as the
+owner, run `verdict-migrate`, start the API. Receipts and audit events restore as written (their
+triggers prevent edits). Test a restore before a pilot.
+
+## 9. Testing and evaluation
+
+Per area: `test_agents.py` (isolation, schemas), `test_agent_roster.py` (roles on different
+providers, challenger independence, verifier sees rows, unsupported claims, policy refusals,
+retries), `test_trust_engine.py`, `test_mutations.py`, `test_contracts.py`, `test_profiles.py`,
+`test_connections.py`, `test_tenancy.py`, `test_store_postgres.py`, `test_pool_and_migrations.py`,
+`test_audit_and_ops.py`, `test_observability.py`, `test_verify_and_org.py`.
+
+The benchmark (`verdict/eval/benchmark.py`) reports accuracy, false ALLOW, false BLOCK, review rate,
+semantic accuracy, security violations, latency and cost, and agent-level measures: challenger
+detection rate, evidence-verification accuracy, shared-error rate (both agents miss), pipeline
+reliability. Offline it runs with scripted agents, so the agent measures describe the scripts.
+Meaningful agent numbers need a live run with the customer's profile.
+
+## 10. Requirement status
+
+| Requirement | Status | Where |
+|---|---|---|
+| Three agents, independent contexts, concurrent | done | `agents/pipeline.py` |
+| Per-agent model/vendor, no silent same-model default | done (configurable; recorded; enforceable) | `agents/roster.py` |
+| Timeouts, retries, cancellation, structured errors | done | `pipeline._bounded`, `provider.RetryingProvider`, `structured` |
+| Agent outputs recorded for audit | done (hashes in receipts; full outputs in the ask record) | `trust/receipts.py`, `present.py` |
+| Disagreement / missing evidence → REVIEW/BLOCK | done | `agent_checks`, `decide` |
+| Customer intelligence: contracts, retrieval, profiles, adapters, versions, gate, rollback | done; tenant fine-tuning pipeline not in scope | `intelligence/profiles.py` |
+| Training only with authorization | enforced for adapters; Verdict itself never trains | `routes/profiles.py` |
+| PostgreSQL in the full flow | done, tested end to end | `connectors/postgres.py`, `routes/connections.py` |
+| Snowflake, BigQuery, Databricks | adapters done, **not tested against live services** | `connectors/warehouse.py` |
+| Tenant credentials, read-only, limits, dialect validation | done | `secretbox.py`, `registry.py`, `safety.read_only_problem` |
+| Deterministic checks: SQL policy, permissions, formula and aggregation, required filters, dimensions, invariants, evidence consistency | done | `verdict/trust/` |
+| Grain validation (join fan-out against the metric's grain) | **not enforced**: grain is recorded in contracts and shown to the agents | §11 |
+| RLS, RBAC, audit log, retention, prompt-injection guards | done | `store/`, `rbac.py`, `audit_log.py` |
+| SSO / OIDC | **not done** | §11 |
+| Encryption at rest of the whole database | infrastructure (disk/volume encryption); credentials encrypted in-app | §5 |
+| Docker, migrations, readiness, metrics, config validation | done | `docker-compose.postgres.yml`, `migrate.py`, `readiness.py` |
+| Evidence that independence improves accuracy | **not measured yet** | §9 |
+
+## 11. Remaining gaps
+
+- **SSO/OIDC**: needs an identity-provider integration (OIDC code flow, org mapping, JIT
+  provisioning); not started.
+- **Live warehouse validation**: Snowflake, BigQuery and Databricks need a run against real
+  read-only accounts (the connection test endpoint does this) and dialect-specific tuning of the
+  trust policy's function allowlist, which today may refuse some warehouse functions (fail-closed: REVIEW/BLOCK).
+- **Grain validation**: a deterministic check that a query's joins do not multiply rows relative to
+  the contract's grain needs primary-key metadata per table (available from SQLite profiling and
+  `information_schema` on the warehouses) and a mapping from grain to table; not implemented.
+  Today the agents see the grain and the challenger is asked to flag joins that multiply rows.
+- **Row-level permissions inside customer databases** are delegated to the customer's role or RLS.
+- **Measured benefit of agent independence**: run the benchmark and real-question evaluations with
+  live, different-vendor rosters.
+- **Tenant fine-tuning pipeline** (data export with consent, training, evaluation, serving) is
+  outside this codebase; profiles only reference authorized adapters.
+- **Frontend** does not yet have screens for profiles, connections or the audit log (API only).
+- **From the security review, not yet done** (each bounded, none a tenant-isolation hole):
+  - An abandoned SSE stream or an outer ask timeout does not cancel running agent threads (each
+    still stops at its own deadline); thread a cancel event from `/api/ask` into `run_pipeline`.
+  - `/api/ask` checks that the requested model can build a writer before resolving the profile's
+    roster, so an unavailable requested model can 503 an org whose profile uses other models.
+  - Contract formulas and approved joins are parsed in sqlglot's generic dialect, so
+    dialect-specific syntax in a contract (Postgres `::`, BigQuery backticks) can be refused.
+  - SQLite `audit_events` block updates but not deletes (PostgreSQL blocks both outside the purge).
+  - On PostgreSQL the retention purge flag can be set by the app's own role; a separate retention
+    role (or a SECURITY DEFINER purge function) would separate them.
+  - A caller-supplied `X-Request-ID` is kept for correlation; it is not proof of anything.

@@ -497,6 +497,49 @@ A data policy (`verdict/trust/policy.py`):
 
 `roles` empty means every member; `restricted_columns` lists who may read a column (an empty list: nobody). Table and column names are compared case-blind and may appear once. With no `approved_joins`, the database's known relationships are used. Saving a policy makes cached answers on that database stale.
 
+## Agent roster (which model plays each role)
+
+Every ask, verify and agents run resolves a model per role: the org's active profile, else the
+deployment settings (`VERDICT_AGENT_*_MODEL`), else the requested model. The response's checks
+include `agent_independence` (pass, fail → REVIEW, or off when the policy does not require it, naming
+the shared model). The receipt's `payload.agent_roster` is `{source, independence, roles: {analyst,
+challenger, verifier: {model, vendor, private}}}`, and each `payload.agents[]` entry has
+`output_sha256` and `transient_retries`. A configuration that breaks the policy (disallowed vendor,
+non-private verifier when rows must stay private, unknown model) is refused with **409** before any
+model is called; nothing is charged.
+
+## Tenant intelligence profiles
+
+| Method and path | Who | Does |
+|---|---|---|
+| `GET /api/profiles` | members | `{profiles: [...], prompt_versions}`; each profile has `version, status (draft/approved/active/retired), config, config_sha256, evaluation_summary, gate: [reasons it may not be approved yet]` |
+| `POST /api/profiles` | owner | `{config, notes?}` → a new draft. `config`: `{agents: {analyst?, challenger?, verifier?: model_id}, independence: off/challenger/all, allowed_vendors?: [..], rows_to_private_models_only?, retrieval?: {enabled, max_passages}, adapter?: {model_id, base_model, training_run, dataset_sha256, training_authorization: {authorized_by (an owner), authorized_at, scope}}}`. 422 with the reason when invalid |
+| `POST /api/profiles/{id}/evaluate` | approver, owner | runs the benchmark with the profile's own roster; records the result on the draft |
+| `POST /api/profiles/{id}/approve` | approver, owner | 409 unless the evaluation is of this exact config on today's prompt versions with 0 false ALLOW, 0 security violations and accuracy ≥ `VERDICT_PROFILE_MIN_ACCURACY`; 403 for the drafter when the org has two approvers |
+| `POST /api/profiles/{id}/activate` | owner | makes an approved profile active (the previous active one goes back to approved) |
+| `POST /api/profiles/rollback` | owner | activates the newest approved version older than the active one |
+
+## Tenant connections
+
+| Method and path | Who | Does |
+|---|---|---|
+| `GET /api/connections` | members | `[{id, name, engine, created_by, created_at, last_tested_at, last_test_ok}]`. Settings are never returned |
+| `POST /api/connections` | owner | `{name, engine: postgres/snowflake/bigquery/databricks, settings}`; settings validated, then encrypted. 503 without `VERDICT_SECRET_KEY`; 422 for missing or unsafe settings (e.g. a remote PostgreSQL without TLS); 409 for a duplicate name |
+| `POST /api/connections/{id}/test` | owner | connects, runs `SELECT 1`, discovers the schema: `{ok, tables, error}` (credentials removed from errors) |
+| `DELETE /api/connections/{id}` | owner | removes it |
+
+A connection appears in `GET /api/databases` for its org (`source: "connection"`) and works with
+`/api/ask`, `/v1/verify`, schema, profile and data-policy routes like any database; queries run
+read-only through its connector in its own dialect. Another org gets 404.
+
+## Audit log
+
+`GET /api/audit?limit=100&action=profile.` (approvers and owners; the org's own events, newest first):
+`{events: [{id, actor, action, target, detail, request_id, at}]}`. Actions: `trust.run` (decision,
+database, rows, elapsed, model per role), `profile.*`, `connection.*`, `contract.draft|import|approve`,
+`receipt.approve|reject`, `member.add|change`, `apikey.create|revoke`, `policy.update`. `detail` holds
+ids, counts and outcomes only. `action` must be letters and dots (422 otherwise).
+
 ## Evaluations (Model Performance)
 
 | Method and path | Who | Returns |
@@ -535,6 +578,7 @@ The default model ids are `qwen` (vLLM or Ollama) and `gemini`. A setup can list
 | `GET /api/arena/{key}` | Provider only. The cached 4-model answers for one question, from `results/arena.json` |
 | `GET /api/health` | `{ok, app_db, app_db_engine, databases: {id: available}, models: {id: reachable}, trust_rules, results_ready}`. `databases` lists only the preloaded ones. |
 | `GET /health` | No login. `{status: "ok" \| "degraded", database: "ok" \| "down", trust_rules}`; 503 when the app database is down. For load balancers. |
+| `GET /ready` | No login. `{ready, checks: {database, migrations, models, secrets}}`; 503 unless every check passes. For orchestrator readiness probes. |
 | `GET /metrics` | Prometheus text format (no login unless `VERDICT_METRICS_TOKEN` is set, then `Authorization: Bearer <token>`; 404 when `VERDICT_METRICS=off`). Counters `verdict_http_requests_total{method,route,status}`, `verdict_trust_decisions_total{decision}`, `verdict_agent_calls_total{agent,outcome}`; histogram `verdict_http_request_duration_seconds{route}`; gauges `verdict_db_pool_*` (PostgreSQL). `route` is the route template, never a path with ids. |
 
 ## Live Model Arena

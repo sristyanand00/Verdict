@@ -1,116 +1,106 @@
 # Verdict
 
 **The trust layer for AI-generated analytics.** An analyst asks a data question in plain English.
-Verdict's own model writes the SQL 8 times, runs every attempt read-only in a sandbox, groups the
-attempts that return the same result, and labels the answer **Trusted**, **Review** or **Reject**,
-with the reasons and a receipt of the checks that ran.
+Three AI agents work on it with separate contexts: an analyst writes the plan and SQL, an
+independent challenger reads the question on its own before comparing, and an evidence verifier
+checks the final answer against the rows the database returned. A deterministic trust engine,
+not the agents, then decides **ALLOW**, **REVIEW** or **BLOCK** from policy, permission, semantic,
+execution, invariant and agent evidence, and stores an immutable receipt of every check.
 
-The short, current picture of the whole project is in [docs/PROJECT-CONTEXT.md](docs/PROJECT-CONTEXT.md).
+Architecture, the requirement-by-requirement status and the honest gaps are in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Deployment: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+API: [docs/API.md](docs/API.md).
 
 ## The problem
 
 A wrong SQL answer does not look wrong. A query that misses a join or filters on the wrong value
-returns a plausible number with no error and no warning. Verdict tries to say, for each answer,
-how far it can be trusted, and to send the doubtful ones to a person instead of guessing.
+returns a plausible number with no error and no warning. Verdict says, for each answer, whether it
+may be released, needs a person, or must be refused, and shows why.
 
 ## What exists
 
-| Part | State |
-|---|---|
-| SQL sandbox (`verdict/verifier`): read-only SQLite, authorizer, process kill on timeout, result comparison | Done, tested |
-| Trust engine (`verdict/engine`): 8 attempts, grouping by result, two-meanings split, sanity checks, Trusted / Review / Reject | Done, tested |
-| API (`verdict/api`) and web app (`frontend/`): Ask, receipt, review queue, knowledge, Model Arena, accounts and credits, admin page | Done |
-| Model: Qwen2.5-Coder-1.5B fine-tuned on BIRD (LoRA SFT, then GRPO), served by Ollama on a laptop | Done |
-| Trust run: does Trusted predict correctness on the served model? | First run done (30 Nov 2026); see below |
+| Part | Where | State |
+|---|---|---|
+| Three agents with per-role models, vendor policy, timeouts, retries, cancellation | `verdict/agents/` | Done, tested with scripted models; live models configurable |
+| Deterministic trust engine: SQL policy, permissions, semantic contracts, invariants, ALLOW/REVIEW/BLOCK | `verdict/trust/`, `verdict/engine/trust.py` | Done, tested, mutation suite |
+| Semantic contracts: drafts, versions, four-eyes approval, import/export | `verdict/engine/contracts.py`, `/api/contracts` | Done, tested |
+| Tenant intelligence profiles: agents per role, policy, retrieval, adapters; evaluated before approval; rollback | `verdict/intelligence/`, `/api/profiles` | Done, tested |
+| Tenant data sources: PostgreSQL (tested end to end), Snowflake, BigQuery, Databricks (adapters tested against driver fakes only) | `verdict/connectors/`, `/api/connections` | See [ARCHITECTURE.md](docs/ARCHITECTURE.md#4-enterprise-data-sources) |
+| Multi-tenancy: orgs, RBAC, PostgreSQL row-level security, encrypted credentials, audit log, retention | `verdict/store/`, `verdict/rbac.py` | Done, tested on SQLite and PostgreSQL 16 |
+| External verification API for other agents and apps | `POST /v1/verify` | Done, tested |
+| Operations: migrations, pooled connections, `/health`, `/ready`, `/metrics`, request ids, Docker | `verdict/store/migrate.py`, `verdict/api/` | Done; image smoke test runs in CI |
+| Web app: Ask, Trust Center, Contracts, Performance, Organization | `frontend/` | Done |
+| Fine-tuned model: Qwen2.5-Coder-1.5B (LoRA SFT, then GRPO) | `verdict/train/` (optional extra) | Done; research results below |
 
 ## Measured results
 
-All on BIRD dev with the project's scorer (`compare_results_v1`: rows compared as a multiset, so
-duplicate rows count). BIRD's official scorer compares sets and gives about 3 points more.
+**What the current system has been measured on.** The offline benchmark (`python -m
+verdict.eval.benchmark`: 31 cases on a synthetic shop database with scripted agents) and the mutation
+suite (29 injected defects) show the deterministic engine's behaviour: 100% expected decisions,
+0 false ALLOW, 100% of mutants detected. With scripted agents the agent-level metrics only reflect
+the scripts (challenger detection 18%, shared-error rate 69%), and every decision there was made by
+the deterministic checks. **No measurement yet shows that independent agents improve accuracy**;
+that needs live models on real questions (`POST /api/profiles/{id}/evaluate` or the live benchmark
+mode), and is the first thing to measure in a pilot.
 
-**Model accuracy**, one greedy answer per question, all 1,534 dev questions
-(the training write-up and raw evaluation files are kept in git history):
+**Research history (the retired agreement engine).** Before the three-agent design, Verdict wrote
+the SQL 8 times and trusted answers when attempts agreed. On BIRD dev with the project's scorer:
 
-| Model | Correct |
+| Model | Correct, one greedy answer, 1,534 questions |
 |---|---|
 | Qwen2.5-Coder-1.5B, not trained | 24.6% |
-| After SFT (SFT v2, the model the app serves) | 43.5% |
+| After SFT (SFT v2) | 43.5% |
 | After GRPO v1 / v2 | 44.3% / 44.7%: no significant gain over SFT (paired test, p = 0.13 for v2) |
 
-**Trust label** on 300 dev questions not used for any earlier decision, with the deployed model,
-the production prompt and 8 attempts each ([method](docs/TRUST-RUN.md),
-results in `results/trust_eval/kaggle_2026-11-30/`):
-
-- With the app's current rule (Trusted when at least 6 of 8 attempts agree, a hand-picked
-  threshold), Trusted answers were right **88 of 105 times: 84% (95% range 76% to 90%)**.
-- Our target for automatic trust is 85%. Fitted on one half and tested on the other, no agreement
-  threshold reached it, so the honest reading is: agreement is a useful signal, but not yet strong
-  enough to trust answers without a check.
-- Voting over the 8 attempts raised accuracy from 39% (one attempt) to 51% on the held-out half.
-
-**Benchmark audit:** 1,531 of 1,534 BIRD dev gold queries run (99.8%). This checks that they run,
-not that their answers are right.
-
-Negative and surprising results are reported alongside positive ones.
+On 300 held-out questions, answers the agreement rule labelled Trusted were right 88 of 105 times
+(84%, 95% range 76-90%), below the 85% target; no agreement threshold reached the target
+([method](docs/TRUST-RUN.md), `results/trust_eval/kaggle_2026-11-30/`). That result is why
+agreement voting was replaced; the old engine lives in `verdict/eval/legacy/` for these evaluations only.
 
 ## Known limits
 
-- Agreement is one model agreeing with itself. When the model makes the same mistake 8 times,
-  agreement cannot catch it. Next steps: re-checking candidates on modified copies of the database,
-  and a second, different model.
-- Trust was measured on a public benchmark. On a company's own data it needs to be measured again.
-- The Python analysis sandbox is risk reduction, not a security boundary ([SECURITY.md](SECURITY.md)).
+- Independence of the agents is configurable and recorded, but its benefit is not yet measured.
+- Snowflake, BigQuery and Databricks adapters have not run against the live services: run the
+  connection test with real, read-only credentials before relying on one.
+- Row-level filtering inside a customer's database is the customer role's job (or their RLS);
+  Verdict enforces table and column permissions and read-only execution on top.
+- No SSO/OIDC yet: accounts use passwords and API keys. See [ARCHITECTURE.md](docs/ARCHITECTURE.md#11-remaining-gaps).
+- The Python analysis sandbox is used only by the legacy engine and is risk reduction, not a
+  security boundary ([SECURITY.md](SECURITY.md)).
 
 ## Repository layout
 
 ```
-verdict/          Python package
-  verifier/         sandboxed execution, comparison, safety
-  engine/           the trust pipeline (prompt, attempts, grouping, checks, verdict)
-  api/              FastAPI server
-  store/            the app's own SQLite (data/app.db)
-  train/            SFT and GRPO (hand-written loops on transformers and PEFT)
-  eval/             evaluation: trust run, calibration, suites
-  audit/            benchmark gold-query audit
-  data/             BIRD loaders, schema
-  connectors/       DuckDB and PostgreSQL (read-only)
-frontend/         React + Tailwind web app
-scripts/          training, evaluation, trust run, utilities
-docs/             project context, training runbook and protocol, trust run, API, deployment
-tests/            pytest suite
-results/          run outputs
-datasets/         BIRD corpora (not committed)
+verdict/
+  agents/        analyst, challenger, verifier; providers, roster (model per role), prompts
+  trust/         deterministic checks: policy, semantics, invariants, restricted execution, receipts
+  engine/        trust decision, contracts, model writers, knowledge, schema and profiling
+  intelligence/  tenant profiles (agents, policy, retrieval, adapters), evaluation gate
+  connectors/    SQLite, DuckDB, PostgreSQL, Snowflake, BigQuery, Databricks; tenant registry
+  store/         app database (SQLite or PostgreSQL 16 + RLS), migrations, tenant scope
+  api/           FastAPI: routes, trust flow, audit log, observability, readiness
+  verifier/      sandboxed SQLite execution, read-only filter
+  eval/          benchmark, mutation suite, trust run; legacy/ = the retired agreement engine
+  train/         SFT and GRPO (optional extra, not in the image)
+frontend/        React + TypeScript web app
+docs/            architecture, API, deployment, trust run, load test
+docker/          PostgreSQL init (roles, pgvector)
+tests/           pytest suite (SQLite; PostgreSQL tests run when a server is available)
 ```
 
 ## Getting started
 
-Requires Python 3.11 or 3.12.
+Requires Python 3.11 or 3.12 and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-git clone https://github.com/sristyanand00/verdict.git
-cd verdict
-python -m venv .venv
-# Windows PowerShell: .\.venv\Scripts\Activate.ps1    macOS / Linux: source .venv/bin/activate
-pip install -e ".[app]"
-pip install pytest
-pytest -q
+make install        # uv sync (app, dev, duckdb, postgres) + npm ci
+make test           # pytest (PostgreSQL tests skip without a server; make pg-start runs one locally)
+make dev            # API on :8000 (SQLite data/app.db)
+make dev-web        # web app on :5173
 ```
 
-Run the app (details in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)):
-
-```bash
-ollama serve                                    # with the verdict-qwen model created
-uvicorn verdict.api.main:app --port 8000        # backend
-cd frontend && npm install && npm run dev       # web app
-```
-
-| Variable | Meaning | Default |
-|---|---|---|
-| `VERDICT_DATA_ROOT` | Where the BIRD corpora live | `<repo>/datasets` |
-| `VERDICT_RESULTS_ROOT` | Where run outputs are written | `<repo>/results` |
-| `VERDICT_QWEN_URL`, `VERDICT_QWEN_MODEL` | The model server and model name | `http://127.0.0.1:11434/v1`, `verdict-qwen` |
-
-Reproduce the trust run: `python scripts/trust_run.py all`.
+Production layout (PostgreSQL 16 + pgvector, migrations as the owner, API as a DML-only role):
+see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Every setting is listed there.
 
 ## Licence
 
@@ -118,6 +108,6 @@ See [`LICENSE`](LICENSE).
 
 ## Important disclaimer
 
-Verdict is a student research and decision-support prototype. It generates read-only queries
-for human inspection. It must not be connected to a production database or used to produce
-figures for real decisions without independent validation, governance and human oversight.
+Verdict is decision support. It runs read-only queries and refuses writes, but its decisions are
+only as good as the checks and evidence behind them. Connect it to production data only through a
+read-only role, with data policies set, and keep a person in the loop for REVIEW answers.

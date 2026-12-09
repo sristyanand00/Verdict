@@ -31,6 +31,17 @@ How Verdict runs in each of its three setups. The same code runs in all of them.
 | `VERDICT_LOG_LEVEL` | Log level | `INFO` |
 | `VERDICT_METRICS` | `off` removes `/metrics` | `on` |
 | `VERDICT_METRICS_TOKEN` | If set, `/metrics` needs `Authorization: Bearer <token>`. Set it, or block `/metrics` at the proxy, on a public server. | not set |
+| `VERDICT_AGENT_ANALYST_MODEL`, `VERDICT_AGENT_CHALLENGER_MODEL`, `VERDICT_AGENT_VERIFIER_MODEL` | Model id (from `/api/models`) per agent role, for orgs without an active profile. A role left unset uses the model the request asked for. The server will not start if one names an unknown model. | not set |
+| `VERDICT_AGENT_INDEPENDENCE` | `off`, `challenger` (Agent 2 on a different model from Agent 1) or `all` (three different models). When required and not met, answers go to REVIEW; the server will not start if the configured roster itself breaks it. | `off` |
+| `VERDICT_AGENT_ALLOWED_VENDORS` | Comma-separated vendors agents may use (`openai`, `google`, `groq`, `anthropic`, `self-hosted`, or a model's `vendor`). Empty allows any. A run that would use another vendor is refused (409). | empty |
+| `VERDICT_AGENT_ROWS_PRIVATE_ONLY` | `on`: the verifier (which sees result rows) must be a private model | `off` |
+| `VERDICT_AGENT_RETRIES` | Extra tries per agent call after a transient provider failure (429, 5xx, timeout) | `1` |
+| `VERDICT_PROFILE_MIN_ACCURACY` | Benchmark accuracy a tenant profile needs before it can be approved (also: 0 false ALLOW, 0 security violations) | `0.9` |
+| `VERDICT_SECRET_KEY` | Fernet key that encrypts tenant connection settings. Without it, connections cannot be added. **Back it up separately**: losing it makes stored connections unreadable. Generate: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` | not set |
+| `VERDICT_SECRET_KEYS_OLD` | Comma-separated earlier keys, still accepted for decryption during rotation | empty |
+| `VERDICT_CONNECTION_QUERY_TIMEOUT_S` | Per-query limit on tenant connections (warehouses) | `30` |
+| `VERDICT_ALLOW_PLAINTEXT_DB` | `on` allows a remote PostgreSQL connection without TLS (same private network only) | `off` |
+| `VERDICT_AUDIT_RETENTION_DAYS` | Audit events older than this are deleted by the background sweep (`VERDICT_MONITOR_LOOP=on`); `0` keeps them | `365` |
 | `VERDICT_POSTGRES_DSN` | Optional PostgreSQL DSN, offered as database `postgres` on `/api/sql/run` to the provider (admin) only. Use a role that can only read: `CREATE ROLE verdict_ro LOGIN PASSWORD '...'; GRANT CONNECT ON DATABASE analytics TO verdict_ro; GRANT USAGE ON SCHEMA public TO verdict_ro; GRANT SELECT ON ALL TABLES IN SCHEMA public TO verdict_ro;` (no superuser, no `pg_read_server_files`). The role is the real control; the query filter is a second wall. | not set |
 | `VERDICT_FRONTEND_DIST` | Optional path to built frontend static files (`dist`) | `frontend/dist` |
 | `VERDICT_CORS_ORIGINS` | Website addresses allowed to call the API, comma-separated, each exactly `http(s)://host[:port]`. `*` or a malformed entry stops the server at start. Same-origin use (the API serving the website) needs none. | `http://localhost:5173,http://127.0.0.1:5173` |
@@ -117,7 +128,16 @@ VERDICT_DB_PASSWORD=... VERDICT_RUNTIME_PASSWORD=... POSTGRES_PASSWORD=... \
 ### Operations
 
 - `GET /health`: no login; 200, or 503 when the app database is down. For load balancers.
-- `GET /metrics`: Prometheus text. HTTP requests by method, route template and status class; request-duration histogram; trust decisions (ALLOW/REVIEW/BLOCK); agent calls by outcome (ok/error/timeout); PostgreSQL pool gauges. No user, org, question or SQL in any label. Protect it with `VERDICT_METRICS_TOKEN` or at the proxy.
+- `GET /ready`: no login; 200 only when the app database answers, no migration is pending, a model is configured, and stored connection settings can be decrypted (`VERDICT_SECRET_KEY` set when connections exist); 503 otherwise, with one boolean per check. Point orchestrator readiness probes here and liveness probes at `/health`.
+- `GET /metrics`: Prometheus text. HTTP requests by method, route template and status class; request-duration histogram; trust decisions (ALLOW/REVIEW/BLOCK); agent calls by outcome (ok/error/timeout) and time per agent; customer-database queries and time per engine; audit-write failures; PostgreSQL pool gauges. No user, org, question or SQL in any label. Protect it with `VERDICT_METRICS_TOKEN` or at the proxy.
+- Startup validation: a server configured from the environment refuses to start when an agent model setting names an unknown model or the configured roster breaks its own independence or privacy policy.
+- Backup and recovery, and shared versus dedicated deployments: [ARCHITECTURE.md](ARCHITECTURE.md#7-deployment-models).
+
+### Tenant connections
+
+- Add with `POST /api/connections` (owner): `{"name", "engine": "postgres|snowflake|bigquery|databricks", "settings": {...}}`. Install the engine's driver extra in the image: `docker build --build-arg EXTRAS="app,postgres,snowflake" .` (`bigquery`, `databricks` likewise).
+- Settings per engine: postgres `{dsn}` (TLS required for remote hosts); snowflake `{account, user, password | private_key_pem, warehouse, database, schema, role?}`; bigquery `{project, dataset, service_account_json, location?, maximum_bytes_billed?}`; databricks `{server_hostname, http_path, access_token, catalog, schema}`.
+- Give each a database role or service account that can only read the tables Verdict should see; then `POST /api/connections/{id}/test` and set the data policy (`PUT /api/databases/{id}/policy`) before analysts use it.
 - Every response carries `X-Request-ID` (a valid one sent by the caller is kept) and `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`. JSON logs include the request id.
 
 ## 1. While building
