@@ -13,7 +13,7 @@ This page explains how the experiment is built, how to run it, and how to read i
    python scripts/trust_run.py all
    ```
 
-   On Kaggle (GPU, internet on, the dataset with `verdict-qwen.gguf` added as input), `scripts/kaggle_trust_run.py` does everything:
+   On Kaggle (GPU, internet on, the dataset with `verdict-qwen.gguf` added as input), the former `scripts/kaggle_trust_run.py` (in git history) did everything:
    - it checks the GGUF's sha256 against the laptop's served file;
    - it installs Ollama on the GPU and builds `verdict-qwen` with the export Modelfile;
    - it gets BIRD dev and checks that `dev.json` is the laptop's copy;
@@ -21,7 +21,7 @@ This page explains how the experiment is built, how to run it, and how to read i
 
    This runs the 300 questions (calibration half first), fits the thresholds on the calibration half, freezes them, and scores the test half. It can be stopped at any time. Run the same command again to continue.
 
-Step by step: `run`, then `fit`, then `test`. `apply` copies the frozen thresholds into `verdict/engine/thresholds.json`. It only works after `test`, so the applied numbers always have a tested result.
+Step by step: `run`, then `fit`, then `test`. `apply` copies the frozen thresholds into `verdict/eval/legacy/thresholds.json`. It only works after `test`, so the applied numbers always have a tested result.
 
 Measured speed on the laptop (CPU only, Ollama, 30 Nov 2026): about 85 to 140 s per question for 8 candidates, so roughly 9 hours for all 300.
 
@@ -45,7 +45,7 @@ If a resumed run finds any of these changed, it stops rather than mix two config
 
 ## One pipeline, not two
 
-Candidates come from the product's own `verdict.engine.ask.ask()`, called with the writer the API builds. The experiment never writes a prompt and never calls the model itself. The settings match the API's defaults:
+Candidates come from the agreement engine's `verdict.eval.legacy.ask.ask()` (the product before Phase 4), called with the writer the API builds. The experiment never writes a prompt and never calls the model itself. The settings match the API's defaults:
 
 - empty knowledge store;
 - no second model;

@@ -14,4 +14,18 @@ data/
 *.sqlite
 *.db
 *.gguf
-CHANGES.log
+# Local tool state and editor files: never in an image
+.DS_Store
+.claude/
+.serena/
+.ruff_cache/
+.mypy_cache/
+.github/
+# Training is an optional extra (pip install ".[train]"): the API never imports it,
+# and the image does not install torch, so the package and its scripts stay out.
+verdict/train/
+scripts/train_sft.py
+scripts/train_grpo.py
+scripts/evaluate.py
+scripts/export_model.py
+scripts/pass_rate.py

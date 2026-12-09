@@ -21,12 +21,12 @@
         {
           "set": "BIRD dev, all 1,534", "setting": "one greedy answer, 6000-char schema, 5 s query limit",
           "accuracy": 0.207, "correct": 318, "date": "not recorded in the protocol", "machine": "Kaggle T4",
-          "source": "docs/TRAINING_PROTOCOL.md section 9.7"
+          "source": "docs/TRAINING_PROTOCOL.md section 9.7 (in git history)"
         },
         {
           "set": "BIRD dev, all 1,534", "setting": "one greedy answer, training prompt, 12000-char schema, 30 s query limit",
           "accuracy": 0.246, "range": [0.226, 0.269], "ran": 0.549, "date": "2026-11-23", "machine": "college PC, RTX 3060",
-          "source": "docs/TRAINING_RUNBOOK.md section 10 (the log is on the college PC, not in the repo)"
+          "source": "docs/TRAINING_RUNBOOK.md section 10 (the log is on the college PC, not in the repo) (in git history)"
         }
       ]
     },
@@ -34,7 +34,7 @@
       "id": "sft_v1",
       "role": "first fine-tune; replaced by sft_v2",
       "made_by": "LoRA SFT on BIRD train from qwen-1.5b-base: r 16, alpha 32, dropout 0.05, 1 epoch, 577 steps of 16, lr 1e-4 with 20 warm-up steps and linear decay, 9,226 examples",
-      "source": "docs/TRAINING_PROTOCOL.md section 9.6",
+      "source": "docs/TRAINING_PROTOCOL.md section 9.6 (in git history)",
       "seed": "42 (SFTConfig default; source: verdict/train/sft.py at that date)",
       "code_version": "unknown",
       "prompt": "the training layout of verdict/train/data_prep.py at that date, 6000-char schema (now called qwen_v1 except for the schema limit)",
@@ -42,7 +42,7 @@
       "scores": [
         {
           "set": "BIRD dev, all 1,534", "setting": "one greedy answer, 6000-char schema, 5 s query limit",
-          "accuracy": 0.349, "correct": 535, "source": "docs/TRAINING_PROTOCOL.md section 9.7"
+          "accuracy": 0.349, "correct": 535, "source": "docs/TRAINING_PROTOCOL.md section 9.7 (in git history)"
         }
       ]
     },
@@ -50,7 +50,7 @@
       "id": "sft_v2",
       "role": "THE SERVED MODEL (verdict-qwen)",
       "made_by": "LoRA SFT on BIRD train from qwen-1.5b-base: r 16, alpha 32, 2 epochs, 1146 steps of 16, lr 1e-4, 12000-char schema, 200 questions held out (split seed 0); resumed at step 500",
-      "source": "docs/TRAINING_RUNBOOK.md sections 7 and 10",
+      "source": "docs/TRAINING_RUNBOOK.md sections 7 and 10 (in git history)",
       "seed": "42 (SFTConfig default; source: verdict/train/sft.py at that date)",
       "code_version": "unknown (not recorded)",
       "prompt": "qwen_v1 (recovered: verdict/train/data_prep.py at that date; tests/test_prompts.py pins it)",
@@ -67,12 +67,12 @@
           "set": "BIRD dev, all 1,534", "setting": "one greedy answer, qwen_v1, 12000-char schema, 30 s query limit, Hugging Face weights",
           "accuracy": 0.435, "range": [0.41, 0.46], "ran": 0.879, "date": "2026-11-24", "machine": "college PC, RTX 3060",
           "vs_base": "353 newly right, 64 newly wrong",
-          "source": "docs/TRAINING_RUNBOOK.md section 10"
+          "source": "docs/TRAINING_RUNBOOK.md section 10 (in git history)"
         },
         {
           "set": "BIRD dev, all 1,534", "setting": "same settings, weights rebuilt from the GGUF",
           "accuracy": 0.4342, "correct": 666, "range": [0.4096, 0.4591], "date": "2026-11-26", "machine": "Kaggle T4",
-          "source": "results/training/kaggle_sft_v2_gguf/eval/eval_sft_v2_gguf_summary.json"
+          "source": "results/training/kaggle_sft_v2_gguf/eval/eval_sft_v2_gguf_summary.json (in git history)"
         },
         {
           "set": "BIRD dev, all 1,534", "setting": "BIRD's official rule (set equality) instead of compare_results_v1",
@@ -92,7 +92,7 @@
       "role": "experiment; not served",
       "made_by": "GRPO, 1 epoch on 500 BIRD train questions picked by --num-tasks 500 (not the pass-rate kept_ids), batch 4 x 8 samples, lr 1e-5, temperature 0.9, 256 tokens, micro-batch 2, LoRA r 16 alpha 32, seed 42, 12000-char schema, 200 held out (split seed 0)",
       "started_from": "sft_v2 weights rebuilt from the q8_0 GGUF (/tmp/sft_v2_from_gguf), not the original sft_v2 adapter",
-      "source": "results/training/kaggle_grpo_v1/eval/training_results.json and logs/grpo_v1.log",
+      "source": "results/training/kaggle_grpo_v1/eval/training_results.json and logs/grpo_v1.log (in git history)",
       "code_version": "unknown (the Kaggle notebook cloned the repo on 26 Nov 2026; the commit was not recorded)",
       "prompt": "qwen_v1 (recovered from the code at that date)",
       "reward": "sparse: 1.0 correct, 0.1 ran but wrong, 0.0 did not run; 5 s query limit (recovered from verdict/train/reward.py and grpo.py defaults at that date; not recorded by the run)",
@@ -103,7 +103,7 @@
           "set": "BIRD dev, all 1,534", "setting": "one greedy answer, qwen_v1, 12000-char schema, 30 s",
           "accuracy": 0.4426, "correct": 679, "range": [0.418, 0.4676], "date": "2026-11-27", "machine": "Kaggle T4",
           "vs_sft_v2_from_gguf": "51 newly right, 38 newly wrong, exact McNemar p = 0.20 (computed from the per-question files)",
-          "source": "results/training/kaggle_grpo_v1/eval/eval_grpo_v1_summary.json"
+          "source": "results/training/kaggle_grpo_v1/eval/eval_grpo_v1_summary.json (in git history)"
         }
       ],
       "artifacts": {"gguf": "verdict-qwen-grpo.gguf, q8_0 (logs/gguf.log); not on the laptop"}
@@ -112,7 +112,7 @@
       "id": "grpo_v2",
       "role": "experiment; not served",
       "made_by": "GRPO continued from grpo_v1/best: 1 epoch on 1,100 further BIRD train questions (the first run's 500 excluded), same settings as grpo_v1",
-      "source": "results/training/kaggle_grpo_v2/eval/training_results.json and logs/grpo_v2.log",
+      "source": "results/training/kaggle_grpo_v2/eval/training_results.json and logs/grpo_v2.log (in git history)",
       "code_version": "unknown",
       "prompt": "qwen_v1 (recovered from the code at that date)",
       "reward": "sparse, as grpo_v1 (recovered from the code at that date)",
@@ -124,7 +124,7 @@
           "set": "BIRD dev, all 1,534", "setting": "one greedy answer, qwen_v1, 12000-char schema, 30 s",
           "accuracy": 0.4472, "correct": 686, "range": [0.4225, 0.4722], "date": "2026-11-27", "machine": "Kaggle T4",
           "vs_sft_v2_from_gguf": "90 newly right, 70 newly wrong, exact McNemar p = 0.13: no significant gain",
-          "source": "results/training/kaggle_grpo_v2/eval/eval_grpo_v2_summary.json"
+          "source": "results/training/kaggle_grpo_v2/eval/eval_grpo_v2_summary.json (in git history)"
         }
       ],
       "artifacts": {"gguf": "verdict-qwen-grpo2.gguf, q8_0 (logs/gguf.log); not on the laptop"}

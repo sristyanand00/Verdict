@@ -25,12 +25,3 @@ def test_second_run_questions_do_not_repeat_the_first():
     assert (len(first), len(second)) == (500, 1100)
     assert not set(first) & set(second)
     assert train_grpo.evenly_spaced(tasks[:3], 10) == tasks[:3]
-
-
-def test_previous_adapter_is_found_at_any_depth(tmp_path):
-    kaggle = _load("kaggle_grpo")
-    assert kaggle.previous_adapter(str(tmp_path)) is None
-    best = tmp_path / "notebooks" / "someone" / "run" / "grpo_v1" / "best"
-    best.mkdir(parents=True)
-    (best / "adapter_config.json").write_text("{}")
-    assert kaggle.previous_adapter(str(tmp_path)) == best
