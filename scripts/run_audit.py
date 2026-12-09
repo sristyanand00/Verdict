@@ -13,10 +13,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from verdict import config  # noqa: E402
-from verdict.audit.audit import run_audit  # noqa: E402
-from verdict.audit.taxonomy import summarize_errors  # noqa: E402
-from verdict.data.loaders import DIFFICULTIES  # noqa: E402
+from verdict import config
+from verdict.audit.audit import run_audit
+from verdict.audit.taxonomy import summarize_errors
+from verdict.data.loaders import DIFFICULTIES
 
 SHOW_PROBLEMS = 10
 

@@ -118,10 +118,7 @@ def verify_narrative(narrative: Narrative, tables: dict[str, tuple[tuple[str, ..
 
     allowed_nums = cited_num_strs | header_num_strs
     all_prose = " ".join([narrative.summary, *narrative.bullets])
-    for tok in _NUM_TOKEN_RE.findall(all_prose):
-        if tok not in allowed_nums:
-            return False
-    return True
+    return all(tok in allowed_nums for tok in _NUM_TOKEN_RE.findall(all_prose))
 
 
 def build_narrative(

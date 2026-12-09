@@ -37,16 +37,16 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from verdict.config import data_root, results_root  # noqa: E402
-from verdict.data.loaders import DIFFICULTIES, load_bird_dev  # noqa: E402
-from verdict.engine.prompts import QWEN_V1  # noqa: E402
-from verdict.engine.serving import Decoding, run_metadata  # noqa: E402
-from verdict.train.data_prep import TRAINING_PROMPT_VERSION, SchemaStore, render_prompt  # noqa: E402
-from verdict.verifier.compare import SCORER_VERSION  # noqa: E402
-from verdict.eval.metrics import wilson  # noqa: E402
-from verdict.train.evaluation import OUTCOME, evaluate_tasks, score_texts  # noqa: E402
-from verdict.train.modeling import amp_dtype, load_for_inference  # noqa: E402
-from verdict.train.reward import SQLRewardFunction  # noqa: E402
+from verdict.config import data_root, results_root
+from verdict.data.loaders import DIFFICULTIES, load_bird_dev
+from verdict.engine.prompts import QWEN_V1
+from verdict.engine.serving import Decoding, run_metadata
+from verdict.eval.metrics import wilson
+from verdict.train.data_prep import TRAINING_PROMPT_VERSION, SchemaStore, render_prompt
+from verdict.train.evaluation import OUTCOME, evaluate_tasks, score_texts
+from verdict.train.modeling import amp_dtype, load_for_inference
+from verdict.train.reward import SQLRewardFunction
+from verdict.verifier.compare import SCORER_VERSION
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)

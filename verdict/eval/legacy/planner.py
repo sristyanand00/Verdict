@@ -12,6 +12,7 @@ sandboxed Python statistical analysis (``verdict/verifier/python_sandbox.py``).
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 from dataclasses import dataclass, field
@@ -21,9 +22,15 @@ from typing import Any, Literal
 from verdict.engine.generate import _call_writer
 from verdict.engine.llm import SQLWriter
 from verdict.engine.profiler import DatabaseProfile, TableProfile, format_profile_for_prompt
-from verdict.engine.repair import _try_literal_case_repair
+from verdict.eval.legacy.repair import _try_literal_case_repair
 from verdict.verifier.pool import execute_isolated
-from verdict.verifier.python_sandbox import run_python_sandbox, validate_python_ast
+from verdict.verifier.python_sandbox import (
+    SandboxSecurityError,
+    run_python_sandbox,
+    validate_python_ast,
+)
+
+log = logging.getLogger(__name__)
 
 AnalysisMode = Literal["direct", "investigation"]
 
@@ -309,38 +316,38 @@ def _heuristic_sql_steps(question: str, profile: DatabaseProfile) -> list[tuple[
 
     if date_col:
         qd = _quote(date_col)
-        w_parts = base_where + [f"{qd} IS NOT NULL"]
+        w_parts = [*base_where, f"{qd} IS NOT NULL"]
         where_sql = " WHERE " + " AND ".join(w_parts)
         planned_sql.append((
             "step_1",
             f"Aggregate {metric_alias} by month",
-            f"SELECT strftime('%Y-%m', {qd}) AS period, {metric_expr} AS {metric_alias}, COUNT(*) AS n "
-            f"FROM {qt}{where_sql} GROUP BY period ORDER BY period",
+            (f"SELECT strftime('%Y-%m', {qd}) AS period, {metric_expr} AS {metric_alias}, COUNT(*) AS n "
+            f"FROM {qt}{where_sql} GROUP BY period ORDER BY period"),
         ))
         if dims:
             qdim = _quote(dims[0])
-            w2 = " WHERE " + " AND ".join(w_parts + [f"{qdim} IS NOT NULL"])
+            w2 = " WHERE " + " AND ".join([*w_parts, f"{qdim} IS NOT NULL"])
             planned_sql.append((
                 "step_2",
                 f"Break down {metric_alias} by {dims[0]} and month",
-                f"SELECT strftime('%Y-%m', {qd}) AS period, {qdim} AS {dims[0]}, {metric_expr} AS {metric_alias} "
-                f"FROM {qt}{w2} GROUP BY period, {qdim} ORDER BY period, {metric_alias} DESC",
+                (f"SELECT strftime('%Y-%m', {qd}) AS period, {qdim} AS {dims[0]}, {metric_expr} AS {metric_alias} "
+                f"FROM {qt}{w2} GROUP BY period, {qdim} ORDER BY period, {metric_alias} DESC"),
             ))
     elif dims:
         qdim = _quote(dims[0])
-        w_sql = " WHERE " + " AND ".join(base_where + [f"{qdim} IS NOT NULL"])
+        w_sql = " WHERE " + " AND ".join([*base_where, f"{qdim} IS NOT NULL"])
         planned_sql.append((
             "step_1",
             f"Aggregate {metric_alias} by {dims[0]}",
-            f"SELECT {qdim} AS {dims[0]}, {metric_expr} AS {metric_alias}, COUNT(*) AS n "
-            f"FROM {qt}{w_sql} GROUP BY {qdim} ORDER BY {metric_alias} DESC",
+            (f"SELECT {qdim} AS {dims[0]}, {metric_expr} AS {metric_alias}, COUNT(*) AS n "
+            f"FROM {qt}{w_sql} GROUP BY {qdim} ORDER BY {metric_alias} DESC"),
         ))
     else:
         w_sql = (" WHERE " + " AND ".join(base_where)) if base_where else ""
         planned_sql.append((
             "step_1",
             f"Summarize {table.name}",
-            f"SELECT COUNT(*) AS row_count"
+            "SELECT COUNT(*) AS row_count"
             + (f", {metric_expr} AS {metric_alias}, AVG({_quote(metric)}) AS avg_{metric}" if metric else "")
             + f" FROM {qt}{w_sql}",
         ))
@@ -409,7 +416,7 @@ def _parse_llm_plan(reply: str) -> tuple[list[tuple[str, str, str]], str | None,
         return [], None, False, None
     try:
         obj = json.loads(raw_json)
-    except Exception:
+    except ValueError:
         return [], None, False, None
     if not isinstance(obj, dict):
         return [], None, False, None
@@ -439,7 +446,7 @@ def _parse_llm_plan(reply: str) -> tuple[list[tuple[str, str, str]], str | None,
         try:
             validate_python_ast(py_code_raw)
             py_code = py_code_raw.strip()
-        except Exception:
+        except (SandboxSecurityError, RecursionError, ValueError):
             py_code = None
 
     return sql_steps, py_code, False, None
@@ -558,7 +565,7 @@ def rerun_saved_investigation(
             try:
                 validate_python_ast(st["code"])
                 custom_py = st["code"].strip()
-            except Exception:
+            except (SandboxSecurityError, RecursionError, ValueError):
                 custom_py = None
             break
 
@@ -596,7 +603,8 @@ def run_investigation(
                 planned_sql, custom_py, abstained, missing = _parse_llm_plan(replies[0])
                 if abstained:
                     return InvestigationResult(cannot_answer=True, missing=missing)
-        except Exception:
+        except Exception as e:  # noqa: BLE001  (a planning failure falls back to the direct answer)
+            log.debug("investigation planning failed: %s", type(e).__name__)
             planned_sql, custom_py = [], None
 
     steps: list[AnalysisStep] = []

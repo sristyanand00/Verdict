@@ -1,6 +1,6 @@
 """Curated v1 benchmark suite (24 cases across 2 multi-domain databases).
 
-Covers 5 evaluation categories end-to-end through ``verdict.engine.ask.ask()``:
+Covers 5 evaluation categories end-to-end through ``verdict.eval.legacy.ask.ask()``:
   1. ``direct_clean`` (8 cases): single-table & multi-table JOIN aggregations.
   2. ``self_repair`` (4 cases): lowercase / case-mismatched filter literals.
   3. ``unanswerable`` (4 cases): ungrounded external domain metrics.
@@ -15,15 +15,15 @@ import math
 import sqlite3
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from verdict.config import REPO_ROOT
-from verdict.engine.ask import Answer, ask
 from verdict.engine.ingest import ingest
 from verdict.engine.llm import FixedWriter, SQLWriter
+from verdict.eval.legacy.ask import Answer, ask
 from verdict.eval.metrics import rate
 from verdict.verifier.compare import compare_results
 from verdict.verifier.pool import execute_isolated
@@ -533,8 +533,8 @@ def _percentile(values: list[float], pct: float) -> float:
         return 0.0
     xs = sorted(values)
     idx = (len(xs) - 1) * (pct / 100.0)
-    lo = int(math.floor(idx))
-    hi = int(math.ceil(idx))
+    lo = math.floor(idx)
+    hi = math.ceil(idx)
     if lo == hi:
         return round(xs[lo], 1)
     return round(xs[lo] * (hi - idx) + xs[hi] * (idx - lo), 1)

@@ -28,7 +28,6 @@ import sys
 import time
 from pathlib import Path
 
-
 PYTHON_NAMES = {"python", "python3", "python.exe", "python3.exe"}
 CONFIRM_SECONDS = 5.0
 

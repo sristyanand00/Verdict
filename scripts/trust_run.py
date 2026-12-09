@@ -11,7 +11,7 @@ results/trust_eval/) and only read afterwards. Step by step:
     python scripts/trust_run.py run      # 8 candidates for each of the 300 questions (calibration half first)
     python scripts/trust_run.py fit      # choose thresholds on the 150 calibration questions, freeze them
     python scripts/trust_run.py test     # score the frozen thresholds on the 150 held-out questions
-    python scripts/trust_run.py apply    # optional: copy the frozen thresholds into verdict/engine/thresholds.json
+    python scripts/trust_run.py apply    # optional: copy the frozen thresholds into verdict/eval/legacy/thresholds.json
 
 The model is whatever the API serves: the "qwen" entry of verdict.api.state
 (VERDICT_QWEN_URL, VERDICT_QWEN_MODEL, VERDICT_QWEN_PROMPT_VERSION, ...). Start
@@ -22,24 +22,25 @@ docs/TRUST-RUN.md explains the files and the rules.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import sys
 import time
 import urllib.request
 from collections import defaultdict
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from verdict.config import REPO_ROOT, dev_json  # noqa: E402
-from verdict.data.loaders import load_bird_dev  # noqa: E402
-from verdict.engine.llm import LLMError  # noqa: E402
-from verdict.engine.serving import PRODUCTION_CHECKPOINT, Decoding, run_metadata  # noqa: E402
-from verdict.engine.trust import THRESHOLDS_FILE, load_thresholds  # noqa: E402
-from verdict.eval import trust_run as tr  # noqa: E402
-from verdict.verifier.compare import SCORER_VERSION  # noqa: E402
+from verdict.config import REPO_ROOT, dev_json
+from verdict.data.loaders import load_bird_dev
+from verdict.engine.llm import LLMError
+from verdict.engine.serving import PRODUCTION_CHECKPOINT, Decoding, run_metadata
+from verdict.eval import trust_run as tr
+from verdict.eval.legacy.agreement import THRESHOLDS_FILE, load_thresholds
+from verdict.verifier.compare import SCORER_VERSION
 
 #: The frozen question set: made once by "make-split", committed, then only read.
 SPLIT_DIR = REPO_ROOT / "results" / "trust_eval"
@@ -110,7 +111,7 @@ def ollama_info(base_url: str, model: str) -> dict:
             show = json.loads(r.read())
         info["details"] = show.get("details")
         info["modelfile_parameters"] = show.get("parameters")
-    except Exception as e:  # not Ollama, or not running: recorded, the run stops later if unreachable
+    except (OSError, ValueError, http.client.HTTPException) as e:  # not Ollama, or not running: recorded, the run stops later if unreachable
         info["error"] = f"{type(e).__name__}: {e}"
     return info
 
@@ -137,7 +138,7 @@ def step_make_split(args) -> int:
     ids = tr.fresh_sample(tasks, used, SAMPLE_SIZE, seed=args.seed)
     by_id = {t.question_id: t for t in tasks}
     calib, test = tr.stratified_split([by_id[q] for q in ids], seed=args.seed)
-    made = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    made = datetime.now(UTC).isoformat(timespec="seconds")
     jdump(QUESTIONS_FILE, {
         "what": "BIRD dev questions for the trust run, never used for any earlier decision",
         "method": f"verdict.eval.trust_run.fresh_sample: proportional by (db_id, difficulty), "
@@ -180,7 +181,7 @@ def build_manifest(entry, writer, args) -> dict:
         "knowledge": "none (empty store)",
         "second_model": "off",
         "mode": "auto (direct 8-attempt flow)",
-        "query_timeout_s": "product default (verdict.engine.group.QUERY_TIMEOUT_S)",
+        "query_timeout_s": "product default (verdict.verifier.execute.QUERY_TIMEOUT_S)",
         "gold_timeout_s": tr.GOLD_TIMEOUT_S,
         "dev_json": str(dev_json()),
         "dev_json_sha256": tr.file_sha256(dev_json()),
@@ -301,8 +302,8 @@ def step_fit(args) -> int:
         "source": (f"trust run: fitted on {len(calib)} BIRD dev calibration questions "
                    f"(results/trust_eval/calibration_questions.json), model {manifest['model_name']} "
                    f"{manifest['checkpoint']}, prompt {manifest['prompt_version']}, "
-                   f"{datetime.now(timezone.utc).date()}"),
-        "frozen_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                   f"{datetime.now(UTC).date()}"),
+        "frozen_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "fitted_on": "calibration",
         "calibration_questions": len(calib),
         "calibration_questions_sha256": tr.file_sha256(CALIB_FILE),
@@ -429,14 +430,14 @@ def write_markdown(frozen: dict, calib: dict, test: dict) -> None:
         f"- Prompt: `{m['prompt_version']}` (fingerprint `{m['prompt_fingerprint']}`), BIRD evidence as hint: {m['use_evidence']}",
         f"- Decoding: {m['decoding']} ({m['top_p_note']})",
         f"- Candidates per question: {m['n']}; scorer `{m['scorer_version']}`; git `{m['git_commit']}`",
-        f"- Questions: {calib['questions_total']} calibration, {t['questions_total']} test "
-        f"(gold failed: {calib['gold_failed'] + t['gold_failed']})",
+        (f"- Questions: {calib['questions_total']} calibration, {t['questions_total']} test "
+        f"(gold failed: {calib['gold_failed'] + t['gold_failed']})"),
         "",
         "## Thresholds (chosen on the calibration half, then frozen)",
         "",
         f"- green {frozen['green']}, yellow {frozen['yellow']}, cannot_answer {frozen['cannot_answer']}",
-        f"- target: Trusted precision >= {frozen['targets']['green']} with >= {frozen['targets']['min_trusted']} "
-        f"Trusted; met: {frozen['green_target_met']}",
+        (f"- target: Trusted precision >= {frozen['targets']['green']} with >= {frozen['targets']['min_trusted']} "
+        f"Trusted; met: {frozen['green_target_met']}"),
         "",
         "| green | needs | Trusted | precision (calibration) |",
         "|---|---|---|---|",
@@ -453,12 +454,12 @@ def write_markdown(frozen: dict, calib: dict, test: dict) -> None:
         f"- False-trust rate (wrong among Trusted): {w(o['trusted']['false_trust_rate'])}",
         f"- Review: {o['review']['count']} (top answer right {w(o['review']['top_answer_correct'])})",
         f"- Reject: {o['reject']['count']} (right answers held back: {o['reject']['withheld_but_right']})",
-        f"- Baselines on the same questions: one attempt {w(o['baselines']['single_attempt'])}; "
-        f"majority vote {w(o['baselines']['majority_vote'])}",
+        (f"- Baselines on the same questions: one attempt {w(o['baselines']['single_attempt'])}; "
+        f"majority vote {w(o['baselines']['majority_vote'])}"),
         f"- AUROC of result agreement for 'top answer right': {t['auroc_result_agreement']}",
         f"- AUROC of SQL agreement: {t['auroc_sql_agreement']}",
-        f"- Candidates that ran: {t['executability_vs_correctness']['ran']} of "
-        f"{t['executability_vs_correctness']['candidates']}; right: {t['executability_vs_correctness']['correct']}",
+        (f"- Candidates that ran: {t['executability_vs_correctness']['ran']} of "
+        f"{t['executability_vs_correctness']['candidates']}; right: {t['executability_vs_correctness']['correct']}"),
         "",
         "### By gold answer shape",
         "",

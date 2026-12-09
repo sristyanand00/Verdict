@@ -28,7 +28,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from verdict.train.modeling import load_for_inference  # noqa: E402
+from verdict.train.modeling import load_for_inference
 
 GGUF_NAME = "verdict-qwen.gguf"
 

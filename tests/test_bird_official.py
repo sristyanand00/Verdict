@@ -7,7 +7,6 @@ numbers, so it needs a new scorer version.
 """
 
 import pytest
-
 from verdict.eval import bird_official, trust_run
 from verdict.eval.bird_official import BIRD_SCORER_VERSION, bird_correct, bird_set_equal
 from verdict.verifier.compare import SCORER_VERSION, compare_results

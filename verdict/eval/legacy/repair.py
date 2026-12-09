@@ -9,24 +9,27 @@ or missing column names) and repairs the SQL automatically.
 from __future__ import annotations
 
 import difflib
+import logging
 import os
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
 
 import sqlglot
 from sqlglot import exp
 
-from verdict.engine.ambiguity import find_split
 from verdict.engine.generate import Attempt, generate_attempts
-from verdict.engine.group import Grouping, group_from_results, run_and_group
 from verdict.engine.llm import SQLWriter
 from verdict.engine.profiler import DatabaseProfile, format_profile_for_prompt
-from verdict.engine.sanity import SanityReport, check_sanity
+from verdict.engine.sqltext import SQL_PARSE_ERRORS
+from verdict.eval.legacy.group import Grouping, group_from_results, run_and_group
+from verdict.eval.legacy.sanity import SanityReport, check_sanity
+from verdict.eval.legacy.split import find_split
 from verdict.verifier.execute import execute_query
 from verdict.verifier.pool import execute_isolated
+
+log = logging.getLogger(__name__)
 
 DEFAULT_MAX_REPAIR_ITERS = 3
 DEFAULT_REPAIR_ATTEMPTS = 4
@@ -65,7 +68,7 @@ def _quote(ident: str) -> str:
     return '"' + ident.replace('"', '""') + '"'
 
 
-def _table_alias_map(tree: exp.Expression) -> dict[str, str]:
+def _table_alias_map(tree: exp.Expr) -> dict[str, str]:
     out: dict[str, str] = {}
     for t in tree.find_all(exp.Table):
         if t.name:
@@ -117,7 +120,7 @@ def _try_literal_case_repair(
     """
     try:
         tree = sqlglot.parse_one(sql, read="sqlite")
-    except Exception:
+    except SQL_PARSE_ERRORS:
         return None, [], []
     if tree is None:
         return None, [], []
@@ -161,23 +164,22 @@ def _try_literal_case_repair(
         lit = cmp_node.right if isinstance(cmp_node.right, exp.Literal) else (
             cmp_node.left if isinstance(cmp_node.left, exp.Literal) else None
         )
-        if col is not None and lit is not None and lit.is_string:
-            if _rewrite_literal_node(col, lit):
-                changed = True
+        if col is not None and lit is not None and lit.is_string and _rewrite_literal_node(col, lit):
+            changed = True
 
     for in_node in tree.find_all(exp.In):
         if not isinstance(in_node.this, exp.Column):
             continue
         col = in_node.this
         for item in in_node.expressions:
-            if isinstance(item, exp.Literal) and item.is_string:
-                if _rewrite_literal_node(col, item):
-                    changed = True
+            if isinstance(item, exp.Literal) and item.is_string and _rewrite_literal_node(col, item):
+                changed = True
 
     for like_node in tree.find_all(exp.Like, exp.ILike):
-        if isinstance(like_node.this, exp.Column) and isinstance(like_node.expression, exp.Literal) and like_node.expression.is_string:
-            if _rewrite_literal_node(like_node.this, like_node.expression, wildcard_like=True):
-                changed = True
+        if (isinstance(like_node.this, exp.Column) and isinstance(like_node.expression, exp.Literal)
+                and like_node.expression.is_string
+                and _rewrite_literal_node(like_node.this, like_node.expression, wildcard_like=True)):
+            changed = True
 
     if not changed:
         return None, notes, probes
@@ -338,7 +340,8 @@ def repair_if_needed(
                 cancel_event=cancel_event,
                 deadline=deadline,
             )
-        except Exception:
+        except Exception as e:  # noqa: BLE001  (repair is optional; a writer failure ends it)
+            log.debug("repair attempt failed: %s", type(e).__name__)
             break
 
         sig = tuple(sorted(a.sql for a in new_attempts if a.sql))

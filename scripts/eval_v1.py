@@ -12,16 +12,16 @@ import argparse
 import json
 import os
 import sys
-from datetime import date
+from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from verdict.config import REPO_ROOT, results_root  # noqa: E402
-from verdict.engine.prompts import get_version  # noqa: E402
-from verdict.engine.serving import PRODUCTION_DECODING, qwen_prompt_version  # noqa: E402
-from verdict.engine.llm import GeminiWriter, LLMError, OpenAICompatWriter  # noqa: E402
-from verdict.eval.v1_suite import run_v1_suite  # noqa: E402
+from verdict.config import REPO_ROOT, results_root
+from verdict.engine.llm import GeminiWriter, LLMError, OpenAICompatWriter
+from verdict.engine.prompts import get_version
+from verdict.engine.serving import PRODUCTION_DECODING, qwen_prompt_version
+from verdict.eval.v1_suite import run_v1_suite
 
 
 def _make_live_writer_factory(
@@ -95,7 +95,7 @@ def _write_results_json(report: dict, meta: dict) -> Path:
     if out_file.is_file():
         try:
             existing = json.loads(out_file.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, ValueError):
             existing = {}
 
     # "tested_trust" (the receipt's "right X% of the time") is not written here:
@@ -109,7 +109,7 @@ def _write_results_json(report: dict, meta: dict) -> Path:
         "benchmark": f"verdict_v1_{overall['n']}",
         "n_questions": overall["n"],
         "accuracy": round(float(overall["rate"]), 4),
-        "measured_at": date.today().isoformat(),
+        "measured_at": datetime.now(UTC).date().isoformat(),
     }
     arena = [r for r in existing.get("arena_models", []) if isinstance(r, dict) and r.get("model_id") != meta["model_id"]]
     arena.insert(0, row)
@@ -161,7 +161,7 @@ def main() -> int:
     if args.mode == "live":
         try:
             writer_factory, meta = _make_live_writer_factory(args.provider, args.model)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001  (CLI: report any provider setup failure and exit)
             print(f"Live provider error: {e}", file=sys.stderr)
             return 2
         prompt_style = meta["prompt_style"]

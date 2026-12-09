@@ -18,7 +18,7 @@ made it:
         swapped column order is wrong. This is the rule behind leaderboard
         numbers.
 
-Where they disagree (both are measured in results/rescore/):
+Where they disagree (both were measured on rescored runs; the files are in git history):
     * duplicate rows:     project wrong, BIRD right   (the common case)
     * columns swapped:    project right, BIRD wrong
     * values that differ only after the 4th decimal: project right, BIRD wrong

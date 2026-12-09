@@ -24,6 +24,7 @@ The run also reads /api/admin/stats once at the end, for the machine's load.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import statistics
@@ -52,7 +53,7 @@ def call(base: str, path: str, body: dict | None = None, token: str | None = Non
             return r.status, json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8", "replace")[:300]
-    except Exception as e:  # network
+    except (OSError, ValueError, http.client.HTTPException) as e:  # network
         return 0, f"{type(e).__name__}: {e}"
 
 
