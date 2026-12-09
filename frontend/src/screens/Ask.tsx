@@ -29,6 +29,13 @@ import type { ApprovalStatus, AskResponse, Level, MeaningOption, VerifiedCitatio
 
 // Example questions, only for databases we know. Other databases show none.
 const TRY: Record<string, string[]> = {
+  demo_shop: [
+    'What was our total revenue in 2025?',
+    'What was revenue by customer city in 2025?',
+    'What is our average order value?',
+    'How many active customers do we have?',
+    'What is our refund rate?',
+  ],
   olist: [
     'How many orders were canceled?',
     'Which payment type is used most often?',

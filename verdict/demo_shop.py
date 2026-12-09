@@ -90,7 +90,7 @@ def _day(rng: random.Random, lo: date, hi: date) -> date:
 
 def generate(seed: int = SEED) -> dict[str, list[tuple]]:
     """Every table's rows, in insert order. Money is computed in cents, then stored as euros."""
-    rng = random.Random(seed)
+    rng = random.Random(seed)  # noqa: S311  (made-up demo data, reproducible on purpose; not for secrets)
 
     customers, signup = [], {}
     for cid in range(1, N_CUSTOMERS + 1):
@@ -106,15 +106,17 @@ def generate(seed: int = SEED) -> dict[str, list[tuple]]:
     categories = list(CATEGORIES)
     for pid in range(1, N_PRODUCTS + 1):
         cat = categories[(pid - 1) % len(categories)]          # 50 per category
-        lo, hi = CATEGORIES[cat]
-        cents = rng.randint(lo * 100, hi * 100) // 5 * 5 - 1   # prices end in 4 or 9 cents
+        p_lo, p_hi = CATEGORIES[cat]
+        cents = rng.randint(p_lo * 100, p_hi * 100) // 5 * 5 - 1   # prices end in 4 or 9 cents
         price_cents[pid] = cents
         products.append((pid, f"{rng.choice(ADJECTIVES)} {rng.choice(NOUNS[cat])} {pid:03d}", cat, cents / 100))
 
     # A few customers buy a lot (a long tail), so "best customers" has several fair readings.
     weights = [rng.paretovariate(1.6) for _ in range(N_CUSTOMERS)]
     customer_ids = list(range(1, N_CUSTOMERS + 1))
-    orders, items, refunds = [], [], []
+    orders: list[tuple] = []
+    items: list[tuple] = []
+    refunds: list[tuple] = []
     for oid in range(1, N_ORDERS + 1):
         status = _pick(rng, STATUSES)
         cid = rng.choices(customer_ids, weights=weights)[0]

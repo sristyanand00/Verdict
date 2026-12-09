@@ -14,7 +14,7 @@ PG_APP_TESTS := tests/test_api.py tests/test_cache.py tests/test_accounts.py tes
 	tests/test_connections.py tests/test_audit_and_ops.py tests/test_security_regressions.py
 COMPOSE_PG  := docker compose -f docker-compose.yml -f docker-compose.postgres.yml
 
-.PHONY: help install dev dev-web test test-pg test-web lint typecheck build migrate migrate-status \
+.PHONY: help install demo dev dev-web test test-pg test-web lint typecheck build migrate migrate-status \
 	pg-start pg-stop docker-pg docker-pg-down check
 
 help:            ## list the targets
@@ -23,6 +23,9 @@ help:            ## list the targets
 install:         ## install Python (app, dev, duckdb, postgres) and frontend dependencies
 	uv sync $(EXTRAS)
 	cd frontend && npm ci
+
+demo:            ## build the DemoShop database and seed its demo org, approved contracts and policy
+	uv run python scripts/seed_demo.py
 
 dev:             ## API with auto-reload on :8000 (SQLite data/app.db unless VERDICT_APP_DB_URL is set)
 	uv run uvicorn verdict.api.main:app --reload --port 8000

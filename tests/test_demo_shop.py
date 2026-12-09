@@ -7,6 +7,7 @@ import json
 import shutil
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 from verdict import demo_shop
@@ -69,7 +70,7 @@ def test_traps_are_real(shop):
 def test_same_seed_same_bytes(shop, tmp_path):
     again = demo_shop.build_database(tmp_path / "again.sqlite")["path"]
     assert demo_shop.fingerprint(again) == demo_shop.fingerprint(shop)
-    digest = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()  # noqa: E731
+    digest = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()  # noqa: E731
     assert digest(again) == digest(shop)
 
 
@@ -259,6 +260,11 @@ def test_dropping_the_paid_filter_is_reviewed(shop, metric):
     sql = CORRECT[metric].replace(" WHERE orders.status = 'paid'", "")
     d = judge(shop, sql, (metric,))
     assert d.decision == "REVIEW", d.reasons
+
+
+def test_revenue_without_the_discount_is_reviewed(shop):
+    sql = "SELECT SUM(orders.total) AS revenue FROM orders WHERE orders.status = 'paid'"
+    assert judge(shop, sql, ("revenue",)).decision == "REVIEW"
 
 
 def test_customer_emails_are_blocked_for_analysts_but_not_owners(shop):
