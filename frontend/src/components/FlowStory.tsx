@@ -1,7 +1,5 @@
-// Animated story of how a verdict is made. It loops on its own:
-// the analyst needs an answer, Verdict steps in, writes 8 attempts, runs them safely,
-// groups the results, runs the checks, and hands back a Trusted answer.
-// The numbers are an example, not a real result.
+// Animated story of how a Verdict trust decision is reached across three agents
+// and deterministic SQL/contract/evidence checks. Numbers shown are illustrative.
 
 import { useEffect, useState } from 'react'
 import { LevelBadge } from './LevelBadge'
@@ -9,41 +7,39 @@ import { LevelBadge } from './LevelBadge'
 const QUESTION = 'How many orders were delivered late in 2018?'
 
 const STEPS = [
-  { title: 'Question', body: 'The analyst asks in plain English.' },
-  { title: '8 SQL attempts', body: 'Verdict writes the query eight separate times.' },
-  { title: 'Safe run', body: 'Each runs read-only, in its own process, with a time limit.' },
-  { title: 'Group', body: 'Attempts with the same result are grouped together.' },
-  { title: 'Checks', body: 'Agreement, empty results, two meanings, conflicts.' },
-  { title: 'Verdict', body: 'Trusted, Review or Reject, with the reasons.' },
+  { title: 'Question', body: 'Asked against a governed enterprise data source.' },
+  { title: 'Analyst + Challenger', body: 'Independent agents plan SQL and check alternate readings.' },
+  { title: 'Policy & Contracts', body: 'AST read-only rules, RBAC permissions, and approved metrics.' },
+  { title: 'Safe Execution', body: 'Query runs read-only with strict timeouts and row caps.' },
+  { title: 'Evidence Verifier', body: 'Grouds final numbers directly in returned result cells.' },
+  { title: 'ALLOW / REVIEW / BLOCK', body: 'Issues decision with an immutable SHA-256 trust receipt.' },
 ]
 
 const PHASES: { step: number; ms: number; caption: string; status: string }[] = [
-  { step: 0, ms: 3000, caption: 'The analyst needs a number for a meeting. Can the AI answer be trusted?', status: '' },
-  { step: 0, ms: 1800, caption: 'Verdict steps in.', status: 'On it.' },
-  { step: 1, ms: 2600, caption: 'Verdict writes the SQL eight separate times.', status: 'Writing 8 attempts...' },
-  { step: 2, ms: 2600, caption: 'Each attempt runs read-only, in its own process, with a time limit.', status: 'Running safely...' },
-  { step: 3, ms: 2600, caption: 'Attempts that give the same answer are grouped together.', status: 'Grouping results...' },
-  { step: 4, ms: 3200, caption: 'Then the checks run. Only checks that really run are shown.', status: 'Checking...' },
-  { step: 5, ms: 4200, caption: 'A Trusted answer goes back to the analyst, with the evidence one click away.', status: 'Done.' },
+  { step: 0, ms: 3000, caption: 'An executive asks for a number. Can the AI analytics response be trusted?', status: '' },
+  { step: 0, ms: 1800, caption: 'Verdict intercepts the request.', status: 'On it.' },
+  { step: 1, ms: 2800, caption: 'Analyst plans the query while an independent Challenger checks ambiguity without seeing Analyst SQL.', status: 'Analyst + Challenger...' },
+  { step: 2, ms: 2600, caption: 'Deterministic policy checks validate AST safety, tenant permissions, and approved metric contracts.', status: 'Enforcing contracts...' },
+  { step: 3, ms: 2600, caption: 'The verified SQL runs safely read-only against the connected warehouse or local DB.', status: 'Running safely...' },
+  { step: 4, ms: 3200, caption: 'The Evidence Verifier and invariant suite confirm every number is backed by actual rows.', status: 'Verifying evidence...' },
+  { step: 5, ms: 4200, caption: 'Verdict emits ALLOW and records a full cryptographic trust receipt.', status: 'Done.' },
 ]
-
-const SQL_LINES = [
-  [70, 45, 85], [60, 50, 80], [75, 40, 70], [65, 55, 90],
-  [70, 45, 75], [55, 60, 85], [80, 40, 65], [60, 50, 88],
-]
-const ODD_ONE = 5 // the one attempt that gives a different number
 
 const CHECKS = [
-  'Safe: read-only, nothing blocked',
-  'Ran: 8 of 8 ran',
-  'Agreement: 7 of 8 give the same answer',
-  'Not empty',
-  'No split into two meanings',
-  'No conflict with approved answers',
+  'SQL Policy: read-only AST, bounded rows',
+  'Permissions: authorized tables and columns for org role',
+  'Semantic contract: approved late-order definition matched',
+  'Execution: completed safely with non-empty rows',
+  'Independent Challenger: reading aligned with Analyst',
+  'Evidence Verifier: all cited figures grounded in rows',
 ]
 
 function prefersReducedMotion() {
-  return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  )
 }
 
 export function FlowStory() {
@@ -192,34 +188,28 @@ function Work({ phase }: { phase: number }) {
   }
 
   if (phase <= 3) {
-    const ran = phase === 3
+    const policy = phase === 3
     return (
-      <div className="grid w-full max-w-[44rem] grid-cols-4 gap-3">
-        {SQL_LINES.map((lines, i) => (
-          <div
-            key={i}
-            className="anim-pop relative overflow-hidden rounded-xl border border-line bg-bg/80 p-3"
-            style={{ animationDelay: phase === 2 ? `${i * 110}ms` : '0ms' }}
-          >
-            <div className="mb-2 flex items-center justify-between text-[0.6rem] text-muted">
-              <span>Attempt {i + 1}</span>
-              {ran && <span className="anim-pop rounded bg-lv-green-tint px-1.5 font-bold text-lv-green" style={{ animationDelay: `${i * 120}ms` }}>RAN</span>}
-            </div>
-            {lines.map((w, j) => (
-              <div key={j} className="mb-1.5 h-1.5 rounded-full" style={{ width: `${w}%`, background: j === 0 ? 'var(--color-brand-text)' : 'var(--color-line)' }} />
-            ))}
-            {ran && (
-              <div className="anim-pop mt-2 font-mono text-sm font-bold" style={{ animationDelay: `${i * 120 + 200}ms` }}>
-                {i === ODD_ONE ? '6,702' : '6,535'}
-              </div>
-            )}
-            {ran && <span className="anim-scan pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-brand/30 to-transparent" style={{ animationDelay: `${i * 120}ms` }} />}
+      <div className="grid w-full max-w-[44rem] gap-3 sm:grid-cols-2">
+        <div className="anim-pop rounded-xl border border-brand/40 bg-bg/80 p-4">
+          <div className="mb-1 flex items-center justify-between text-[0.65rem] font-bold uppercase tracking-wider text-brand-text">
+            <span>Agent 1 · Analyst</span>
+            <span className="rounded bg-brand/15 px-1.5 py-0.5">SQL PLAN</span>
           </div>
-        ))}
-        {ran && (
-          <div className="anim-pop col-span-4 flex items-center justify-center gap-2 text-xs text-muted">
-            <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="var(--color-accent)" strokeWidth={2}><rect x="5" y="10" width="14" height="10" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /></svg>
-            Read-only connection. Each attempt in its own process. Time limit on every run.
+          <p className="text-xs text-ink">Counts orders with delivered timestamp after estimated timestamp in 2018.</p>
+          <div className="mt-2 font-mono text-[0.7rem] text-muted">orders · approved contract late_orders</div>
+        </div>
+        <div className="anim-pop rounded-xl border border-line bg-bg/80 p-4" style={{ animationDelay: '160ms' }}>
+          <div className="mb-1 flex items-center justify-between text-[0.65rem] font-bold uppercase tracking-wider text-accent">
+            <span>Agent 2 · Independent Challenger</span>
+            <span className="rounded bg-lv-green-tint px-1.5 py-0.5 text-lv-green">ISOLATED</span>
+          </div>
+          <p className="text-xs text-ink">Evaluates alternate readings (carrier handoff vs customer delivery) without Analyst SQL.</p>
+          <div className="mt-2 font-mono text-[0.7rem] text-muted">same_question: true · aligned</div>
+        </div>
+        {policy && (
+          <div className="anim-pop col-span-full flex flex-wrap items-center justify-center gap-2 rounded-xl border border-line bg-surface-2 px-4 py-2.5 text-xs text-muted">
+            <span className="font-semibold text-ink">Deterministic Policy Gate:</span> AST read-only OK · RBAC tables allowed · Semantic contract filters matched
           </div>
         )}
       </div>
@@ -228,22 +218,14 @@ function Work({ phase }: { phase: number }) {
 
   if (phase === 4) {
     return (
-      <div className="grid w-full max-w-[40rem] grid-cols-[2fr_1fr] gap-4">
+      <div className="w-full max-w-[40rem] space-y-3">
         <div className="anim-pop rounded-2xl border border-lv-green/50 bg-lv-green-tint/60 p-5">
-          <div className="mb-3 text-xs font-bold text-muted">Group A: 7 attempts</div>
-          <div className="mb-3 flex gap-2">
-            {Array.from({ length: 7 }, (_, i) => (
-              <span key={i} className="anim-pop h-5 w-5 rounded-full bg-lv-green" style={{ animationDelay: `${i * 90}ms` }} />
-            ))}
+          <div className="mb-2 flex items-center justify-between text-xs font-bold text-muted">
+            <span>Read-only Warehouse Execution</span>
+            <span className="rounded bg-lv-green-tint px-2 py-0.5 text-lv-green">EXECUTED · 42 ms</span>
           </div>
-          <div className="font-mono text-3xl font-bold">6,535</div>
-        </div>
-        <div className="anim-pop rounded-2xl border border-line bg-surface p-5" style={{ animationDelay: '400ms' }}>
-          <div className="mb-3 text-xs font-bold text-muted">Group B: 1 attempt</div>
-          <div className="mb-3 flex gap-2">
-            <span className="h-5 w-5 rounded-full border-2 border-lv-yellow" />
-          </div>
-          <div className="font-mono text-3xl font-bold text-muted">6,702</div>
+          <div className="font-mono text-3xl font-bold text-ink">6,535</div>
+          <p className="mt-1 text-xs text-muted">Returned 1 aggregated row inside transaction timeout.</p>
         </div>
       </div>
     )
@@ -270,7 +252,7 @@ function Work({ phase }: { phase: number }) {
       <div className="anim-pop rounded-2xl border border-line bg-surface px-8 py-5 text-center" style={{ animationDelay: '350ms' }}>
         <div className="mb-1 text-xs text-muted">{QUESTION}</div>
         <div className="font-mono text-4xl font-bold">6,535</div>
-        <div className="mt-2 text-xs text-muted">7 of 8 agree, all checks passed. Evidence one click away.</div>
+        <div className="mt-2 text-xs text-muted">3 independent agents aligned · deterministic policy &amp; contract checks passed · Receipt rcpt_01...</div>
       </div>
     </div>
   )

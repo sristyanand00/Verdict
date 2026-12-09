@@ -1,56 +1,68 @@
-// Every call to the backend goes through here. Shapes follow docs/API.md.
-// There is no mock: every call goes to the real server.
-// Locally the server is the same origin (http://localhost:8000, or the Vite proxy in dev).
-// For a deployment where the API lives elsewhere, build with VITE_API_BASE=https://api.example.com.
+// Single authenticated API client for Verdict.
+// Preserves VITE_API_BASE and Vite dev proxy (/api and /v1). Never uses mock replacements.
 
 import type {
   AdminCacheEntry,
+  AdminStats,
   AdminUserRow,
+  AgentRunResult,
   ApiKeyRow,
   ApprovalStatus,
-  Contract,
-  ContractBody,
-  ContractStatus,
-  DataPolicy,
-  Evaluation,
-  Member,
-  OrgInfo,
-  OrgRole,
-  PolicyResponse,
-  Receipt,
   ArenaRunResponse,
   ArenaScore,
   AskEvent,
   AskResponse,
   AskStageEvent,
   AskSummary,
+  AuditResponse,
   AuthResponse,
   CheckDueResult,
+  ConnectionDeleteResult,
+  ConnectionInfo,
+  ConnectionTestResult,
+  Contract,
+  ContractBody,
+  ContractStatus,
+  CreateConnectionRequest,
+  DatabaseAccessResponse,
   DatabaseInfo,
   DatabaseProfile,
   DatabaseSchema,
+  DataPolicy,
+  Evaluation,
+  EvaluationSuite,
   HealthStatus,
   Knowledge,
   LedgerEntry,
   Me,
   Meaning,
   MeaningSuggestion,
+  Member,
   ModelInfo,
   MonitorCadence,
+  OrgInfo,
+  OrgRole,
+  PolicyResponse,
+  ProfileConfig,
+  ProfilesResponse,
+  Receipt,
   ResolveBody,
   ReviewDetail,
   ReviewList,
   SavedItem,
   Settings,
   SqlRunResult,
+  TenantProfile,
   TestedTrust,
   ThreadSummary,
   UploadResult,
+  VerifyRequest,
+  VerifyResponse,
 } from './types'
 
 const BASE = String(import.meta.env.VITE_API_BASE ?? '').replace(/\/+$/, '')
 
-// The login token. The backend reads it from the Authorization header.
+// Login bearer token. Never store warehouse credentials or API keys here.
 const TOKEN_KEY = 'verdict.token'
 export const getToken = () => localStorage.getItem(TOKEN_KEY)
 export function setToken(t: string | null) {
@@ -58,19 +70,68 @@ export function setToken(t: string | null) {
   else localStorage.removeItem(TOKEN_KEY)
 }
 
-// Carries the HTTP status, so screens can tell 401, 402, 403, 429, 503 and 504 apart.
-// The message is the server's own "detail" text, shown to the user as it is.
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  problems: string[]
+  retryAfter?: string
+  constructor(status: number, message: string, opts?: { problems?: string[]; retryAfter?: string }) {
     super(message)
     this.status = status
+    this.problems = opts?.problems ?? []
+    this.retryAfter = opts?.retryAfter
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}, json = true): Promise<T> {
+export function isAbort(e: unknown): boolean {
+  return e instanceof DOMException ? e.name === 'AbortError' : e instanceof Error && e.name === 'AbortError'
+}
+
+export async function parseApiError(res: Response): Promise<ApiError> {
+  let msg = ''
+  let problems: string[] = []
+  try {
+    const body = (await res.json()) as { detail?: unknown }
+    const d = body?.detail
+    if (typeof d === 'string') {
+      msg = d
+    } else if (Array.isArray(d)) {
+      problems = d
+        .map((item) => {
+          if (!item || typeof item !== 'object') return String(item)
+          const rec = item as { loc?: unknown[]; msg?: unknown }
+          const loc = Array.isArray(rec.loc)
+            ? rec.loc
+                .filter((p) => p !== 'body')
+                .map(String)
+                .join('.')
+            : ''
+          const text = typeof rec.msg === 'string' ? rec.msg : 'Invalid field'
+          return loc ? `${loc}: ${text}` : text
+        })
+        .filter(Boolean)
+      msg = problems[0] || 'Validation failed'
+    } else if (d && typeof d === 'object') {
+      const rec = d as { message?: unknown; problems?: unknown }
+      if (typeof rec.message === 'string') msg = rec.message
+      if (Array.isArray(rec.problems)) problems = rec.problems.map(String)
+      if (!msg && problems.length > 0) msg = problems[0]
+      if (!msg) msg = JSON.stringify(d)
+    }
+  } catch {
+    msg = res.statusText
+  }
+
+  const retryAfter = res.headers.get('Retry-After') ?? undefined
+  if (res.status === 401 && getToken()) {
+    setToken(null)
+    window.dispatchEvent(new Event('verdict:logout'))
+  }
+  return new ApiError(res.status, msg || `Request failed (${res.status})`, { problems, retryAfter })
+}
+
+async function fetchWithBase(fullPath: string, init: RequestInit = {}, json = true): Promise<Response> {
   const token = getToken()
-  const res = await fetch(`${BASE}/api${path}`, {
+  const res = await fetch(`${BASE}${fullPath}`, {
     ...init,
     headers: {
       ...(json ? { 'Content-Type': 'application/json' } : {}),
@@ -79,35 +140,22 @@ async function request<T>(path: string, init: RequestInit = {}, json = true): Pr
     },
   })
   if (!res.ok) {
-    let msg = ''
-    try {
-      const body = await res.json()
-      const d = body?.detail
-      msg = typeof d === 'string' ? d : typeof d?.message === 'string' ? d.message : d ? JSON.stringify(d) : ''
-    } catch {
-      msg = res.statusText
-    }
-    const err = new ApiError(res.status, msg || `Request failed (${res.status})`)
-    // 401: the token is gone or expired. Drop it; the app then shows the login page.
-    if (res.status === 401 && getToken()) {
-      setToken(null)
-      window.dispatchEvent(new Event('verdict:logout'))
-    }
-    throw err
+    throw await parseApiError(res)
   }
+  return res
+}
+
+async function request<T>(path: string, init: RequestInit = {}, json = true): Promise<T> {
+  const res = await fetchWithBase(`/api${path}`, init, json)
   return res.json() as Promise<T>
 }
 
-const get = <T>(path: string) => request<T>(path)
+const get = <T>(path: string, signal?: AbortSignal) => request<T>(path, { signal })
 const post = <T>(path: string, body?: unknown, signal?: AbortSignal) =>
   request<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body), signal })
-const put = <T>(path: string, body: unknown, signal?: AbortSignal) => request<T>(path, { method: 'PUT', body: JSON.stringify(body), signal })
-
-// True when a request was stopped on purpose (Cancel, logout), not because it failed.
-export function isAbort(e: unknown): boolean {
-  return e instanceof DOMException ? e.name === 'AbortError' : e instanceof Error && e.name === 'AbortError'
-}
-const del = <T>(path: string) => request<T>(path, { method: 'DELETE' })
+const put = <T>(path: string, body: unknown, signal?: AbortSignal) =>
+  request<T>(path, { method: 'PUT', body: JSON.stringify(body), signal })
+const del = <T>(path: string, signal?: AbortSignal) => request<T>(path, { method: 'DELETE', signal })
 const q = (v: string) => encodeURIComponent(v)
 
 export const api = {
@@ -118,17 +166,28 @@ export const api = {
     await post('/auth/logout').catch(() => undefined)
     setToken(null)
   },
-  me: () => get<Me>('/me'),
-  myUsage: () => get<LedgerEntry[]>('/me/usage'),
+  me: (signal?: AbortSignal) => get<Me>('/me', signal),
+  myUsage: (signal?: AbortSignal) => get<LedgerEntry[]>('/me/usage', signal),
 
   // provider (admin only)
-  adminUsers: () => get<AdminUserRow[]>('/admin/users'),
-  adminUsage: (userId: string) => get<LedgerEntry[]>(`/admin/users/${q(userId)}/usage`),
-  adminCredits: (userId: string, amount: number, note: string) => post<AdminUserRow>(`/admin/users/${q(userId)}/credits`, { amount, note }),
-  adminSetActive: (userId: string, active: boolean) => post<AdminUserRow>(`/admin/users/${q(userId)}/active`, { active }),
-  adminCache: () => get<AdminCacheEntry[]>('/admin/cache'),
+  adminUsers: (signal?: AbortSignal) => get<AdminUserRow[]>('/admin/users', signal),
+  adminUsage: (userId: string, signal?: AbortSignal) => get<LedgerEntry[]>(`/admin/users/${q(userId)}/usage`, signal),
+  adminCredits: (userId: string, amount: number, note: string) =>
+    post<AdminUserRow>(`/admin/users/${q(userId)}/credits`, { amount, note }),
+  adminSetActive: (userId: string, active: boolean) =>
+    post<AdminUserRow>(`/admin/users/${q(userId)}/active`, { active }),
+  adminCache: (signal?: AbortSignal) => get<AdminCacheEntry[]>('/admin/cache', signal),
   clearAdminCache: (databaseId?: string) =>
     del<{ ok: true; removed: number }>(`/admin/cache${databaseId ? `?database_id=${q(databaseId)}` : ''}`),
+  adminStats: (signal?: AbortSignal) => get<AdminStats>('/admin/stats', signal),
+  runAgents: (body: { question: string; database_id?: string; model?: string }, signal?: AbortSignal) =>
+    post<AgentRunResult>('/agents/run', body, signal),
+
+  // external verification (/v1/verify)
+  async verifyCandidate(body: VerifyRequest, signal?: AbortSignal): Promise<VerifyResponse> {
+    const res = await fetchWithBase('/v1/verify', { method: 'POST', body: JSON.stringify(body), signal })
+    return res.json() as Promise<VerifyResponse>
+  },
 
   // asks; ask costs prices.ask credits (402 when there are not enough)
   ask: (
@@ -155,7 +214,6 @@ export const api = {
       parentAskId?: string
       mode?: 'auto' | 'direct' | 'investigation'
       onStage?: (event: AskStageEvent) => void
-      // aborting it also stops the work on the server (the stream is closed)
       signal?: AbortSignal
     },
   ): Promise<AskResponse> {
@@ -180,7 +238,6 @@ export const api = {
         signal: opts?.signal,
       })
     } catch (e) {
-      // A stopped request must not turn into a second, plain ask.
       if (isAbort(e) || opts?.signal?.aborted) throw e
       return api.ask(question, databaseId, opts)
     }
@@ -188,19 +245,7 @@ export const api = {
       return api.ask(question, databaseId, opts)
     }
     if (!res.ok) {
-      let msg = ''
-      try {
-        const body = await res.json()
-        const d = body?.detail
-        msg = typeof d === 'string' ? d : typeof d?.message === 'string' ? d.message : d ? JSON.stringify(d) : ''
-      } catch {
-        msg = res.statusText
-      }
-      if (res.status === 401 && getToken()) {
-        setToken(null)
-        window.dispatchEvent(new Event('verdict:logout'))
-      }
-      throw new ApiError(res.status, msg || `Request failed (${res.status})`)
+      throw await parseApiError(res)
     }
     const ctype = res.headers.get('content-type') || ''
     if (!ctype.includes('text/event-stream')) {
@@ -245,20 +290,25 @@ export const api = {
     if (doneAnswer) return doneAnswer
     throw new ApiError(500, 'Stream ended before returning an answer')
   },
-  threads: (limit = 50, databaseId?: string) =>
-    get<ThreadSummary[]>(`/threads?limit=${limit}${databaseId ? `&database_id=${q(databaseId)}` : ''}`),
-  thread: (threadId: string) => get<AskResponse[]>(`/threads/${q(threadId)}`),
-  recentAsks: (limit = 20, databaseId?: string) =>
-    get<AskSummary[]>(`/asks?limit=${limit}${databaseId ? `&database_id=${q(databaseId)}` : ''}`),
-  getAsk: (id: string) => get<AskResponse>(`/asks/${q(id)}`),
-  askEvents: (id: string) => get<AskEvent[]>(`/asks/${q(id)}/events`),
+  threads: (limit = 50, databaseId?: string, signal?: AbortSignal) =>
+    get<ThreadSummary[]>(`/threads?limit=${limit}${databaseId ? `&database_id=${q(databaseId)}` : ''}`, signal),
+  thread: (threadId: string, signal?: AbortSignal) => get<AskResponse[]>(`/threads/${q(threadId)}`, signal),
+  recentAsks: (limit = 20, databaseId?: string, signal?: AbortSignal) =>
+    get<AskSummary[]>(`/asks?limit=${limit}${databaseId ? `&database_id=${q(databaseId)}` : ''}`, signal),
+  getAsk: (id: string, signal?: AbortSignal) => get<AskResponse>(`/asks/${q(id)}`, signal),
+  askEvents: (id: string, signal?: AbortSignal) => get<AskEvent[]>(`/asks/${q(id)}/events`, signal),
   flagAsk: (id: string, note: string) => post<{ ok: true; review_id: string }>(`/asks/${q(id)}/flag`, { note }),
   chooseOption: (id: string, option: number, saveMeaning?: { term: string; definition: string }) =>
     post<ReviewDetail>(`/asks/${q(id)}/choose`, { option, save_meaning: saveMeaning }),
 
   // review queue
-  reviewList: (status: 'open' | '' = 'open') => get<ReviewList>(`/review?status=${status}`),
-  reviewGet: (id: string) => get<ReviewDetail>(`/review/${q(id)}`),
+  reviewList: (status: 'open' | '' = 'open', opts?: { level?: string; databaseId?: string; signal?: AbortSignal }) => {
+    const params = new URLSearchParams({ status })
+    if (opts?.level) params.set('level', opts.level)
+    if (opts?.databaseId) params.set('database_id', opts.databaseId)
+    return get<ReviewList>(`/review?${params.toString()}`, opts?.signal)
+  },
+  reviewGet: (id: string, signal?: AbortSignal) => get<ReviewDetail>(`/review/${q(id)}`, signal),
   resolve: (id: string, body: ResolveBody) => post<ReviewDetail>(`/review/${q(id)}/resolve`, body),
 
   // SQL
@@ -266,27 +316,29 @@ export const api = {
     post<SqlRunResult>('/sql/run', { database_id: databaseId, sql }, signal),
 
   // databases, models, settings
-  databases: () => get<DatabaseInfo[]>('/databases'),
+  databases: (signal?: AbortSignal) => get<DatabaseInfo[]>('/databases', signal),
   deleteDatabase: (id: string) => del<{ ok: true; id: string }>(`/databases/${q(id)}`),
-  health: () => get<HealthStatus>('/health'),
-  schema: (id: string) => get<DatabaseSchema>(`/databases/${q(id)}/schema`),
-  profile: (id: string) => get<DatabaseProfile>(`/databases/${q(id)}/profile`),
+  health: (signal?: AbortSignal) => get<HealthStatus>('/health', signal),
+  schema: (id: string, signal?: AbortSignal) => get<DatabaseSchema>(`/databases/${q(id)}/schema`, signal),
+  profile: (id: string, signal?: AbortSignal) => get<DatabaseProfile>(`/databases/${q(id)}/profile`, signal),
   upload(file: File, signal?: AbortSignal): Promise<UploadResult> {
     const form = new FormData()
     form.append('file', file)
     return request<UploadResult>('/databases/upload', { method: 'POST', body: form, signal }, false)
   },
-  models: () => get<ModelInfo[]>('/models'),
-  settings: () => get<Settings>('/settings'),
-  saveSettings: (s: Partial<Settings>) => put<Settings>('/settings', s), // admin only
+  models: (signal?: AbortSignal) => get<ModelInfo[]>('/models', signal),
+  settings: (signal?: AbortSignal) => get<Settings>('/settings', signal),
+  saveSettings: (s: Partial<Settings>) => put<Settings>('/settings', s),
 
-  // knowledge; delete is admin only
-  knowledge: (databaseId: string) => get<Knowledge>(`/knowledge?database_id=${q(databaseId)}`),
-  knowledgeSuggestions: (databaseId: string) =>
-    get<MeaningSuggestion[]>(`/knowledge/suggestions?database_id=${q(databaseId)}`),
+  // knowledge
+  knowledge: (databaseId: string, signal?: AbortSignal) =>
+    get<Knowledge>(`/knowledge?database_id=${q(databaseId)}`, signal),
+  knowledgeSuggestions: (databaseId: string, signal?: AbortSignal) =>
+    get<MeaningSuggestion[]>(`/knowledge/suggestions?database_id=${q(databaseId)}`, signal),
   addMeaning: (m: { term: string; definition: string; sql_hint?: string }, databaseId: string) =>
     post<Meaning>('/knowledge/meanings', { database_id: databaseId, ...m }),
-  deleteKnowledge: (kind: 'meanings' | 'examples' | 'known', id: string) => del<{ ok: true }>(`/knowledge/${kind}/${q(id)}`),
+  deleteKnowledge: (kind: 'meanings' | 'examples' | 'known', id: string) =>
+    del<{ ok: true }>(`/knowledge/${kind}/${q(id)}`),
   recheckKnown: (id: string, signal?: AbortSignal) =>
     post<{ ok: boolean; changed: boolean; saved_value: unknown; value_now: unknown; result: SqlRunResult }>(
       `/knowledge/known/${q(id)}/recheck`,
@@ -294,8 +346,8 @@ export const api = {
       signal,
     ),
 
-  // saved answers and scheduled monitors; rerun costs prices.ask
-  saved: () => get<SavedItem[]>('/saved'),
+  // saved answers and scheduled monitors
+  saved: (signal?: AbortSignal) => get<SavedItem[]>('/saved', signal),
   save: (askId: string, name: string) => post<SavedItem>('/saved', { ask_id: askId, name }),
   deleteSaved: (id: string) => del<{ ok: true }>(`/saved/${q(id)}`),
   rerunSaved: (id: string, signal?: AbortSignal) => post<SavedItem>(`/saved/${q(id)}/rerun`, undefined, signal),
@@ -304,52 +356,117 @@ export const api = {
   checkDueMonitors: (signal?: AbortSignal) => post<CheckDueResult>('/saved/check-due', undefined, signal),
 
   // proof pages and the Model Arena
-  results: () => get<Record<string, unknown>>('/results'), // 404 until the evaluation writes results.json
-  testedTrust: () => get<{ tested_trust: TestedTrust | null }>('/tested-trust'), // open, no login
-  arenaScores: () => get<ArenaScore[]>('/arena/models'),
-  arenaKeys: () => get<string[]>('/arena'),
-  arenaCached: (key: string) => get<unknown>(`/arena/${q(key)}`), // shape not fixed in docs/API.md yet
-  // own model free, each outside model costs prices.arena_outside_model; 402 before anything runs
+  results: (signal?: AbortSignal) => get<Record<string, unknown>>('/results', signal),
+  testedTrust: (signal?: AbortSignal) => get<{ tested_trust: TestedTrust | null }>('/tested-trust', signal),
+  arenaScores: (signal?: AbortSignal) => get<ArenaScore[]>('/arena/models', signal),
+  arenaKeys: (signal?: AbortSignal) => get<string[]>('/arena', signal),
+  arenaCached: (key: string, signal?: AbortSignal) => get<unknown>(`/arena/${q(key)}`, signal),
   arenaRun: (question: string, models: string[], databaseId: string, signal?: AbortSignal) =>
     post<ArenaRunResponse>('/arena/run', { question, database_id: databaseId, models }, signal),
 
-  // semantic contracts (Company Intelligence)
-  contracts: (databaseId: string, status?: ContractStatus) =>
-    get<Contract[]>(`/contracts?database_id=${q(databaseId)}${status ? `&status=${status}` : ''}`),
-  createContract: (databaseId: string, contract: ContractBody) => post<Contract>('/contracts', { database_id: databaseId, contract }),
+  // semantic contracts
+  contracts: (
+    databaseId: string,
+    opts?: ContractStatus | { status?: ContractStatus; metricId?: string; signal?: AbortSignal },
+  ) => {
+    const params = new URLSearchParams({ database_id: databaseId })
+    const o = typeof opts === 'string' ? { status: opts } : opts
+    if (o?.status) params.set('status', o.status)
+    if (o?.metricId) params.set('metric_id', o.metricId)
+    return get<Contract[]>(`/contracts?${params.toString()}`, o?.signal)
+  },
+  contract: (id: string, signal?: AbortSignal) => get<Contract>(`/contracts/${q(id)}`, signal),
+  createContract: (databaseId: string, contract: ContractBody) =>
+    post<Contract>('/contracts', { database_id: databaseId, contract }),
   approveContract: (id: string) => post<Contract>(`/contracts/${q(id)}/approve`),
-  async exportContracts(databaseId: string, format: 'yaml' | 'json' = 'yaml'): Promise<string> {
-    const token = getToken()
-    const res = await fetch(`${BASE}/api/contracts/export?database_id=${q(databaseId)}&format=${format}&status=all`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
-    if (!res.ok) throw new ApiError(res.status, `Export failed (${res.status})`)
+  importContracts: (databaseId: string, format: 'yaml' | 'json', text: string, signal?: AbortSignal) =>
+    post<Contract[]>('/contracts/import', { database_id: databaseId, format, text }, signal),
+  async exportContracts(
+    databaseId: string,
+    format: 'yaml' | 'json' = 'yaml',
+    status: 'approved' | 'all' = 'approved',
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const res = await fetchWithBase(
+      `/api/contracts/export?database_id=${q(databaseId)}&format=${format}&status=${status}`,
+      { signal },
+      false,
+    )
     return res.text()
   },
 
-  // receipts and human review of REVIEW decisions (Trust Center)
-  receipts: (approvalStatus?: ApprovalStatus) => get<Receipt[]>(`/receipts${approvalStatus ? `?approval_status=${approvalStatus}` : ''}`),
-  receipt: (id: string) => get<Receipt>(`/receipts/${q(id)}`),
-  resolveReceipt: (id: string, approve: boolean, note?: string) => post<Receipt>(`/receipts/${q(id)}/resolve`, { approve, note }),
+  // receipts and Trust Center
+  receipts: (approvalStatus?: ApprovalStatus, limit = 100, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ limit: String(limit) })
+    if (approvalStatus) params.set('approval_status', approvalStatus)
+    return get<Receipt[]>(`/receipts?${params.toString()}`, signal)
+  },
+  receipt: (id: string, signal?: AbortSignal) => get<Receipt>(`/receipts/${q(id)}`, signal),
+  resolveReceipt: (id: string, approve: boolean, note?: string) =>
+    post<Receipt>(`/receipts/${q(id)}/resolve`, { approve, note }),
 
-  // organization: members, roles, API keys, data policies
-  org: () => get<OrgInfo>('/org'),
-  members: () => get<Member[]>('/org/members'),
+  // organization: members, roles, API keys, data policies, access
+  org: (signal?: AbortSignal) => get<OrgInfo>('/org', signal),
+  members: (signal?: AbortSignal) => get<Member[]>('/org/members', signal),
   addMember: (m: { name: string; email: string; password: string; role: OrgRole }) => post<Member>('/org/members', m),
-  changeMember: (id: string, change: { role?: OrgRole; active?: boolean }) => put<Member>(`/org/members/${q(id)}`, change),
-  apiKeys: () => get<ApiKeyRow[]>('/org/api-keys'),
-  createApiKey: (name: string, role: OrgRole) => post<ApiKeyRow>('/org/api-keys', { name, role }),
+  changeMember: (id: string, change: { role?: OrgRole; active?: boolean }) =>
+    put<Member>(`/org/members/${q(id)}`, change),
+  apiKeys: (signal?: AbortSignal) => get<ApiKeyRow[]>('/org/api-keys', signal),
+  createApiKey: (name: string, role: 'analyst' | 'viewer' | OrgRole) =>
+    post<ApiKeyRow>('/org/api-keys', { name, role }),
   revokeApiKey: (id: string) => del<ApiKeyRow>(`/org/api-keys/${q(id)}`),
-  policy: (databaseId: string) => get<PolicyResponse>(`/databases/${q(databaseId)}/policy`),
-  putPolicy: (databaseId: string, policy: DataPolicy) => put<PolicyResponse>(`/databases/${q(databaseId)}/policy`, policy),
+  policy: (databaseId: string, signal?: AbortSignal) => get<PolicyResponse>(`/databases/${q(databaseId)}/policy`, signal),
+  putPolicy: (databaseId: string, policy: DataPolicy) =>
+    put<PolicyResponse>(`/databases/${q(databaseId)}/policy`, policy),
+  databaseAccess: (databaseId: string, signal?: AbortSignal) =>
+    get<DatabaseAccessResponse>(`/databases/${q(databaseId)}/access`, signal),
 
   // evaluations (Model Performance)
-  evaluations: () => get<Evaluation[]>('/evaluations'),
-  evaluation: (id: string) => get<Evaluation>(`/evaluations/${q(id)}`),
-  runEvaluation: (agents: 'scripted' | 'live' = 'scripted') => post<Evaluation>('/evaluations/run', { agents }),
+  evaluationSuites: (signal?: AbortSignal) => get<EvaluationSuite[]>('/evaluations/suites', signal),
+  evaluations: (signal?: AbortSignal) => get<Evaluation[]>('/evaluations', signal),
+  evaluation: (id: string, signal?: AbortSignal) => get<Evaluation>(`/evaluations/${q(id)}`, signal),
+  runEvaluation: (
+    opts: 'scripted' | 'live' | { suite?: string; agents?: 'scripted' | 'live'; signal?: AbortSignal } = 'scripted',
+  ) => {
+    const o = typeof opts === 'string' ? { agents: opts } : opts
+    return post<Evaluation>(
+      '/evaluations/run',
+      { suite: o.suite ?? 'shop-v1', agents: o.agents ?? 'scripted' },
+      o.signal,
+    )
+  },
+
+  // tenant intelligence profiles
+  profiles: (signal?: AbortSignal) => get<ProfilesResponse>('/profiles', signal),
+  createProfile: (config: ProfileConfig, notes = '', signal?: AbortSignal) =>
+    post<TenantProfile>('/profiles', { config, notes }, signal),
+  evaluateProfile: (id: string, signal?: AbortSignal) =>
+    post<TenantProfile>(`/profiles/${q(id)}/evaluate`, undefined, signal),
+  approveProfile: (id: string, signal?: AbortSignal) =>
+    post<TenantProfile>(`/profiles/${q(id)}/approve`, undefined, signal),
+  activateProfile: (id: string, signal?: AbortSignal) =>
+    post<TenantProfile>(`/profiles/${q(id)}/activate`, undefined, signal),
+  rollbackProfile: (signal?: AbortSignal) => post<TenantProfile>('/profiles/rollback', undefined, signal),
+
+  // enterprise data connections
+  connections: (signal?: AbortSignal) => get<ConnectionInfo[]>('/connections', signal),
+  createConnection: (body: CreateConnectionRequest, signal?: AbortSignal) =>
+    post<ConnectionInfo>('/connections', body, signal),
+  testConnection: (id: string, signal?: AbortSignal) =>
+    post<ConnectionTestResult>(`/connections/${q(id)}/test`, undefined, signal),
+  deleteConnection: (id: string, signal?: AbortSignal) =>
+    del<ConnectionDeleteResult>(`/connections/${q(id)}`, signal),
+
+  // audit log
+  audit: (opts?: { limit?: number; action?: string; signal?: AbortSignal }) => {
+    const params = new URLSearchParams()
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit))
+    if (opts?.action) params.set('action', opts.action)
+    const qs = params.toString()
+    return get<AuditResponse>(`/audit${qs ? `?${qs}` : ''}`, opts?.signal)
+  },
 }
 
-// Tell other parts of the page (review count, credits) that something changed.
 export function notifyChanged() {
   window.dispatchEvent(new Event('verdict:changed'))
 }

@@ -1,25 +1,36 @@
-// A select for the current database. Databases whose file is not on the server are shown but cannot be picked.
-// The last option uploads a SQLite file. The upload runs in the workspace (lib/workspace.tsx), so it
-// survives leaving the page; when it succeeds the new database becomes the one in use, with no reload.
+// Database selector across preloaded databases, user/org uploads, and enterprise data connections.
+// Supports uploading CSV, Excel (.xlsx/.xlsm), Parquet, and SQLite files when permitted.
 
 import { useRef } from 'react'
+import { PERMS } from '../lib/rbac'
 import { useDatabase } from '../lib/useDatabase'
 import { useNow } from '../lib/useNow'
+import { useSession } from '../lib/useSession'
 import { elapsedSeconds, useWorkspace } from '../lib/useWorkspace'
+import type { DatabaseInfo } from '../lib/types'
 
 const UPLOAD = '__upload__'
-// how long the upload's result stays next to the picker
 const RECENT_MS = 2 * 60 * 1000
-export const SQLITE_ACCEPT = '.sqlite,.sqlite3,.db'
+export const UPLOAD_ACCEPT = '.csv,.xlsx,.xlsm,.parquet,.sqlite,.sqlite3,.db'
+
+function engineTag(d: DatabaseInfo): string {
+  if (d.source === 'connection') {
+    const eng = d.engine === 'postgres' ? 'PostgreSQL' : d.engine ? d.engine[0].toUpperCase() + d.engine.slice(1) : 'Connection'
+    return ` (${eng} connection)`
+  }
+  if (d.source === 'upload') return ' (upload)'
+  return ''
+}
 
 export function DatabasePicker({ disabled = false, allowUpload = true }: { disabled?: boolean; allowUpload?: boolean }) {
   const { databases, current, error, choose } = useDatabase()
+  const { can } = useSession()
   const w = useWorkspace()
   const input = useRef<HTMLInputElement>(null)
   const task = w.ws.upload
   const uploading = task?.status === 'running'
-  // every second while uploading (the timer); every 10 s afterwards, to hide the result message
   const now = useNow(uploading || !!task?.finishedAt, uploading ? 1000 : 10000)
+  const canUpload = allowUpload && can(PERMS.UPLOAD)
 
   function pick(file: File | undefined) {
     if (file) w.uploadFile(file)
@@ -40,39 +51,43 @@ export function DatabasePicker({ disabled = false, allowUpload = true }: { disab
             if (e.target.value === UPLOAD) input.current?.click()
             else choose(e.target.value)
           }}
-          className="max-w-[22rem] truncate rounded-md border border-line bg-surface px-2.5 py-1.5 text-sm text-ink focus:border-brand focus:outline-none disabled:opacity-60"
+          className="max-w-[24rem] truncate rounded-md border border-line bg-surface px-2.5 py-1.5 text-sm text-ink focus:border-brand focus:outline-none disabled:opacity-60"
         >
           {!current && <option value="">{databases.length ? 'Pick a database' : 'No databases yet'}</option>}
           {databases.map((d) => (
             <option key={d.id} value={d.id} disabled={!d.available}>
               {d.name}
-              {d.source === 'upload' ? ' (your upload)' : ''}
-              {d.available ? '' : ' (not available)'}
+              {engineTag(d)}
+              {d.available ? '' : ' (unavailable)'}
             </option>
           ))}
-          {allowUpload && (
+          {canUpload && (
             <>
-              <option disabled value="__sep__">──────────</option>
-              <option value={UPLOAD}>+ Upload SQLite database</option>
+              <option disabled value="__sep__">
+                ──────────
+              </option>
+              <option value={UPLOAD}>+ Upload CSV, Excel, Parquet, or SQLite</option>
             </>
           )}
         </select>
       </label>
-      {allowUpload && (
-        <input ref={input} type="file" accept={SQLITE_ACCEPT} className="hidden" onChange={(e) => pick(e.target.files?.[0])} />
+      {canUpload && (
+        <input ref={input} type="file" accept={UPLOAD_ACCEPT} className="hidden" onChange={(e) => pick(e.target.files?.[0])} />
       )}
-      {allowUpload && uploading && (
+      {canUpload && uploading && (
         <span className="flex items-center gap-2 text-xs text-muted">
-          Uploading and checking {task?.fileName}... {elapsedSeconds(task?.startedAt ?? null, now)} s
+          Uploading and indexing {task?.fileName}... {elapsedSeconds(task?.startedAt ?? null, now)} s
           <button type="button" onClick={w.cancelUpload} className="rounded border border-line px-2 py-0.5 hover:border-lv-red hover:text-lv-red">
             Cancel
           </button>
         </span>
       )}
-      {allowUpload && !uploading && task?.message && task.finishedAt !== null && now - task.finishedAt < RECENT_MS && (
+      {canUpload && !uploading && task?.message && task.finishedAt !== null && now - task.finishedAt < RECENT_MS && (
         <span className={`text-xs ${task.message.ok ? 'text-lv-green' : 'text-lv-red'}`}>{task.message.text}</span>
       )}
-      {!uploading && current?.description && <span className="hidden max-w-[28rem] truncate text-xs text-muted lg:inline">{current.description}</span>}
+      {!uploading && current?.description && (
+        <span className="hidden max-w-[28rem] truncate text-xs text-muted lg:inline">{current.description}</span>
+      )}
     </div>
   )
 }
