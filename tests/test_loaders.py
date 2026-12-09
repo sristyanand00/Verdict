@@ -2,10 +2,10 @@ import json
 from collections import Counter
 
 import pytest
-
-from tests.fixtures import make_tiny_db
 from verdict import config
 from verdict.data.loaders import BirdTask, has_database, load_bird_dev, load_bird_train
+
+from tests.fixtures import make_tiny_db
 
 ITEM = {
     "question_id": 0,

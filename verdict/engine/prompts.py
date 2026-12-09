@@ -94,14 +94,12 @@ class PromptVersion:
         Saved with every result. If two results share a version name but not a
         fingerprint, the prompt changed without a new version.
         """
-        example = dict(
-            schema="CREATE TABLE t (id INTEGER PRIMARY KEY, city TEXT);", question="How many rows?",
-        )
+        schema, question = "CREATE TABLE t (id INTEGER PRIMARY KEY, city TEXT);", "How many rows?"
         rendered = [
-            user_prompt(self, **example),
-            user_prompt(self, **example, hint="h", knowledge="k", conversation_context="c",
-                        profile_context="p"),
-            user_prompt(self, **example, allow_cannot_answer=False),
+            user_prompt(self, schema=schema, question=question),
+            user_prompt(self, schema=schema, question=question, hint="h", knowledge="k",
+                        conversation_context="c", profile_context="p"),
+            user_prompt(self, schema=schema, question=question, allow_cannot_answer=False),
         ]
         blob = json.dumps(
             [self.name, self.system, self.schema_format, self.sample_rows, self.max_schema_chars, rendered],
@@ -161,10 +159,10 @@ def create_table_schema(db_path: str | Path, sample_rows: int, max_chars: int | 
     """
     from verdict.data.schema import get_schema
 
-    full = get_schema(db_path, num_samples=sample_rows)
+    full = get_schema(Path(db_path), num_samples=sample_rows)
     if max_chars is None:
         return full
-    return shorten_schema(full, lambda: get_schema(db_path, num_samples=0), max_chars)
+    return shorten_schema(full, lambda: get_schema(Path(db_path), num_samples=0), max_chars)
 
 
 def schema_text(version: str | PromptVersion, db_path: str | Path, allow_sample_values: bool = True) -> str:

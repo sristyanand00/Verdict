@@ -152,9 +152,7 @@ def _is_forbidden_attr(attr: str) -> bool:
         return True
     if attr.startswith("to_") and attr not in _SAFE_TO_ATTRS:
         return True
-    if any(attr.startswith(p) for p in _BLOCKED_ATTR_PREFIXES):
-        return True
-    return False
+    return bool(any(attr.startswith(p) for p in _BLOCKED_ATTR_PREFIXES))
 
 
 class SandboxSecurityError(ValueError):
@@ -193,9 +191,8 @@ def validate_python_ast(code: str) -> None:
         elif isinstance(node, ast.Attribute):
             if _is_forbidden_attr(node.attr):
                 raise SandboxSecurityError(f"Attribute '{node.attr}' is not allowed in the analytics sandbox.")
-        elif isinstance(node, ast.Name):
-            if node.id.startswith("__") or node.id in _FORBIDDEN_NAMES:
-                raise SandboxSecurityError(f"Name '{node.id}' is not allowed in the analytics sandbox.")
+        elif isinstance(node, ast.Name) and (node.id.startswith("__") or node.id in _FORBIDDEN_NAMES):
+            raise SandboxSecurityError(f"Name '{node.id}' is not allowed in the analytics sandbox.")
 
 
 _RUNNER_SCRIPT = '''
@@ -421,19 +418,20 @@ def run_python_sandbox(
             "OPENBLAS_NUM_THREADS": "1",
         }
         try:
-            proc = subprocess.run(
+            proc = subprocess.run(  # noqa: S603  (fixed argv: this interpreter in isolated mode, our runner file)
                 [sys.executable, "-I", str(runner)],
                 cwd=tmp_path,
                 env=clean_env,
                 capture_output=True,
                 text=True,
                 timeout=limit_s,
+                check=False,   # a failing analysis is reported from its output, not raised
             )
         except subprocess.TimeoutExpired:
             return PythonSandboxResult(
                 ok=False, error=f"Python analysis exceeded {limit_s:.1f}s timeout.", elapsed_ms=ms()
             )
-        except Exception as e:
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
             return PythonSandboxResult(
                 ok=False, error=f"Sandbox launch error: {e}", elapsed_ms=ms()
             )
@@ -450,7 +448,7 @@ def run_python_sandbox(
 
     try:
         out = json.loads(proc.stdout)
-    except Exception as e:
+    except (ValueError, TypeError) as e:
         return PythonSandboxResult(ok=False, error=f"Invalid sandbox output: {e}", elapsed_ms=ms())
 
     cols = tuple(str(c) for c in out.get("columns", []))

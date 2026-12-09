@@ -20,12 +20,15 @@ the cache off, so users always get fresh attempts.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import inspect
 import json
 import os
 import threading
 import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as wait_futures
+import urllib.parse
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor
+from concurrent.futures import wait as wait_futures
 from pathlib import Path
 from typing import Protocol
 
@@ -150,7 +153,7 @@ class GeminiWriter(_CountsTokens):
                     self._add_usage(getattr(meta, "prompt_token_count", 0),
                                     getattr(meta, "candidates_token_count", 0))
                 break
-            except Exception as e:  # network, quota, safety block
+            except Exception as e:  # noqa: BLE001  (the Gemini SDK raises network, quota and safety types; classified below)
                 err = f"{type(e).__name__}: {e}"
                 # Only "too many requests" and "server busy" are worth waiting for.
                 if wait_s is None or not any(code in err for code in ("429", "503")):
@@ -205,15 +208,13 @@ class GeminiWriter(_CountsTokens):
 def _is_cancelled(cancel_event: threading.Event | None, deadline: float | None) -> bool:
     if cancel_event is not None and cancel_event.is_set():
         return True
-    if deadline is not None and time.monotonic() >= deadline:
-        return True
-    return False
+    return bool(deadline is not None and time.monotonic() >= deadline)
 
 
 def _call_one(one_fn, *args, cancel_event: threading.Event | None, deadline: float | None):
     """Invoke ``_one`` passing cancel/deadline only when supported (test fakes may omit them)."""
     params = inspect.signature(one_fn).parameters
-    kwargs = {}
+    kwargs: dict[str, object] = {}
     if "cancel_event" in params:
         kwargs["cancel_event"] = cancel_event
     if "deadline" in params:
@@ -297,6 +298,9 @@ class OpenAICompatWriter(_CountsTokens):
         top_p: float | None = None,
     ):
         self.base_url = base_url.rstrip("/")
+        # Checked here, refused where requests are made (a bad URL reads as "unreachable",
+        # as before); only http and https URLs are ever opened.
+        self._url_ok = urllib.parse.urlsplit(self.base_url).scheme in ("http", "https")
         self.model = model
         self.temperature = temperature
         self.max_tokens = max_tokens
@@ -346,11 +350,13 @@ class OpenAICompatWriter(_CountsTokens):
         if self.top_p is not None:
             payload["top_p"] = self.top_p
         body = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
+        if not self._url_ok:
+            return "", f"model server URL must be http or https: {self.base_url!r}"
+        req = urllib.request.Request(  # noqa: S310  (http/https only: checked just above)
             f"{self.base_url}/chat/completions", data=body, headers=self._headers(), method="POST"
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310  (http/https only)
                 data = json.loads(resp.read().decode("utf-8"))
             usage = data.get("usage") or {}
             self._add_usage(usage.get("prompt_tokens"), usage.get("completion_tokens"))
@@ -358,7 +364,9 @@ class OpenAICompatWriter(_CountsTokens):
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:300]
             return "", f"HTTP {e.code}: {detail}"
-        except Exception as e:  # connection refused, timeout, bad JSON
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError,
+                http.client.HTTPException) as e:
+            # connection refused, timeout, bad JSON, or a reply that is not the expected object
             return "", f"{type(e).__name__}: {e}"
 
     def write(
@@ -397,11 +405,13 @@ class OpenAICompatWriter(_CountsTokens):
         """True if the server answers GET /models. Used by /api/health."""
         import urllib.request
 
-        req = urllib.request.Request(f"{self.base_url}/models", headers=self._headers())
+        if not self._url_ok:
+            return False
+        req = urllib.request.Request(f"{self.base_url}/models", headers=self._headers())  # noqa: S310  (http/https only)
         try:
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310  (http/https only)
                 return 200 <= resp.status < 300
-        except Exception:
+        except (OSError, ValueError, http.client.HTTPException):
             return False
 
 

@@ -31,6 +31,7 @@ from sqlglot import exp
 
 from verdict import config
 from verdict.data.loaders import BirdTask
+from verdict.engine.sqltext import SQL_PARSE_ERRORS
 
 #: Databases above this size are not copied.
 MAX_DB_MB = 70
@@ -107,8 +108,8 @@ def make_unanswerable(
             task = by_db[db].pop()
             try:
                 used = gold_tables(task.gold_sql)
-            except Exception:
-                continue
+            except SQL_PARSE_ERRORS:
+                continue  # an unreadable gold query: pick another question
             drop = [t for t in tables_of[db] if t.lower() in used]
             keep = [t for t in tables_of[db] if t.lower() not in used]
             if not drop or not keep:  # nothing to remove, or nothing left

@@ -11,7 +11,6 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-
 from verdict.data.loaders import BirdTask
 from verdict.engine import prompts
 from verdict.engine.generate import build_prompt as product_prompt

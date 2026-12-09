@@ -124,7 +124,7 @@ def _dedupe(names: list[str]) -> list[str]:
             while candidate in seen:
                 seen[n] += 1
                 candidate = f"{n}_{seen[n]}"
-            n = candidate
+            n = candidate  # noqa: PLW2901  (the de-duplicated name replaces the original)
         seen[n] = 1
         out.append(n)
     return out
@@ -173,7 +173,7 @@ def _read_excel(path: Path) -> dict[str, pd.DataFrame]:
     _check_xlsx_unpacked(path)
     try:
         frames = pd.read_excel(path, sheet_name=None)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  (pandas/openpyxl raise many types on untrusted files)
         raise IngestError(f"Could not read {path.name} as an Excel file: {e}") from None
     if len(frames) > MAX_TABLES:
         raise IngestError(f"{path.name} has more than {MAX_TABLES} sheets.")
@@ -191,7 +191,7 @@ def _check_parquet_metadata(path: Path) -> None:
         return
     try:
         meta = pq.ParquetFile(path).metadata
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  (pyarrow raises many types on untrusted files)
         raise IngestError(f"Could not read {path.name} as a Parquet file: {e}") from None
     if meta.num_rows > MAX_TABLE_ROWS:
         raise IngestError(f"{path.name} has more than {MAX_TABLE_ROWS:,} rows.")
@@ -213,11 +213,11 @@ def _read_parquet(path: Path) -> pd.DataFrame:
                 return con.execute(f"SELECT * FROM read_parquet('{escaped}')").df()
             finally:
                 con.close()
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001  (duckdb raises many types on untrusted files)
             raise IngestError(
                 f"Could not read {path.name} as a Parquet file (install pyarrow or duckdb): {e}"
             ) from None
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  (pyarrow raises many types on untrusted files)
         raise IngestError(f"Could not read {path.name} as a Parquet file: {e}") from None
 
 
@@ -235,14 +235,14 @@ def _write_tables(frames: dict[str, pd.DataFrame], db_path: Path) -> IngestResul
 
     con = sqlite3.connect(db_path)
     try:
-        for table, df in zip(table_names, frames.values()):
-            df = df.dropna(how="all")
+        for table, df in zip(table_names, frames.values(), strict=False):
+            df = df.dropna(how="all")  # noqa: PLW2901  (the cleaned frame replaces the raw one)
             originals = [str(c) for c in df.columns]
             clean = _dedupe([clean_name(c, f"column_{i + 1}") for i, c in enumerate(originals)])
             df.columns = clean
             df.to_sql(table, con, index=False)
             tables[table] = len(df)
-            columns[table] = dict(zip(clean, originals))
+            columns[table] = dict(zip(clean, originals, strict=False))
         con.commit()
     finally:
         con.close()
@@ -349,7 +349,7 @@ def _ingest_child(src: str, out_dir: str, db_name: str, memory_mb: int, conn) ->
         conn.send(("error", str(e)))
     except MemoryError:
         conn.send(("error", "The file needs more memory to read than this server allows."))
-    except Exception as e:  # pandas and the readers raise many kinds
+    except Exception as e:  # noqa: BLE001  (top of the ingest process: pandas and the readers raise many kinds)
         conn.send(("error", f"Could not read the file ({type(e).__name__})."))
     finally:
         conn.close()

@@ -1,5 +1,6 @@
-from verdict.engine.ambiguity import find_split, label_meanings, split_min_size
-from verdict.engine.group import AnswerGroup, Grouping
+from verdict.engine.ambiguity import label_meanings
+from verdict.eval.legacy.group import AnswerGroup, Grouping
+from verdict.eval.legacy.split import find_split, split_min_size
 from verdict.verifier.types import ExecutionResult
 
 

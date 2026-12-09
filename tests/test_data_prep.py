@@ -2,8 +2,6 @@ import json
 from pathlib import Path
 
 import pytest
-
-from tests.fixtures import make_tiny_db
 from verdict.data.loaders import BirdTask
 from verdict.train.data_prep import (
     SchemaStore,
@@ -14,6 +12,8 @@ from verdict.train.data_prep import (
     shorten_schema,
     sql_answer,
 )
+
+from tests.fixtures import make_tiny_db
 
 
 def task(db_id="tiny", evidence="year means school year"):

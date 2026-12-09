@@ -48,7 +48,7 @@ def test_hint_is_added_only_when_given():
 
 
 def test_qwen_prompt_style_matches_training_format():
-    from verdict.engine.generate import QWEN_SYSTEM_INSTRUCTION
+    from verdict.engine.prompts import QWEN_V1_SYSTEM as QWEN_SYSTEM_INSTRUCTION
 
     assert "SQLite SELECT query" in QWEN_SYSTEM_INSTRUCTION
     p = build_prompt(

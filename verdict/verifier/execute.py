@@ -16,6 +16,11 @@ from verdict.verifier.types import ExecutionResult
 #: millions of rows; 10,000 is well above the size of any BIRD gold answer.
 MAX_ROWS = 10_000
 
+#: The product's per-query time limit (API SQL runs, the trust engine's restricted
+#: run). Questions on an uploaded spreadsheet should take milliseconds; anything
+#: slower is almost certainly a bad join.
+QUERY_TIMEOUT_S = 5.0
+
 
 def execute_query(
     sql: str,
@@ -89,7 +94,7 @@ def execute_query(
         )
     except sqlite3.Error as e:
         return ExecutionResult(status="error", error=f"{type(e).__name__}: {e}", elapsed_ms=ms())
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  (reported as status "crashed": a verifier defect, not a query error)
         # A defect in the verifier rather than in the query.
         return ExecutionResult(status="crashed", error=f"{type(e).__name__}: {e}", elapsed_ms=ms())
     finally:

@@ -1,9 +1,9 @@
 import pickle
 
 import pytest
+from verdict.train.reward import REWARD_SCHEMES, SQLRewardFunction, extract_sql
 
 from tests.fixtures import make_tiny_db
-from verdict.train.reward import REWARD_SCHEMES, SQLRewardFunction, extract_sql
 
 GOLD = "SELECT name FROM students WHERE year = 2"
 

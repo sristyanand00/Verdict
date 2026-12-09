@@ -17,15 +17,13 @@ Arctic-Text2SQL-R1 (arXiv:2505.20315). The other schemes in REWARD_SCHEMES
 exist for ablations against that default.
 """
 
-import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+from verdict.engine.sqltext import extract_sql
 from verdict.verifier.compare import compare_results
 from verdict.verifier.execute import execute_query
-
-_SQL_BLOCK = re.compile(r"```(?:sql)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 
 #: Reward for each outcome. "failed" covers every query that did not run.
 REWARD_SCHEMES: dict[str, dict[str, float]] = {
@@ -71,18 +69,6 @@ def failure_reason(status: str, error: str | None) -> str:
             return reason
     return "other error"
 
-
-def extract_sql(text: str) -> str:
-    """Return the SQL from a model completion.
-
-    Uses the last fenced code block, since models often draft a query and then
-    restate the final answer at the end. Without a fence, the whole completion
-    is treated as SQL.
-    """
-    blocks = _SQL_BLOCK.findall(text or "")
-    if blocks:
-        return blocks[-1].strip()
-    return (text or "").strip()
 
 
 class SQLRewardFunction:

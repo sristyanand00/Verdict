@@ -80,7 +80,7 @@ def check() -> None:
         raise FileNotFoundError(
             "BIRD dev set not found.\n  "
             + "\n  ".join(problems)
-            + "\n\nRun: powershell -ExecutionPolicy Bypass -File scripts\\fetch_bird.ps1"
+            + "\n\nDownload BIRD dev from https://bird-bench.github.io/ and unpack it into this folder."
         )
 
 

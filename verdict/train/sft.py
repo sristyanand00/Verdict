@@ -39,15 +39,15 @@ from verdict.engine.prompts import get_version
 from verdict.train.data_prep import TRAINING_PROMPT_VERSION, SchemaStore, render_prompt, sql_answer
 from verdict.train.evaluation import evaluate_tasks
 from verdict.train.modeling import (
-    amp_dtype,
-    needs_grad_scaler,
     LoraSettings,
     adapter_base_model,
+    amp_dtype,
     completion_token_logprobs,
     count_parameters,
     is_adapter_dir,
     load_for_training,
     load_tokenizer,
+    needs_grad_scaler,
     trainable_parameters,
 )
 from verdict.train.reward import SQLRewardFunction
@@ -79,7 +79,7 @@ class SFTConfig:
     # Prompt: identical to GRPO, so the model is trained on what it will see.
     # From the training prompt version (verdict.engine.prompts), so the
     # schema the model learns on is the one it is evaluated and served with.
-    max_schema_chars: int = get_version(TRAINING_PROMPT_VERSION).max_schema_chars
+    max_schema_chars: int | None = get_version(TRAINING_PROMPT_VERSION).max_schema_chars
     schema_sample_rows: int = get_version(TRAINING_PROMPT_VERSION).sample_rows
     include_evidence: bool = True
     max_answer_tokens: int = 256  # longer gold answers are skipped (GRPO generates at most 256)
@@ -172,7 +172,7 @@ class SFTTrainer:
         """``(prompt_ids, answer_ids)``; the answer ends with the end-of-turn token."""
         prompt = self.tokenizer(self.prompt_for(task), add_special_tokens=False)["input_ids"]
         answer = self.tokenizer(sql_answer(task.gold_sql), add_special_tokens=False)["input_ids"]
-        return prompt, answer + [self.eos_id]
+        return prompt, [*answer, self.eos_id]
 
     def _examples(self, tasks: list[BirdTask]) -> list[tuple[int, list[int], list[int]]]:
         c = self.config
@@ -300,7 +300,7 @@ class SFTTrainer:
                     self.metrics["loss"].append([s, loss])
                     _log(
                         f"[step {s}/{total_steps} epoch {epoch + 1}] loss {loss:.4f} | "
-                        f"lr {self.scheduler.get_last_lr()[0]:.2e} | {per_step:.1f}s/step, "
+                        f"lr {self._lr():.2e} | {per_step:.1f}s/step, "
                         f"about {per_step * (total_steps - s) / 60:.0f} min left"
                     )
                     window, t_window = [], time.time()
@@ -341,7 +341,14 @@ class SFTTrainer:
         ok = [t for t in tasks if (self.db_root / t.db_id / f"{t.db_id}.sqlite").exists()]
         return ok[: self.config.eval_max_tasks or None]
 
+    def _lr(self) -> float:
+        if self.scheduler is None:
+            raise RuntimeError("the schedule is built in fit()")
+        return float(self.scheduler.get_last_lr()[0])
+
     def evaluate(self, tasks: list[BirdTask]) -> float:
+        if self.reward_fn is None:
+            raise RuntimeError("evaluation needs the BIRD databases (db_root)")
         result = evaluate_tasks(
             self.model, self.tokenizer, [self.prompt_for(t) for t in tasks], tasks, self.reward_fn,
             max_tokens=self.config.max_answer_tokens, amp=self.use_amp, log=_log,
@@ -417,5 +424,7 @@ class SFTTrainer:
         else:
             # Without saved state the schedule is moved to the right step and
             # the optimizer starts fresh.
+            if self.scheduler is None:
+                raise RuntimeError("the schedule is built in fit()")
             for _ in range(self.global_step):
                 self.scheduler.step()

@@ -32,7 +32,7 @@ _DATE_COL_RE = re.compile(r"date|time|year|month|day|_at$|_on$", re.IGNORECASE)
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}(-\d{2})?")
 
 _LOCK = threading.Lock()
-_CACHE: OrderedDict[tuple[str, str], "DatabaseProfile"] = OrderedDict()
+_CACHE: OrderedDict[tuple[str, str], DatabaseProfile] = OrderedDict()
 
 
 @dataclass(frozen=True)

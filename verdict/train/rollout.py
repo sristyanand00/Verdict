@@ -11,6 +11,7 @@ model never produced.
 
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from typing import Any
 
 import torch
 
@@ -28,7 +29,7 @@ class GenerationConfig:
 
     def to_dict(self) -> dict:
         """Keyword arguments for ``model.generate``."""
-        kwargs = {
+        kwargs: dict[str, Any] = {
             "max_new_tokens": self.max_tokens,
             "repetition_penalty": self.repetition_penalty,
             "do_sample": self.temperature > 0,
@@ -141,7 +142,10 @@ def generate_ids(
     finally:
         if was_training:
             model.train()
-    return rollouts
+    done = [r for r in rollouts if r is not None]
+    if len(done) != len(rollouts):
+        raise RuntimeError("a prompt was left without completions")
+    return done
 
 
 def _generate_batch(model, encoded, idx, n, gen_kwargs, pad_id, eos, device) -> dict[int, list[list[int]]]:

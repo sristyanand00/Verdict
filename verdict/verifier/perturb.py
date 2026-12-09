@@ -16,6 +16,7 @@ from pathlib import Path
 import sqlglot
 from sqlglot import exp
 
+from verdict.engine.sqltext import SQL_PARSE_ERRORS
 from verdict.verifier.execute import execute_query
 from verdict.verifier.safety import read_only_uri
 from verdict.verifier.types import ExecutionResult
@@ -42,7 +43,7 @@ def check_constant_query(
         return PerturbationReport(True, "pass", "Query has no rows to check.")
     try:
         tree = sqlglot.parse_one(sql, read="sqlite")
-    except Exception:
+    except SQL_PARSE_ERRORS:
         return PerturbationReport(True, "pass", "Could not parse SQL for constant check.")
     if tree is None:
         return PerturbationReport(True, "pass", "No SQL tree.")
@@ -91,8 +92,8 @@ def _insert_synthetic_rows(con: sqlite3.Connection, tables: list[str], n_rows: i
         seen.add(key)
         try:
             cols = con.execute(f"PRAGMA table_info({_quote(tname)})").fetchall()
-        except Exception:
-            continue
+        except sqlite3.Error:
+            continue  # a table the copy cannot describe is skipped
         if not cols:
             continue
         col_names = [f"{_quote(str(c[1]))}" for c in cols]
@@ -102,7 +103,7 @@ def _insert_synthetic_rows(con: sqlite3.Connection, tables: list[str], n_rows: i
             vals = [_probe_value(str(c[2] or ""), idx) for c in cols]
             try:
                 con.execute(stmt, vals)
-            except Exception:
+            except sqlite3.Error:
                 break
     con.commit()
 
@@ -125,7 +126,7 @@ def verify_data_sensitivity(
 
     try:
         tree = sqlglot.parse_one(sql, read="sqlite")
-    except Exception:
+    except SQL_PARSE_ERRORS:
         return PerturbationReport(True, "pass", "Skipped sensitivity check (unparsed SQL).")
     if tree is None:
         return PerturbationReport(True, "pass", "Skipped sensitivity check.")
@@ -176,7 +177,7 @@ def verify_data_sensitivity(
                             "fail",
                             "Query output stayed identical under synthetic table rows (possible hardcoded literals).",
                         )
-    except Exception:
+    except (sqlite3.Error, OSError):
         return PerturbationReport(True, "pass", "Sensitivity check skipped cleanly.")
 
     return PerturbationReport(True, "pass", "Output responds dynamically to underlying table rows.")

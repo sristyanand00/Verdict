@@ -1,9 +1,9 @@
 import sqlite3
 
 import pytest
+from verdict.engine.schema import describe_schema
 
 from tests.fixtures import make_tiny_db
-from verdict.engine.schema import describe_schema
 
 
 def test_describes_every_table_and_column(tmp_path):

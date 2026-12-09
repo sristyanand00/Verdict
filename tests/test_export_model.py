@@ -8,7 +8,7 @@ import pytest
 pytest.importorskip("torch")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from export_model import modelfile_text  # noqa: E402
+from export_model import modelfile_text
 
 
 def test_modelfile_uses_qwen_chat_format():

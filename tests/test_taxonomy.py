@@ -1,5 +1,4 @@
 import pytest
-
 from verdict.audit.taxonomy import AnnotationError as E
 from verdict.audit.taxonomy import categorize_error, summarize_errors
 

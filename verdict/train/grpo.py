@@ -49,14 +49,14 @@ from verdict.train.data_prep import TRAINING_PROMPT_VERSION, SchemaStore, render
 from verdict.train.evaluation import evaluate_tasks
 from verdict.train.grpo_utils import group_advantages, repeat_per_group
 from verdict.train.modeling import (
-    amp_dtype,
-    needs_grad_scaler,
     LoraSettings,
     adapter_base_model,
+    amp_dtype,
     completion_token_logprobs,
     count_parameters,
     is_adapter_dir,
     load_tokenizer,
+    needs_grad_scaler,
     prepare_for_training,
     trainable_parameters,
 )
@@ -97,7 +97,7 @@ class GRPOTrainingConfig:
     # would cut off the question at its end.
     # From the training prompt version (verdict.engine.prompts), so the
     # schema the model learns on is the one it is evaluated and served with.
-    max_schema_chars: int = get_version(TRAINING_PROMPT_VERSION).max_schema_chars
+    max_schema_chars: int | None = get_version(TRAINING_PROMPT_VERSION).max_schema_chars
     schema_sample_rows: int = get_version(TRAINING_PROMPT_VERSION).sample_rows
     include_evidence: bool = True
     # Saved schemas for databases that are not on disk (BIRD train preparation).
@@ -355,7 +355,7 @@ class GRPOTrainer:
             for r, ids, adv in zip(
                 repeat_per_group(rollouts, n),
                 [ids for r in rollouts for ids in r.completion_ids],
-                advantages,
+                advantages, strict=False,
             )
         ]
         loss = self._accumulate_gradients(samples)
@@ -423,7 +423,8 @@ class GRPOTrainer:
                          f"({self.skipped_answers} so far)")
                 continue
             self._has_grads = True
-            total += loss.item()
+            if loss is not None:
+                total += loss.item()
         return total
 
     def _sequence_logprobs(self, chunk: list[tuple[list[int], list[int], float]]) -> torch.Tensor:

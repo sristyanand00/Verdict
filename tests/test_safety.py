@@ -1,7 +1,7 @@
 import pytest
+from verdict.verifier.execute import execute_query
 
 from tests.fixtures import make_tiny_db
-from verdict.verifier.execute import execute_query
 
 HOSTILE = [
     "DROP TABLE students",

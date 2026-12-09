@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import statistics
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 CADENCES_SECONDS: dict[str, int | None] = {
@@ -23,18 +23,8 @@ def compute_next_run(cadence: str, from_dt: datetime | None = None) -> str | Non
     secs = CADENCES_SECONDS[cadence]
     if secs is None:
         return None
-    base = from_dt or datetime.now(timezone.utc)
+    base = from_dt or datetime.now(UTC)
     return (base + timedelta(seconds=secs)).isoformat(timespec="seconds")
-
-
-def extract_scalar_number(rows: list | tuple, columns: list | tuple) -> float | None:
-    """Return float when result is a single scalar numeric cell, else None."""
-    if len(rows) != 1 or len(columns) != 1:
-        return None
-    v = rows[0][0]
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
-        return None
-    return float(v)
 
 
 def parse_numeric_text(text: str | None) -> float | None:

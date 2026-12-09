@@ -21,7 +21,7 @@ def test_exit_code_and_log_lines(tmp_path):
     log = tmp_path / "run.log"
     proc = subprocess.run(
         [sys.executable, str(SCRIPT), str(log), "python", "-c", "print('hello'); raise SystemExit(3)"],
-        capture_output=True, text=True,
+        capture_output=True, text=True, check=False,
     )
     assert proc.returncode == 3
     text = log.read_text(encoding="utf-8")

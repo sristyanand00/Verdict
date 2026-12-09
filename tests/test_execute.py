@@ -1,8 +1,8 @@
 import pytest
-
-from tests.fixtures import make_tiny_db
 from verdict.verifier.execute import execute_query
 from verdict.verifier.pool import execute_isolated
+
+from tests.fixtures import make_tiny_db
 
 INFINITE = (
     "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) "

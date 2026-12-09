@@ -4,6 +4,7 @@ Skipped when torch/transformers are not installed (CI installs neither).
 """
 
 import json
+from typing import ClassVar
 
 import pytest
 
@@ -11,10 +12,11 @@ torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
 tokenizers = pytest.importorskip("tokenizers")
 
-from tests.fixtures import make_tiny_db  # noqa: E402
 from verdict.data.loaders import BirdTask  # noqa: E402
 from verdict.train import grpo as grpo_mod  # noqa: E402
 from verdict.train.grpo import GRPOTrainer, GRPOTrainingConfig  # noqa: E402
+
+from tests.fixtures import make_tiny_db  # noqa: E402
 
 
 def _tiny_tokenizer():
@@ -116,7 +118,7 @@ class _SpreadReward:
     """A random tiny model never writes valid SQL, so every reward would be 0
     and there would be no gradient. This gives one 'correct' per group of 3."""
 
-    rewards = {"correct": 1.0, "wrong": 0.1, "failed": 0.0}
+    rewards: ClassVar[dict[str, float]] = {"correct": 1.0, "wrong": 0.1, "failed": 0.0}
 
     def __call__(self, prompts, completions, **kwargs):
         return [1.0 if i % 3 == 0 else 0.0 for i in range(len(completions))]
@@ -128,7 +130,7 @@ def test_fit_updates_weights_and_saves_checkpoints(trainer):
     result = trainer.fit([_task(1), _task(2), _task(3)], val_tasks=[_task(4)])
     after = list(trainer.model.parameters())
 
-    assert any(not torch.equal(a, b) for a, b in zip(before, after)), "no weights changed"
+    assert any(not torch.equal(a, b) for a, b in zip(before, after, strict=False)), "no weights changed"
     assert all(torch.isfinite(p).all() for p in after)
     assert trainer.global_step >= 1
     assert len(result["metrics"]["val_accuracy"]) == 1

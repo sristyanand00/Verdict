@@ -3,11 +3,11 @@
 import pickle
 
 import pytest
-
-from tests.fixtures import make_tiny_db
 from verdict.data.schema import get_schema
 from verdict.train.grpo_utils import group_advantages, repeat_per_group, trim_completion
 from verdict.train.reward import SQLRewardFunction
+
+from tests.fixtures import make_tiny_db
 
 
 def test_repeat_per_group_keeps_each_prompt_with_its_completions():
