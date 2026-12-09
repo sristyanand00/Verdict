@@ -19,7 +19,9 @@ How Verdict runs in each of its three setups. The same code runs in all of them.
 | `VERDICT_MODELS_FILE` | Optional JSON list of models. Replaces the two defaults, for example to list base, SFT and GRPO separately. | not set |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Only if Gemini is used (cloud mode or second model) | read from `.env` |
 | `VERDICT_ATTEMPTS` | Arena: attempts per question for the own models (`/api/ask` runs the agents once) | `8` |
-| `VERDICT_DATABASES` | Databases offered to analysts, comma-separated ids: `olist`, and BIRD dev databases (`financial`, `formula_1`, `european_football_2`, `card_games`, `california_schools`, `codebase_community`, `debit_card_specializing`, `student_club`, `superhero`, `thrombosis_prediction`, `toxicology`) | `olist,financial,formula_1,european_football_2,card_games` |
+| `VERDICT_DATABASES` | Databases offered to analysts, comma-separated ids: `demo_shop` (built in; the first is the default), `olist`, and BIRD dev databases (`financial`, `formula_1`, `european_football_2`, `card_games`, `california_schools`, `codebase_community`, `debit_card_specializing`, `student_club`, `superhero`, `thrombosis_prediction`, `toxicology`) | `demo_shop,olist,financial,formula_1,european_football_2,card_games` |
+| `VERDICT_DEMO_SHOP_PATH` | Location of the DemoShop SQLite file. The server builds it on start when missing (1-2 s, no network); `make demo` also seeds the demo org, contracts and policy | `data/demo_shop/demo_shop.sqlite` |
+| `VERDICT_DEMO_PASSWORD` | Password of the demo logins `make demo` creates (`owner@` / `analyst@demoshop.example`) | random, printed once |
 | `VERDICT_WARM_DATABASES` | `off` skips reading the database files once at start. On by default: the first query on a large file not yet in memory can otherwise take seconds and hit the 5 s query limit. | `on` |
 | `VERDICT_OLIST_PATH` | Location of the Olist SQLite file | `datasets/olist/olist.sqlite` |
 | `VERDICT_APP_DB` | Location of the app's own database (asks, review queue, knowledge) | `data/app.db` |

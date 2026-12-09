@@ -30,6 +30,7 @@ may be released, needs a person, or must be refused, and shows why.
 | External verification API for other agents and apps | `POST /v1/verify` | Done, tested |
 | Operations: migrations, pooled connections, `/health`, `/ready`, `/metrics`, request ids, Docker | `verdict/store/migrate.py`, `verdict/api/` | Done; image smoke test runs in CI |
 | Web app: Ask, Trust Center, Contracts, Agents, Profiles, Connections, Audit Log, Performance, Organization | `frontend/` | Done |
+| DemoShop: a deterministic demo database (10,000 orders) with five approved contracts, a data policy and planted traps | `examples/demo_shop/`, `verdict/demo_shop.py`, `make demo` | Done, tested (data, seeding, trust decisions on hand-written SQL); not yet run with live models |
 | Fine-tuned model: Qwen2.5-Coder-1.5B (LoRA SFT, then GRPO) | `verdict/train/` (optional extra) | Done; research results below |
 
 ## Measured results
@@ -88,12 +89,37 @@ docker/          PostgreSQL init (roles, pgvector)
 tests/           pytest suite (SQLite; PostgreSQL tests run when a server is available)
 ```
 
+## Try it in 2 minutes
+
+Requires Python 3.11 or 3.12, [uv](https://docs.astral.sh/uv/), Node.js and `make`.
+
+```bash
+git clone <this repository> verdict && cd verdict
+make install        # Python and frontend dependencies
+make demo           # builds data/demo_shop/demo_shop.sqlite and seeds the demo org; prints the logins
+make dev            # API on :8000 (in one terminal)
+make dev-web        # web app on http://localhost:5173 (in another)
+```
+
+Log in as `analyst@demoshop.example` with the password `make demo` printed (or set
+`VERDICT_DEMO_PASSWORD` before running it). DemoShop is selected on the Ask screen, its five
+contracts are approved on the Contracts screen, and its policy makes customer email and phone
+owner-only. Pick an example question. To see an answer, a model must be configured
+([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)); the checks, contracts and policy work without one.
+Then ask *"List the email addresses of our top 10 customers"*, which the analyst may not read.
+What the data holds and which traps are planted: [examples/demo_shop/README.md](examples/demo_shop/README.md).
+
+Without `make` (Windows without it installed): `uv sync --extra app --extra dev --extra duckdb
+--extra postgres`, `cd frontend && npm ci`, `uv run python scripts/seed_demo.py`, then
+`uv run uvicorn verdict.api.main:app --reload --port 8000` and `cd frontend && npm run dev`.
+
 ## Getting started
 
 Requires Python 3.11 or 3.12 and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 make install        # uv sync (app, dev, duckdb, postgres) + npm ci
+make demo           # the DemoShop database, demo org, approved contracts and policy (idempotent)
 make test           # pytest (PostgreSQL tests skip without a server; make pg-start runs one locally)
 make dev            # API on :8000 (SQLite data/app.db)
 make dev-web        # web app on :5173

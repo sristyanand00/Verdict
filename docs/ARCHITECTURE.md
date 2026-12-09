@@ -167,7 +167,13 @@ Per area: `test_agents.py` (isolation, schemas), `test_agent_roster.py` (roles o
 providers, challenger independence, verifier sees rows, unsupported claims, policy refusals,
 retries), `test_trust_engine.py`, `test_mutations.py`, `test_contracts.py`, `test_profiles.py`,
 `test_connections.py`, `test_tenancy.py`, `test_store_postgres.py`, `test_pool_and_migrations.py`,
-`test_audit_and_ops.py`, `test_observability.py`, `test_verify_and_org.py`.
+`test_audit_and_ops.py`, `test_observability.py`, `test_verify_and_org.py`, `test_logs.py`
+(redaction; uvicorn access lines format cleanly), `test_demo_shop.py` (DemoShop data,
+determinism, seeding, and trust decisions on hand-written SQL for each contract).
+
+DemoShop (`examples/demo_shop/`, `make demo`) is the fixed demo and rehearsal database: seed 42,
+as-of date 2025-12-31, five approved contracts, a data policy, planted traps, and
+`smoke_questions.json` (ten questions with expected decisions) for the live smoke test.
 
 The benchmark (`verdict/eval/benchmark.py`) reports accuracy, false ALLOW, false BLOCK, review rate,
 semantic accuracy, security violations, latency and cost, and agent-level measures: challenger
@@ -197,6 +203,8 @@ Meaningful agent numbers need a live run with the customer's profile.
 | Docker, migrations, readiness, metrics, config validation | done | `docker-compose.postgres.yml`, `migrate.py`, `readiness.py` |
 | Web UI: Ask, Trust Center, Contracts, Agents, Profiles, Connections, Audit Log, Performance, Organization | done (`frontend/tests/` unit/UI tests + `e2e_browser_check.py`) | `frontend/` |
 | Evidence that independence improves accuracy | **not measured yet** | §9 |
+| Demo data on a fresh clone: database, approved contracts, policy, demo logins | done, tested; built on server start if missing; not yet run with live models | `examples/demo_shop/`, `demo_shop.py`, `scripts/seed_demo.py` |
+| Clean server logs (credential redaction without breaking uvicorn access lines) | done, tested | `api/logs.py` |
 
 ## 11. Remaining gaps
 
@@ -209,6 +217,14 @@ Meaningful agent numbers need a live run with the customer's profile.
   the contract's grain needs primary-key metadata per table (available from SQLite profiling and
   `information_schema` on the warehouses) and a mapping from grain to table; not implemented.
   Today the agents see the grain and the challenger is asked to flag joins that multiply rows.
+- **An aggregate over no rows is not caught**: `SUM(...)` with a filter that matches nothing
+  returns one NULL row, which passes `non_empty_result` and `zero_result`, so "revenue at a store
+  that does not exist" is ALLOWed by the deterministic checks (DemoShop question ds-10;
+  `tests/test_demo_shop.py`, xfail). A NULL-only result should go to REVIEW.
+- **Composite metrics and sub-expression matching**: the semantic validator recognizes a
+  contract's expression inside a larger one, so a ratio such as `SUM(x) / COUNT(DISTINCT id)` is
+  also read as uses of the `SUM(x)` and `COUNT(DISTINCT id)` contracts, and their required filters
+  are demanded. DemoShop writes such metrics as `AVG(...)` over a one-row-per-order table to avoid it.
 - **Row-level permissions inside customer databases** are delegated to the customer's role or RLS.
 - **Measured benefit of agent independence**: run the benchmark and real-question evaluations with
   live, different-vendor rosters.

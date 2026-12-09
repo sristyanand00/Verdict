@@ -167,9 +167,11 @@ class Database:
 
 
 #: Databases the server can offer: id -> (name, one line about it).
-#: Olist is the demo's e-commerce data; the rest are BIRD dev databases, which
-#: were not used in training (training used BIRD train).
+#: DemoShop is the built-in demo (verdict/demo_shop.py, examples/demo_shop/): it is
+#: generated locally, so it works on a fresh clone. Olist and the BIRD dev databases
+#: are optional downloads (BIRD dev was not used in training, which used BIRD train).
 KNOWN_DATABASES: dict[str, tuple[str, str]] = {
+    "demo_shop": ("DemoShop", "Demo online shop: customers, products, orders, items and refunds, 2024-2025."),
     "olist": ("Olist e-commerce", "Brazilian online shop: orders, items, payments, customers, sellers, reviews."),
     "financial": ("Czech bank", "Accounts, clients, loans, cards and transactions of a Czech bank. Coded values."),
     "formula_1": ("Formula 1", "Races, drivers, constructors, results, lap times and pit stops, 1950 onwards."),
@@ -184,19 +186,45 @@ KNOWN_DATABASES: dict[str, tuple[str, str]] = {
     "toxicology": ("Toxicology molecules", "Molecules, atoms and bonds, with a carcinogenic label."),
 }
 
-#: Offered when VERDICT_DATABASES is not set: the demo data plus four hard databases.
-DEFAULT_DATABASES = "olist,financial,formula_1,european_football_2,card_games"
+#: Offered when VERDICT_DATABASES is not set: DemoShop first (the default), then
+#: Olist and four hard BIRD databases, which show as unavailable until downloaded.
+DEFAULT_DATABASES = "demo_shop,olist,financial,formula_1,european_football_2,card_games"
 
 
-def preloaded_databases() -> list[Database]:
-    """The databases from VERDICT_DATABASES (comma-separated ids from KNOWN_DATABASES)."""
+def _demo_shop_path(build: bool) -> Path:
+    """DemoShop's file; with ``build``, generated first when missing or out of date
+    (about 1-2 s, no network). A failed build leaves it unavailable, with a hint to
+    run ``make demo``, instead of stopping the server."""
+    import logging
+
+    from verdict import demo_shop
+
+    log = logging.getLogger(__name__)
+    path = demo_shop.default_path()
+    if build:
+        try:
+            if demo_shop.build_database(path)["built"]:
+                log.info("DemoShop database built at %s", path)
+        except Exception as e:  # noqa: BLE001  (a read-only disk must not stop the server)
+            log.warning("DemoShop database could not be built (%s); run `make demo`", type(e).__name__)
+    return path
+
+
+def preloaded_databases(build_demo: bool = False) -> list[Database]:
+    """The databases from VERDICT_DATABASES (comma-separated ids from KNOWN_DATABASES).
+
+    ``build_demo``: generate the DemoShop file if it is missing (the server does this
+    on startup; tests and listings do not write files).
+    """
     ids = [i.strip() for i in os.environ.get("VERDICT_DATABASES", DEFAULT_DATABASES).split(",") if i.strip()]
     out = []
     for db_id in dict.fromkeys(ids):
         if db_id not in KNOWN_DATABASES:
             continue  # unknown ids are skipped; /api/health shows which are offered
         name, about = KNOWN_DATABASES[db_id]
-        if db_id == "olist":
+        if db_id == "demo_shop":
+            path = _demo_shop_path(build_demo)
+        elif db_id == "olist":
             olist = os.environ.get("VERDICT_OLIST_PATH")
             path = Path(olist) if olist else data_root() / "olist" / "olist.sqlite"
         else:
@@ -474,7 +502,7 @@ class AppState:
         return cls(
             store=open_store(),
             models=load_models(),
-            preloaded=preloaded_databases(),
+            preloaded=preloaded_databases(build_demo=True),
             attempts=int(env("VERDICT_ATTEMPTS", DEFAULT_ATTEMPTS)),
             signup_credits=int(env("VERDICT_SIGNUP_CREDITS", DEFAULT_SIGNUP_CREDITS)),
             price_ask=int(env("VERDICT_PRICE_ASK", DEFAULT_PRICE_ASK)),
