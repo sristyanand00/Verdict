@@ -45,7 +45,7 @@ from verdict.rbac import (
     org_role,
 )
 from verdict.store.db import EmailTaken
-from verdict.trust.policy import DataPolicy
+from verdict.trust.policy import DataPolicy, parse_join
 
 router = APIRouter()
 
@@ -170,7 +170,7 @@ def _tables(db) -> dict[str, list[str]]:
     return {t["name"]: [c["name"] for c in t["columns"]] for t in database_tables(db)}
 
 
-def _policy_problems(policy: DataPolicy, tables: dict[str, list[str]]) -> list[str]:
+def _policy_problems(policy: DataPolicy, tables: dict[str, list[str]], dialect: str | None = None) -> list[str]:
     cols = {t.lower(): {c.lower() for c in cs} for t, cs in tables.items()}
     problems = []
     for table, rule in policy.tables.items():
@@ -179,10 +179,9 @@ def _policy_problems(policy: DataPolicy, tables: dict[str, list[str]]) -> list[s
             continue
         problems += [f"unknown column: {table}.{c}" for c in rule.restricted_columns if c.lower() not in cols[table.lower()]]
     for j in policy.approved_joins:
-        for side in j.split("="):
-            t, _, c = side.strip().partition(".")
-            if t.lower() not in cols or c.lower() not in cols[t.lower()]:
-                problems.append(f"unknown column in join: {side.strip()}")
+        for t, c in sorted(parse_join(j, dialect)):         # read in the database's dialect
+            if t not in cols or c not in cols[t]:
+                problems.append(f"unknown column in join: {t}.{c}")
     return problems
 
 
@@ -192,7 +191,8 @@ def get_policy(db_id: str, request: Request, user: PolicyAdmin) -> dict:
     db = get_database(s, db_id, user)
     stored = s.store.get_data_policy(_org(user), db.id)
     return {"database_id": db.id, "custom": stored is not None,
-            "policy": DataPolicy.model_validate(stored).model_dump() if stored else DataPolicy().model_dump()}
+            "policy": (DataPolicy.model_validate(stored, context={"dialect": db.engine}) if stored
+                       else DataPolicy()).model_dump()}
 
 
 @router.put("/databases/{db_id}/policy")
@@ -200,12 +200,12 @@ def put_policy(db_id: str, body: dict, request: Request, user: PolicyAdmin) -> d
     s = state(request)
     db = get_database(s, db_id, user)
     try:
-        policy = DataPolicy.model_validate(body)
+        policy = DataPolicy.model_validate(body, context={"dialect": db.engine})
     except ValidationError as e:
         raise HTTPException(422, {"message": "The policy cannot be used.",
                                   "problems": [f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors()]}
                             ) from None
-    problems = _policy_problems(policy, _tables(db))
+    problems = _policy_problems(policy, _tables(db), db.engine)
     if problems:
         raise HTTPException(422, {"message": "The policy cannot be used.", "problems": problems})
     s.store.put_data_policy(user["id"], db.id, policy.model_dump())
@@ -219,7 +219,7 @@ def my_access(db_id: str, request: Request, user: CurrentUser) -> dict:
     s = state(request)
     db = get_database(s, db_id, user)
     stored = s.store.get_data_policy(_org(user), db.id)
-    policy = DataPolicy.model_validate(stored) if stored else DataPolicy()
+    policy = DataPolicy.model_validate(stored, context={"dialect": db.engine}) if stored else DataPolicy()
     tables = _tables(db)
     perms = policy.resolve({org_role(user)}, tables)
     return {"database_id": db.id, "role": org_role(user), "max_rows": policy.max_rows,

@@ -17,7 +17,7 @@ The context is frozen: no agent can change what another agent sees.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from verdict.engine.contracts import (
     ContractError,
@@ -27,6 +27,7 @@ from verdict.engine.contracts import (
 )
 from verdict.store.vectors import Passage, Principal
 from verdict.trust.engine import TrustInputs
+from verdict.trust.grain import UniqueKeys
 from verdict.trust.policy import DataPolicy, Permissions
 
 
@@ -82,6 +83,7 @@ def build_context(
     policy: DataPolicy | None = None,
     relationships: Iterable[str] = (),
     allowed_tables: Iterable[str] | None = None,
+    unique_keys: UniqueKeys | None = None,
 ) -> AgentContext:
     """``tables``: the database's schema ({table: columns}). ``contract_rows``:
     rows from ``Store.approved_contracts`` (anything not approved is dropped).
@@ -89,7 +91,9 @@ def build_context(
     readable); applied with the principal's roles, it decides which tables and
     columns the agents see and the SQL may read. ``relationships``: known
     joins ("a.x = b.y"), used when the policy approves none. ``allowed_tables``:
-    a further cut to these tables (tests, narrow tools)."""
+    a further cut to these tables (tests, narrow tools). ``unique_keys``: the
+    tables' primary keys and unique constraints, for the grain check (None: not
+    known). Contracts are read in ``dialect``."""
     question = question.strip()
     if not question:
         raise ValueError("the question is empty")
@@ -108,7 +112,7 @@ def build_context(
             dropped.append(f"{mid}: not approved")
             continue
         try:
-            c = validate_contract(row["contract"])
+            c = validate_contract(row["contract"], dialect=dialect)
         except ContractError as e:
             dropped.append(f"{mid}: invalid ({e.problems[0]})")
             continue
@@ -119,7 +123,7 @@ def build_context(
 
     kept.sort(key=lambda r: r.contract.metric_id)
     trust = TrustInputs.from_policy({t: tuple(cols) for t, cols in tables.items()}, policy, principal.roles,
-                                    [r.contract for r in kept], dialect, relationships)
+                                    [r.contract for r in kept], dialect, relationships, unique_keys)
     return AgentContext(
         question=question,
         database_id=database_id,
@@ -129,7 +133,6 @@ def build_context(
         contracts=tuple(kept),
         passages=tuple(passages),
         dropped_contracts=tuple(dropped),
-        trust=TrustInputs(trust.schema, perms, trust.contracts, dialect, trust.approved_joins,
-                          trust.max_rows, trust.allow_cross_join),
+        trust=replace(trust, permissions=perms),
         policy=policy.model_dump(),
     )

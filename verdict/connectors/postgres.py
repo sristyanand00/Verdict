@@ -166,11 +166,25 @@ class PostgresConnector:
                         "source": "fk",
                     })
 
+        # Primary keys and unique constraints, for the grain check. A table (or view)
+        # missing here has unknown keys; any failure leaves every table unknown.
+        from verdict.trust.keys import (
+            POSTGRES_BASE_TABLES_SQL,
+            POSTGRES_KEYS_SQL,
+            postgres_unique_keys,
+        )
+
+        keys: dict[str, list[list[str]]] = {}
+        key_res, base_res = self.execute(POSTGRES_KEYS_SQL), self.execute(POSTGRES_BASE_TABLES_SQL)
+        if key_res.ok and base_res.ok:
+            keys = postgres_unique_keys(key_res.rows, base_res.rows)
+
         return {
             "database_id": "postgres",
             "hash": "",
             "tables": [
-                {"name": t, "row_count": row_counts.get(t, 0), "columns": cols}
+                {"name": t, "row_count": row_counts.get(t, 0), "columns": cols,
+                 **({"unique_keys": keys[t]} if t in keys else {})}
                 for t, cols in tables.items()
             ],
             "relationships": relationships,

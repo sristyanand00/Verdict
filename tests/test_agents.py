@@ -42,6 +42,8 @@ APPROVED = {"status": "approved", "version": 2, "contract": AVG_SCORE}
 GOOD_SQL = ("SELECT AVG(marks.score) FROM marks JOIN students ON students.id = marks.student_id "
             "WHERE marks.subject = 'DBMS' AND students.year = 2")
 TINY_JOINS = ["marks.student_id = students.id"]
+#: the tiny db's primary keys, for the grain check
+TINY_KEYS = {"students": (frozenset({"id"}),), "marks": (frozenset({"id"}),)}
 
 
 def plan(**kw) -> dict:
@@ -99,7 +101,7 @@ def tiny(tmp_path):
 
 def ctx(**kw):
     args = {"question": "What is the average DBMS mark?", "database_id": "tiny", "dialect": "sqlite",
-            "principal": ANA, "tables": TINY, "contract_rows": [APPROVED], "relationships": TINY_JOINS, **kw}
+            "principal": ANA, "tables": TINY, "contract_rows": [APPROVED], "relationships": TINY_JOINS, "unique_keys": TINY_KEYS, **kw}
     return build_context(**args)
 
 

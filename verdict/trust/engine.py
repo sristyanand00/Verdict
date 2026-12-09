@@ -1,11 +1,13 @@
 """All deterministic checks for one candidate query.
 
-    inputs = TrustInputs.from_policy(schema, policy, roles, contracts, dialect, relationships)
+    inputs = TrustInputs.from_policy(schema, policy, roles, contracts, dialect, relationships,
+                                     unique_keys=normalize_keys(profile_keys))
     ev = evaluate_sql(sql, inputs, declared_metric_ids, run)
-    decide(ev.checks, required_checks(bool(ev.semantic.used)))
+    decide(ev.checks, required_checks(ev.uses_metrics, ev.required_extra))
 
 1. policy: read-only, permitted tables and columns, joins, bounds (block / review)
-2. semantics: approved contract expression, required filters, dimensions; tautologies
+2. semantics: approved contract expression, required filters, dimensions; tautologies;
+   grain (no join repeats the rows a metric adds up; verdict/trust/grain.py)
 3. execution, only if nothing blocked: isolated, read-only, timed out, row-capped
 4. invariants of the contracts used, on the returned rows
 
@@ -23,6 +25,7 @@ from sqlglot import exp
 from verdict.engine.contracts import SemanticContract
 from verdict.engine.trust import Check, failed, passed
 from verdict.trust.execute import execute_permitted
+from verdict.trust.grain import UniqueKeys, check_grain
 from verdict.trust.invariants import check_invariants
 from verdict.trust.policy import (
     DataPolicy,
@@ -45,17 +48,23 @@ class TrustInputs:
     approved_joins: frozenset = frozenset()
     max_rows: int = 1000
     allow_cross_join: bool = False
+    #: table -> unique column sets (primary keys, unique constraints); None when
+    #: the database's keys are not known (the grain check is then skipped)
+    unique_keys: UniqueKeys | None = None
 
     @classmethod
     def from_policy(
         cls, schema: Mapping[str, Sequence[str]], policy: DataPolicy, roles: Iterable[str],
         contracts: Sequence[SemanticContract], dialect: str, relationships: Iterable[str] = (),
+        unique_keys: UniqueKeys | None = None,
     ) -> TrustInputs:
         """``relationships``: "a.x = b.y" joins known for the database (used when the
-        policy lists no approved joins)."""
+        policy lists no approved joins), read in ``dialect``. ``unique_keys``: see
+        verdict/trust/grain.py (``normalize_keys`` of a profile's keys)."""
         joins = policy.approved_joins or tuple(relationships)
         return cls(schema, policy.resolve(roles, schema), tuple(contracts), dialect,
-                   frozenset(parse_join(j) for j in joins), policy.max_rows, policy.allow_cross_join)
+                   frozenset(parse_join(j, dialect) for j in joins), policy.max_rows, policy.allow_cross_join,
+                   unique_keys)
 
     def policy_inputs(self) -> PolicyInputs:
         return PolicyInputs(self.schema, self.permissions, self.approved_joins, self.max_rows,
@@ -73,6 +82,12 @@ class Evaluation:
     def uses_metrics(self) -> bool:
         return bool(self.semantic and self.semantic.used)
 
+    @property
+    def required_extra(self) -> tuple[str, ...]:
+        """Checks required for ALLOW besides ``required_checks(uses_metrics)``: the
+        grain check, when it could decide (the database's keys are known)."""
+        return tuple(c.name for c in self.checks if c.name == "grain" and c.status != "skipped")[:1]
+
 
 def assess(sql: str, inputs: TrustInputs, declared: Iterable[str]) -> Evaluation:
     """Steps 1-2: everything decided before the query runs."""
@@ -81,6 +96,8 @@ def assess(sql: str, inputs: TrustInputs, declared: Iterable[str]) -> Evaluation
     if report.tree is not None:
         ev.semantic = check_semantics(report.tree, inputs.contracts, declared, inputs.schema)
         ev.checks += ev.semantic.checks
+        if ev.semantic.used:
+            ev.checks.append(check_grain(ev.semantic.matches, inputs.contracts, inputs.unique_keys))
     return ev
 
 
