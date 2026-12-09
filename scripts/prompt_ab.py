@@ -21,6 +21,7 @@ decoding (greedy by default) and scorer. Writes to --out:
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import sys
 import urllib.request
@@ -28,13 +29,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from verdict.config import REPO_ROOT, results_root  # noqa: E402
-from verdict.data.loaders import load_bird_dev  # noqa: E402
-from verdict.engine.serving import (  # noqa: E402
-    GREEDY_DECODING, PRODUCTION_CHECKPOINT, PRODUCTION_MODEL, Decoding, run_metadata,
+from verdict.config import REPO_ROOT, results_root
+from verdict.data.loaders import load_bird_dev
+from verdict.engine.serving import (
+    GREEDY_DECODING,
+    PRODUCTION_CHECKPOINT,
+    PRODUCTION_MODEL,
+    Decoding,
+    run_metadata,
 )
-from verdict.eval import prompt_ab  # noqa: E402
-from verdict.verifier.compare import SCORER_VERSION  # noqa: E402
+from verdict.eval import prompt_ab
+from verdict.verifier.compare import SCORER_VERSION
 
 KAGGLE_EVAL = REPO_ROOT / "results" / "training" / "kaggle_sft_v2_gguf" / "eval" / "eval_sft_v2_gguf.jsonl"
 
@@ -45,7 +50,7 @@ def ollama_digest(base_url: str, model: str) -> str:
     try:
         with urllib.request.urlopen(f"{root}/api/tags", timeout=5) as resp:
             tags = json.loads(resp.read().decode("utf-8")).get("models", [])
-    except Exception as e:
+    except (OSError, ValueError, http.client.HTTPException) as e:
         return f"unknown ({type(e).__name__})"
     want = model if ":" in model else model + ":latest"
     for m in tags:
@@ -121,7 +126,7 @@ def main() -> int:
                           f"Use another --out.", file=sys.stderr)
                     return 2
             meta["started"] = old.get("started", old.get("timestamp"))
-            meta["resumed"] = old.get("resumed", []) + [meta["timestamp"]]
+            meta["resumed"] = [*old.get("resumed", []), meta["timestamp"]]
         else:
             meta["started"] = meta["timestamp"]
         run_file.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")

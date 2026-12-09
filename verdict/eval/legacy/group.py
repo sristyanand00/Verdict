@@ -25,13 +25,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from verdict.engine.generate import Attempt
+from verdict.engine.sqltext import SQL_PARSE_ERRORS
 from verdict.verifier.compare import compare_results, gold_has_order_by
+from verdict.verifier.execute import QUERY_TIMEOUT_S
 from verdict.verifier.pool import execute_isolated
 from verdict.verifier.types import ExecutionResult
-
-#: Per-query time limit. Questions on an uploaded spreadsheet should take
-#: milliseconds; anything slower is almost certainly a bad join.
-QUERY_TIMEOUT_S = 5.0
 
 #: Queries run side by side, each in its own process. Starting many
 #: processes at once can fail on Windows, so at most this many at a time.
@@ -70,8 +68,8 @@ class AnswerGroup:
                 from sqlglot import exp
 
                 tree = sqlglot.parse_one(sql, read="sqlite")
-            except Exception:
-                continue
+            except SQL_PARSE_ERRORS:
+                continue  # unreadable SQL keeps its own group
             if tree is None:
                 continue
             has_filter = tree.find(exp.Where) is not None or tree.find(exp.Having) is not None
@@ -180,7 +178,7 @@ def run_and_group(
         ran = list(pool.map(lambda i: execute_isolated(attempts[i].sql, db_path, timeout_s), sql_idx))
 
     results: list[ExecutionResult | None] = [None] * len(attempts)
-    for i, r in zip(sql_idx, ran):
+    for i, r in zip(sql_idx, ran, strict=False):
         results[i] = r
 
     return group_from_results(attempts, results)

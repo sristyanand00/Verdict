@@ -26,8 +26,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Literal
 
-from verdict.engine.group import AnswerGroup, Grouping
-from verdict.engine.trust import needed_for_green
+from verdict.eval.legacy.agreement import needed_for_green
+from verdict.eval.legacy.group import AnswerGroup, Grouping
 
 Status = Literal["pass", "fail", "off", "info"]
 

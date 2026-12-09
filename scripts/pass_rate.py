@@ -32,14 +32,14 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from verdict.data.loaders import has_database, load_bird_train  # noqa: E402
-from verdict.train.batch import holdout_split  # noqa: E402
-from verdict.engine.prompts import QWEN_V1  # noqa: E402
-from verdict.train.data_prep import SchemaStore, render_prompt  # noqa: E402
-from verdict.train.grpo_utils import repeat_per_group  # noqa: E402
-from verdict.train.modeling import load_for_inference  # noqa: E402
-from verdict.train.reward import SQLRewardFunction  # noqa: E402
-from verdict.train.rollout import GenerationConfig, generate_ids  # noqa: E402
+from verdict.data.loaders import has_database, load_bird_train
+from verdict.engine.prompts import QWEN_V1
+from verdict.train.batch import holdout_split
+from verdict.train.data_prep import SchemaStore, render_prompt
+from verdict.train.grpo_utils import repeat_per_group
+from verdict.train.modeling import load_for_inference
+from verdict.train.reward import SQLRewardFunction
+from verdict.train.rollout import GenerationConfig, generate_ids
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -84,8 +84,8 @@ def read_done(rates_file: Path) -> tuple[dict[int, int], int]:
     good: list[str] = []
     dropped = 0
     raw = rates_file.read_bytes().decode("utf-8", errors="replace")
-    for line in raw.splitlines():
-        line = line.strip().strip("\x00")
+    for raw_line in raw.splitlines():
+        line = raw_line.strip().strip("\x00")
         if not line:
             continue
         try:

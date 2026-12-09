@@ -1,7 +1,6 @@
 import pytest
-
-from verdict.engine.group import AnswerGroup, Grouping
-from verdict.engine.trust import decide, load_thresholds
+from verdict.eval.legacy.agreement import decide, load_thresholds
+from verdict.eval.legacy.group import AnswerGroup, Grouping
 from verdict.verifier.types import ExecutionResult
 
 T = {"green": 0.75, "yellow": 0.5, "cannot_answer": 0.5}

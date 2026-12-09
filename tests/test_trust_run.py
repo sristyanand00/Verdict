@@ -1,9 +1,10 @@
 """The trust run scores the product's own verdicts and picks thresholds on calibration only."""
 
-from tests.fixtures import make_tiny_db
 from verdict.data.loaders import BirdTask
 from verdict.engine.llm import FixedWriter
 from verdict.eval import trust_run as tr
+
+from tests.fixtures import make_tiny_db
 
 GOLD = "SELECT name FROM students WHERE year = 2"
 RIGHT = f"```sql\n{GOLD}\n```"

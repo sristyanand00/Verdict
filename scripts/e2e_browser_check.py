@@ -8,6 +8,7 @@ headless Chrome/Chromium CLI to confirm DOM mounting without uncaught JS errors.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import shutil
@@ -22,7 +23,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-ROUTES = ("/", "/login", "/ask", "/data", "/saved", "/review", "/knowledge", "/trust")
+ROUTES = (
+    "/",
+    "/login",
+    "/ask",
+    "/data",
+    "/saved",
+    "/review",
+    "/knowledge",
+    "/contracts",
+    "/trust",
+    "/performance",
+    "/organization",
+)
 
 
 def _free_port() -> int:
@@ -71,7 +84,6 @@ def main():
         models=[ModelEntry("qwen", "Qwen Scripted", "own", True)],
         preloaded=[Database("sales", "Sales sample", sales_db, "preloaded", description="Sample sales CSV")],
         results_dir=tmp / "results",
-        thresholds={"green": 0.75, "yellow": 0.5, "cannot_answer": 0.5},
         writer_factory=lambda m: ScriptedWriter(),
         reachable=lambda m: True,
         signup_credits=100,
@@ -132,6 +144,7 @@ def _check_with_chrome_cli(chrome_bin: str, base: str) -> list[str]:
             capture_output=True,
             text=True,
             timeout=10,
+            check=False,
         )
         if proc.returncode != 0:
             errs.append(f"{route}: chrome exited with {proc.returncode}")
@@ -139,7 +152,7 @@ def _check_with_chrome_cli(chrome_bin: str, base: str) -> list[str]:
         dom = proc.stdout or ""
         if '<div id="root"></div>' in dom or '<div id="root">' not in dom:
             errs.append(f"{route}: React root did not mount cleanly")
-        if route == "/" and 'aria-label="The autonomous AI data analyst."' not in dom:
+        if route == "/" and 'aria-label="The trust layer for AI-generated analytics."' not in dom:
             errs.append("/: Landing headline aria-label missing")
         for line in (proc.stderr or "").splitlines():
             if "INFO:CONSOLE" in line and base in line and ("Uncaught" in line or "TypeError" in line or "ReferenceError" in line):
@@ -174,7 +187,7 @@ def main() -> int:
                 with urllib.request.urlopen(f"{base}/api/health", timeout=0.5) as r:
                     if json.loads(r.read()).get("ok"):
                         break
-            except Exception:
+            except (OSError, ValueError, http.client.HTTPException):  # not up yet
                 time.sleep(0.1)
         else:
             print("Timed out waiting for uvicorn startup.", file=sys.stderr)

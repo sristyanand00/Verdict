@@ -16,6 +16,7 @@ from typing import Literal
 import sqlglot
 from sqlglot import exp
 
+from verdict.engine.sqltext import SQL_PARSE_ERRORS
 from verdict.verifier.execute import execute_query
 from verdict.verifier.perturb import verify_data_sensitivity
 from verdict.verifier.types import ExecutionResult
@@ -53,7 +54,7 @@ def _quote(ident: str) -> str:
     return '"' + ident.replace('"', '""') + '"'
 
 
-def _is_filtered_zero_count(tree: exp.Expression | None, rows: tuple[tuple, ...]) -> bool:
+def _is_filtered_zero_count(tree: exp.Expr | None, rows: tuple[tuple, ...]) -> bool:
     if not rows or len(rows) != 1 or tree is None:
         return False
     if not all(not isinstance(v, bool) and isinstance(v, (int, float)) and v == 0 for v in rows[0]):
@@ -163,7 +164,7 @@ def _check_join_fanout(
 
 
 def _check_ranges(
-    tree: exp.Expression | None, columns: tuple[str, ...], rows: tuple[tuple, ...]
+    tree: exp.Expr | None, columns: tuple[str, ...], rows: tuple[tuple, ...]
 ) -> SanityCheck:
     if not rows or not columns:
         return SanityCheck("range_invariants", "pass", "No values to range-check.")
@@ -215,7 +216,7 @@ def check_sanity(
     tree = None
     try:
         tree = sqlglot.parse_one(sql, read="sqlite")
-    except Exception:
+    except SQL_PARSE_ERRORS:
         tree = None
 
     checks: list[SanityCheck] = []

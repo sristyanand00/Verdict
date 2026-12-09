@@ -9,7 +9,7 @@
 
 Design (docs/TRUST-RUN.md has the long version):
 
-* Generation is the product's own ``verdict.engine.ask.ask`` with the writer the
+* Generation is the product's own ``verdict.eval.legacy.ask.ask`` with the writer the
   API builds (``verdict.api.state.load_models`` + ``make_writer``). Nothing here
   writes prompts or calls the model directly, so the experiment cannot drift
   from what users get. The only addition is BIRD's evidence as the prompt's
@@ -21,7 +21,7 @@ Design (docs/TRUST-RUN.md has the long version):
   recorded next to it under its own name, ``bird_set_match``.
 * Trust levels are never decided at run time for the analysis. Each record
   keeps the raw ingredients (groups, sizes, flags, the sanity warning, the
-  concept gap), and ``verdict_at`` re-applies ``verdict.engine.trust.product_verdict``,
+  concept gap), and ``verdict_at`` re-applies ``verdict.eval.legacy.agreement.product_verdict``,
   the same function ``ask()`` calls. A run-time check confirms that re-scoring
   with the run's thresholds gives the verdict ``ask()`` returned.
 * Thresholds are chosen on the calibration half with a rule fixed in code
@@ -39,21 +39,29 @@ import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from verdict.data.loaders import BirdTask
-from verdict.engine.ambiguity import find_split
 from verdict.engine.generate import missing_schema_concept
-from verdict.engine.group import AnswerGroup, Grouping
-from verdict.engine.trust import NEVER, needed_for_green, product_verdict, sanity_warning_of
+from verdict.engine.llm import SQLWriter
+
 # BIRD's official rule, recorded next to ours; not used for trust. Same
 # function as before, now kept in one place (verdict.eval.bird_official).
-from verdict.eval.bird_official import bird_set_match  # noqa: F401
+from verdict.eval.bird_official import bird_set_match
+from verdict.eval.legacy.agreement import (
+    NEVER,
+    needed_for_green,
+    product_verdict,
+    sanity_warning_of,
+)
+from verdict.eval.legacy.group import AnswerGroup, Grouping
+from verdict.eval.legacy.split import find_split
 from verdict.eval.metrics import rate
-from verdict.verifier.compare import SCORER_VERSION, _norm_row, compare_results, gold_has_order_by
+from verdict.verifier.compare import _norm_row, compare_results, gold_has_order_by
 from verdict.verifier.pool import execute_isolated
 from verdict.verifier.types import ExecutionResult
 
-#: Same limit as eval/harness.py: some BIRD gold queries need more than 5 s.
+#: Some BIRD gold queries need more than the product's 5 s limit.
 GOLD_TIMEOUT_S = 60.0
 
 #: Raw rows kept per candidate. Hashes and counts always cover every row.
@@ -142,7 +150,7 @@ def file_sha256(path: str | Path) -> str:
 class Setup:
     """Everything that decides a candidate, fixed for the whole run."""
 
-    writer: object
+    writer: SQLWriter
     prompt_style: str
     allow_sample_values: bool
     n: int
@@ -217,7 +225,7 @@ def run_question(task: BirdTask, setup: Setup, split: str) -> tuple[dict, list[d
 
     Returns (question record, candidate records).
     """
-    from verdict.engine.ask import ask
+    from verdict.eval.legacy.ask import ask
 
     start = time.monotonic()
     answer = ask(
@@ -237,7 +245,7 @@ def run_question(task: BirdTask, setup: Setup, split: str) -> tuple[dict, list[d
         return bool(gold.ok and r is not None and r.ok
                     and compare_results(r, gold, task.gold_sql).verdict == "correct")
 
-    candidates = []
+    candidates: list[dict[str, Any]] = []
     for i, a in enumerate(answer.attempts):
         r = grouping.results[i] if i < len(grouping.results) else None
         ran = r is not None and r.ok
@@ -255,12 +263,12 @@ def run_question(task: BirdTask, setup: Setup, split: str) -> tuple[dict, list[d
                                                  ("model replied CANNOT_ANSWER" if a.kind == "cannot_answer"
                                                   else "no SQL in the reply")),
             "execution_time_ms": r.elapsed_ms if r is not None else None,
-            "raw_result": _exec_dict(r) if ran else None,
-            "normalized_result": normalized_rows(r)[:STORED_ROWS] if ran else None,
-            "result_hash": result_hash(r) if ran else None,
+            "raw_result": _exec_dict(r) if ran and r is not None else None,
+            "normalized_result": normalized_rows(r)[:STORED_ROWS] if ran and r is not None else None,
+            "result_hash": result_hash(r) if ran and r is not None else None,
             "answer_shape": answer_shape(r),
             "correct": correct_of(r),
-            "bird_set_match": bool(ran and gold.ok and bird_set_match(r, gold)),
+            "bird_set_match": bool(ran and r is not None and gold.ok and bird_set_match(r, gold)),
             "model_name": meta.get("model_name"),
             "model_version": meta.get("model_digest"),
             "checkpoint": meta.get("checkpoint"),
@@ -269,7 +277,7 @@ def run_question(task: BirdTask, setup: Setup, split: str) -> tuple[dict, list[d
         })
 
     sql_counts = Counter(sql_key(c["generated_sql"]) for c in candidates if c["kind"] == "sql")
-    groups = []
+    groups: list[dict[str, Any]] = []
     for g in grouping.groups:
         groups.append({
             "members": list(g.members),
@@ -501,8 +509,8 @@ def choose_thresholds(records: list[dict], cands: dict[int, list[dict]], base: d
 
 def auroc(scores: list[float], labels: list[bool]) -> float | None:
     """Chance that a random right answer has a higher score than a random wrong one (ties count half)."""
-    pos = [s for s, y in zip(scores, labels) if y]
-    neg = [s for s, y in zip(scores, labels) if not y]
+    pos = [s for s, y in zip(scores, labels, strict=False) if y]
+    neg = [s for s, y in zip(scores, labels, strict=False) if not y]
     if not pos or not neg:
         return None
     wins = sum((p > q) + 0.5 * (p == q) for p in pos for q in neg)

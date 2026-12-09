@@ -30,27 +30,27 @@ level.
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Literal, cast
 
-from verdict.engine.ambiguity import find_split, label_meanings
-from verdict.engine.checks import Check, build_checks
-from verdict.engine.generate import CANNOT_ANSWER, Attempt, generate_attempts, missing_schema_concept
-from verdict.engine.group import AnswerGroup, Grouping, run_and_group
-from verdict.engine.knowledge import PromptKnowledge, find_conflict, pick_knowledge, same_answer
+from verdict.engine.ambiguity import label_meanings
+from verdict.engine.generate import (
+    CANNOT_ANSWER,
+    Attempt,
+    generate_attempts,
+    missing_schema_concept,
+)
+from verdict.engine.knowledge import find_conflict, same_answer
 from verdict.engine.llm import SQLWriter
-from verdict.engine.narrative import Narrative, build_narrative
-from verdict.engine.planner import AnalysisMode, AnalysisStep, classify_intent, run_investigation
 from verdict.engine.profiler import format_profile_for_prompt, profile_database
 from verdict.engine.prompts import is_create_table, schema_text
-from verdict.engine.repair import repair_if_needed
-from verdict.engine.sanity import SanityReport, check_sanity
-from verdict.engine.trust import (
-    FinalVerdict,
+from verdict.eval.legacy.agreement import (
     Level,
     Reason,
     Verdict,
@@ -60,6 +60,22 @@ from verdict.engine.trust import (
     product_verdict,
     sanity_warning_of,
 )
+from verdict.eval.legacy.checks import Check, build_checks
+from verdict.eval.legacy.checks import Status as CheckStatus
+from verdict.eval.legacy.group import AnswerGroup, Grouping, run_and_group
+from verdict.eval.legacy.narrative import Narrative, build_narrative
+from verdict.eval.legacy.planner import (
+    AnalysisMode,
+    AnalysisStep,
+    classify_intent,
+    run_investigation,
+)
+from verdict.eval.legacy.prompt_knowledge import PromptKnowledge, pick_knowledge
+from verdict.eval.legacy.repair import repair_if_needed
+from verdict.eval.legacy.sanity import SanityReport, check_sanity
+from verdict.eval.legacy.split import find_split
+
+log = logging.getLogger(__name__)
 
 DEFAULT_ATTEMPTS = 8
 
@@ -168,7 +184,7 @@ def missing_from_replies(attempts: list[Attempt]) -> str | None:
 def _second_opinion(
     second_writer: SQLWriter, schema: str, question: str, knowledge_block: str,
     db_path: str | Path, top: AnswerGroup | None,
-) -> tuple[bool | None, tuple[str, str]]:
+) -> tuple[bool | None, tuple[CheckStatus, str]]:
     """Run the second model once and compare with the top answer.
 
     Returns (agrees, or None if it gave no usable answer; (check status, detail)).
@@ -179,7 +195,7 @@ def _second_opinion(
         attempts = generate_attempts(
             second_writer, schema, question, SECOND_MODEL_ATTEMPTS, knowledge=knowledge_block
         )
-    except Exception as e:  # the second model is optional; its outage must not stop the answer
+    except Exception as e:  # noqa: BLE001  (the second model is optional; its outage must not stop the answer)
         return None, ("off", f"Second model unavailable ({type(e).__name__}).")
     second = run_and_group(attempts, db_path).top
     if second is None:
@@ -225,8 +241,8 @@ def ask(
         if on_stage is not None:
             try:
                 on_stage(stage, detail)
-            except Exception:
-                pass
+            except Exception as e:  # noqa: BLE001  (a progress callback must not stop the answer)
+                log.debug("stage callback failed: %s", type(e).__name__)
 
     if not question or not question.strip():
         raise ValueError("question is empty")
@@ -353,7 +369,7 @@ def ask(
             nar = build_narrative(question, inv.columns, inv.rows, steps=step_dicts, analysis_mode="investigation")
             sql_steps = [st for st in inv.steps if st.kind == "sql" and st.status == "ok"]
             rep_res = sql_steps[0] if sql_steps else inv.steps[0]
-            sanity = check_sanity(inv.primary_sql, ExecutionResult_from_step(rep_res), db_path) if inv.primary_sql else None
+            sanity = check_sanity(inv.primary_sql, execution_result_from_step(rep_res), db_path) if inv.primary_sql else None
             total_steps = len(inv.steps)
             ok_steps = [st for st in inv.steps if st.status == "ok"]
             failed_steps = [st for st in inv.steps if st.status != "ok"]
@@ -454,7 +470,7 @@ def ask(
     grouping = run_and_group(attempts, db_path)
     repair_attempts = 0
     repair_notes: list[str] = []
-    sanity: SanityReport | None = None
+    sanity = None
 
     if auto_repair:
         if grouping.top is None or grouping.top.is_empty_answer or grouping.top.is_zero_filtered_count:
@@ -495,7 +511,7 @@ def ask(
     conflict_text = conflict.text if conflict else None
 
     second_agrees: bool | None = None
-    second_check: tuple[str, str] = ("off", "Off.")
+    second_check: tuple[CheckStatus, str] = ("off", "Off.")
     if second_writer is not None and not split:
         # The second model is usually a cloud model (Gemini by default), so it
         # never sees sample rows, whatever the main model is allowed to see.
@@ -542,7 +558,7 @@ def ask(
         labels = label_meanings(split[0].sqls[0], split[1].sqls[0])
         options = [
             MeaningOption(label, g.sqls[0], g.result.columns, g.result.rows, g.size)
-            for label, g in zip(labels, split)
+            for label, g in zip(labels, split, strict=False)
         ]
 
     # Show the top answer unless the verdict is reject. A review answer is a
@@ -581,9 +597,9 @@ def ask(
         level=decision.level,
         score=decision.score,
         reason=decision.reason,
-        rows=top.result.rows if show else (),
-        columns=top.result.columns if show else (),
-        sql=top.sqls[0] if show else "",
+        rows=top.result.rows if show and top is not None else (),
+        columns=top.result.columns if show and top is not None else (),
+        sql=top.sqls[0] if show and top is not None else "",
         schema=schema,
         attempts=attempts,
         grouping=grouping,
@@ -606,11 +622,11 @@ def ask(
     )
 
 
-def ExecutionResult_from_step(st: AnalysisStep):
-    from verdict.verifier.types import ExecutionResult
+def execution_result_from_step(st: AnalysisStep):
+    from verdict.verifier.types import ExecutionResult, Status
 
     return ExecutionResult(
-        status=st.status,
+        status=cast(Status, st.status),
         rows=st.rows,
         columns=st.columns,
         error=st.error,
