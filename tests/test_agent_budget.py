@@ -55,7 +55,7 @@ def test_server_refuses_to_start_with_bad_shares(monkeypatch):
     monkeypatch.setenv("VERDICT_AGENT_SHARE_STAGE1", "0.7")       # 0.7 + 0.2 + 0.25 = 1.15
     monkeypatch.setattr(state_mod, "open_store", lambda: None)   # no app database for this check
     monkeypatch.setattr(state_mod, "load_models", list)
-    monkeypatch.setattr(state_mod, "preloaded_databases", list)
+    monkeypatch.setattr(state_mod, "preloaded_databases", lambda **_: [])
     with pytest.raises(ValueError, match="sum to 1"):
         state_mod.AppState.from_env()
 
