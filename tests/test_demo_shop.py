@@ -14,6 +14,8 @@ from verdict import demo_shop
 from verdict.engine.trust import decide, required_checks
 from verdict.store.db import Store
 from verdict.trust.engine import TrustInputs, evaluate_sql
+from verdict.trust.grain import normalize_keys
+from verdict.trust.keys import sqlite_unique_keys
 from verdict.trust.policy import DataPolicy
 from verdict.verifier.execute import execute_query
 
@@ -233,10 +235,12 @@ def judge(shop, sql, metrics=(), role="analyst"):
 
     tables = demo_shop.schema_tables(shop)
     contracts = [validate_contract(c, tables) for c in demo_shop.load_contracts(tables)]
+    with closing(sqlite3.connect(shop)) as con:     # the declared keys, as the app reads them
+        keys = normalize_keys(sqlite_unique_keys(con))
     inputs = TrustInputs.from_policy(tables, DataPolicy.model_validate(demo_shop.load_policy()), {role},
-                                     contracts, "sqlite")
+                                     contracts, "sqlite", unique_keys=keys)
     ev = evaluate_sql(sql, inputs, metrics, lambda s: execute_query(s, shop, timeout_s=10.0))
-    return decide(ev.checks, required_checks(ev.uses_metrics))
+    return decide(ev.checks, required_checks(ev.uses_metrics, ev.required_extra))
 
 
 @pytest.mark.parametrize("metric", METRICS)
@@ -285,7 +289,16 @@ def test_revenue_by_category_through_items_is_not_allowed(shop):
            " JOIN products ON order_items.product_id = products.product_id"
            " WHERE orders.status = 'paid' GROUP BY products.category")
     d = judge(shop, sql, ("revenue",))
-    assert d.decision != "ALLOW", d.reasons
+    assert d.decision == "REVIEW", d.reasons
+    # caught by the grain check itself (order_items repeats each order once per line),
+    # not merely by luck elsewhere
+    assert any(r.startswith("grain") for r in d.reasons), d.reasons
+
+
+def test_every_demo_table_declares_a_primary_key(shop):
+    with closing(sqlite3.connect(shop)) as con:
+        keys = sqlite_unique_keys(con)
+    assert set(keys) >= {"customers", "products", "orders", "order_items", "refunds"}, keys
 
 
 @pytest.mark.xfail(reason="trust engine gap (verdict/trust/, S3): SUM over no rows returns one NULL row, "

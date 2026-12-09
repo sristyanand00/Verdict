@@ -34,7 +34,8 @@ CREATE TABLE order_items (
     order_id   INTEGER NOT NULL REFERENCES orders(order_id),
     product_id INTEGER NOT NULL REFERENCES products(product_id),
     quantity   INTEGER NOT NULL,
-    unit_price REAL NOT NULL
+    unit_price REAL NOT NULL,
+    PRIMARY KEY (order_id, product_id)   -- a product appears at most once per order
 );
 
 CREATE TABLE refunds (

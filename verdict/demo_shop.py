@@ -33,7 +33,7 @@ from verdict.config import REPO_ROOT
 
 SEED = 42
 #: Bump when the generated rows change, so existing files are rebuilt.
-GENERATOR_VERSION = 1
+GENERATOR_VERSION = 2
 DATABASE_ID = "demo_shop"
 AS_OF = date(2025, 12, 31)
 START = date(2024, 1, 1)

@@ -269,6 +269,22 @@ def test_a_supported_answer_is_allowed(tiny):
     assert json.loads(json.dumps(res.to_dict()))["decision"] == "ALLOW"
 
 
+def test_a_plan_whose_join_repeats_rows_is_reviewed_by_the_grain_check(tiny):
+    # Joining marks a second time through students repeats every mark once per mark of that
+    # student: the average is computed over duplicated rows. The agents all agree it is fine;
+    # the deterministic grain check still holds it at REVIEW.
+    fan_out = GOOD_SQL.replace("WHERE", "JOIN marks m2 ON m2.student_id = students.id WHERE")
+    res = run(ctx(), scripted({**DEFAULT, "primary_analyst": plan(sql=fan_out)}), tiny)
+    grain = next(c for c in res.checks if c.name == "grain")
+    assert grain.status == "failed", grain
+    assert res.decision.decision == "REVIEW"
+    assert any(r.startswith("grain") for r in res.reasons), res.reasons
+    # with the keys known, the good plan passes the grain check (and it counted for ALLOW)
+    ok = run(ctx(), scripted(DEFAULT), tiny)
+    assert next(c for c in ok.checks if c.name == "grain").status == "passed"
+    assert ok.decision.decision == "ALLOW"
+
+
 def test_sql_outside_the_authorized_tables_is_never_run(tiny):
     calls = []
     sql = "SELECT AVG(m.score) FROM marks m JOIN students s ON s.id = m.student_id"

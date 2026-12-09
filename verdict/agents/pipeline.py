@@ -369,6 +369,10 @@ async def run_pipeline(
     res.checks = engine_checks + agent_checks(ctx, res) + evidence_checks + list(extra_checks)
     uses_metrics = bool(res.evaluation and res.evaluation.uses_metrics)
     required = AGENT_REQUIRED if use_agents else ("analyst_plan", "approved_metrics")
+    # Checks the engine can decide for this query (the grain check, when the tables'
+    # keys are known) must run for ALLOW, like the fixed ones.
+    if res.evaluation is not None:
+        required = (*required, *res.evaluation.required_extra)
     res.decision = decide(res.checks, required_checks(uses_metrics, required))
     return res
 
