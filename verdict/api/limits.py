@@ -11,7 +11,8 @@ limit here, anyone, logged in or not, could make the server read gigabytes.
   * A body without Content-Length (chunked) is counted as it arrives and
     refused as soon as it passes the limit.
   * The upload route gets the upload limit (ingest.MAX_BYTES plus room for the
-    multipart wrapping); every other route gets MAX_JSON_BODY_BYTES.
+    multipart wrapping), the document upload route its own (VERDICT_DOC_MAX_MB,
+    verdict/engine/documents.py); every other route gets MAX_JSON_BODY_BYTES.
   * When uploads are off, the upload route is refused (403) before reading.
 
 The reverse proxy should also cap bodies (docs/DEPLOYMENT.md); this layer
@@ -27,6 +28,7 @@ from starlette.exceptions import HTTPException
 from verdict.engine.ingest import MAX_BYTES
 
 UPLOAD_PATH = "/api/databases/upload"
+DOCUMENT_UPLOAD_PATH = "/api/knowledge/documents"
 #: Largest JSON body. The biggest real ones (a review fix with its SQL, a
 #: saved question) are a few kilobytes.
 MAX_JSON_BODY_BYTES = 1024 * 1024
@@ -66,6 +68,10 @@ class BodyLimitMiddleware:
             await _reply(send, 403, "Uploads are turned off on this server. Use one of the provided databases.")
             return
         limit = MAX_UPLOAD_BODY_BYTES if is_upload else MAX_JSON_BODY_BYTES
+        if scope.get("path") == DOCUMENT_UPLOAD_PATH and scope.get("method") == "POST":
+            from verdict.engine.documents import upload_body_limit
+
+            limit = upload_body_limit()
 
         declared = None
         for name, value in scope.get("headers", []):

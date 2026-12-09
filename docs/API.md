@@ -175,7 +175,7 @@ Request. `database_id` and `model` are optional. If left out, the current values
 
 `mode`: `"auto"` (default) or `"direct"`; `"investigation"` is 400, because its multi-step answers are not trust-checked. Follow-up turns (`thread_id`, `parent_ask_id`) give the earlier turns to the agents as data.
 
-How it is answered: the analyst agent plans one query, the independent challenger reads the question on its own and then compares, the trust engine checks the query against the org's data policy and approved contracts, runs it (read-only, row-capped) only if nothing blocks, and the evidence verifier checks the result. Approved knowledge of the database (meanings, approved examples) reaches the agents as data. Every answer stores a receipt.
+How it is answered: the analyst agent plans one query, the independent challenger reads the question on its own and then compares, the trust engine checks the query against the org's data policy and approved contracts, runs it (read-only, row-capped) only if nothing blocks, and the evidence verifier checks the result. Approved knowledge of the database (meanings, approved examples) and the passages of the org's documents the asker may read reach the agents as data. Every answer stores a receipt.
 
 Response (shape kept for older screens; the new fields are marked):
 
@@ -218,7 +218,7 @@ Field notes:
 - `clarification_question`: the analyst could not answer from this data; no query ran.
 - `summary`: the evidence verifier's statement of the answer (only numbers that are in the rows).
 - `receipt_id` / `approval_status`: the immutable receipt; a REVIEW receipt is `pending` until an approver decides it in the Trust Center.
-- `cache_hit`: a repeated question in the same org, by the same role, with no change since to the database's knowledge, contracts or data policy, is answered from the cache.
+- `cache_hit`: a repeated question in the same org, by the same role, with no change since to the database's knowledge, contracts or data policy, and the same set of org documents the asker may read (same revisions), is answered from the cache.
 - Kept for older screens and always empty or fixed: `groups`, `attempts`, `n_attempts` (1), `agreement_level` (null), `repair_*`, `sanity`, `steps`, `suggested_followups`.
 
 ## `POST /api/ask/stream`
@@ -332,6 +332,26 @@ What each item holds:
 - Meaning: `{id, database_id, term, definition, sql_hint, created_at}`
 - Example: `{id, database_id, question, sql, columns, rows, from_review_id, created_at}`
 - Known number: `{id, database_id, name, question, sql, columns, value, created_at, last_checked_at, last_ok}`
+
+### Documents
+
+Company documents (PDF, Markdown, plain text) that questions retrieve passages from. They belong to the org, not to one database: every question in the org can draw on the documents its asker may read. Uploading, changing access and deleting need an approver or owner (people only: API keys get 403); anyone in the org may list the documents they may read.
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `POST /api/knowledge/documents` | multipart: `file` (`.pdf`, `.md`, `.txt`), `title?` (default: the file name), `allowed_roles?` and `allowed_user_ids?` (comma-separated) | `202` and the document, `status: "processing"`. A document of the org with the same title (case ignored) is replaced: same id, its chunks deleted and made again. |
+| `GET /api/knowledge/documents` | | `{documents: [...], can_manage, embedding_model, vector_store, limits: {max_mb, max_pages, types}}` |
+| `PATCH /api/knowledge/documents/{id}` | `{allowed_roles: [], allowed_user_ids: []}` | The document. Applies to the next question at once. |
+| `DELETE /api/knowledge/documents/{id}` | | `{ok, id, chunks_removed}`: the document and its chunks are gone. |
+
+A document: `{id, title, filename, kind ("pdf", "markdown", "text"), size_bytes, pages, status ("processing", "ready", "failed"), error, chunk_count, embed_model, embed_dim, created_at, updated_at, needs_reindex, access ("org" or "restricted")}`, plus `allowed_roles` and `allowed_user_ids` for approvers and owners.
+
+- **Access**: both lists empty means every member of the org; otherwise members whose org role (`owner`, `approver`, `analyst`, `viewer`) is listed, or whose user id is listed. User ids must be members of the org. A passage the asker may not read is never given to the agents and cannot take the place of one they may read.
+- **Upload checks** (synchronous): `413` over `VERDICT_DOC_MAX_MB` (default 20) or with more than `VERDICT_DOC_MAX_PAGES` pages (default 500); `415` for another type, or when the content does not match the extension (a PDF named `.txt`); `422` for an unreadable or password-protected PDF; `400` for an unknown role or a user outside the org; `429` past `VERDICT_DOC_MAX_PER_ORG` documents (default 500).
+- **Processing** (in the background): text extraction (no OCR: a scanned PDF ends `failed` with the reason), chunks of about 500 words, embedding, storing. Poll the list for `ready` or `failed` with `error`. A document still `processing` 30 minutes after upload (cut off by a restart) shows as `failed`; upload it again.
+- `needs_reindex`: the document was embedded with another model than the one configured now; its passages are not used until `scripts/reindex_documents.py` runs.
+- Audit events `document.upload`, `document.acl_change` and `document.delete` record the document id, mode and counts, never the title or text.
+- The ask's receipt lists the chunks given to the agents in `document_passages`: `[{chunk_id, document_id, chunk_index, sha256, score}]` (no text). It is left out when no chunk was given.
 
 ## Semantic contracts
 

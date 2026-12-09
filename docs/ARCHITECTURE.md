@@ -11,7 +11,8 @@ POST /api/ask  or  POST /v1/verify (another agent's candidate)
   ▼
 trustflow.run_trust                                             verdict/api/trustflow.py
   ├─ context: tables the org's data policy lets this role read, approved contracts,
-  │           approved knowledge as delimited passages (if the profile enables retrieval)
+  │           approved knowledge as delimited passages (if the profile enables retrieval):
+  │           meanings, then the org's document chunks this user may read, then approved examples
   ├─ roster: which model plays each role (org profile → deployment → request)   agents/roster.py
   ▼
 run_pipeline                                                    verdict/agents/pipeline.py
@@ -87,8 +88,41 @@ Shared base capability: the server's configured models and the code's prompts (v
    filters, dimensions, grain. Validated with sqlglot in the database's dialect; formula, filters
    and dimensions are enforced by the semantic checks, and the `grain` check refuses joins that
    repeat the rows a metric adds up (`verdict/trust/grain.py`; limits in §11).
-2. **Approved knowledge as retrieval** (meanings, approved examples): passed to the agents as data;
-   the vector store (`verdict/store/vectors.py`, in-memory or pgvector) filters by org and ACL.
+2. **Approved knowledge as retrieval**: meanings and approved examples of the database, and the
+   org's **documents** (PDF, Markdown, text: metric handbooks, policies, wiki pages), passed to the
+   agents as data inside the prompt's nonce-delimited data block, never as instructions.
+   Documents (`verdict/engine/documents.py`, `/api/knowledge/documents`):
+   - *Upload* (approvers and owners): type checked by content, size limit (`VERDICT_DOC_MAX_MB`,
+     20) and PDF page limit (`VERDICT_DOC_MAX_PAGES`, 500); no OCR, so a scanned PDF fails with a
+     reason. A document with the same title is replaced. Each document has an ACL: every member of
+     the org, or listed org roles and/or users. Upload, ACL change and delete are audited (ids
+     and counts only). The original file is not kept.
+   - *Ingestion* (background, status `processing` → `ready` / `failed` + reason): text → chunks
+     of ~500 words with ~50 words of overlap inside a section, each starting with its heading path
+     → vectors through the embedding adapter (an OpenAI-compatible `/embeddings` server:
+     `VERDICT_EMBED_URL`, `VERDICT_EMBED_MODEL`, `VERDICT_EMBED_API_KEY_ENV`; without one, the
+     offline `HashingEmbedder`, which matches words, not meaning) → the app database
+     (`documents`, `document_chunks`, migration 0005), with the model name and dimension.
+     Changing the model needs `scripts/reindex_documents.py`; until then the old chunks are not
+     searched and the list shows "re-index needed".
+   - *Search*: the vector store (`verdict/store/vectors.py`) filters by org and ACL inside the
+     ranking, so a chunk the caller may not read is never returned and cannot push a permitted one
+     out of the top k; the results are checked a second time against the document's ACL as it is
+     now. Backend (`VERDICT_VECTOR_STORE`, default `auto`): an in-memory index per org built from
+     the app database's chunk rows (rebuilt when a document changes; survives restarts because
+     the rows do), or `PgVectorStore` when the app database is PostgreSQL with the `vector`
+     extension (the chunk rows stay the source of truth and are mirrored into it). The first use
+     creates `knowledge_chunks` (needs the table owner); afterwards a DML-only runtime role uses
+     it as it is. A table of another dimension is not used until `scripts/reindex_documents.py`
+     (run as the owner) rebuilds it.
+   - *At question time* (`trustflow.knowledge_passages`): the profile's `max_passages` is shared
+     as meanings first, then the top document chunks for the question and the asker's principal
+     (org, user, role), then approved examples (when the database has examples, at least half of
+     what is left after the meanings stays theirs). Each chunk is labelled with its document's
+     title and chunk index; the receipt records `document_passages` (chunk id, document id, chunk
+     index, sha256 of the text, score; never the text). `retrieval.enabled = false` gives no
+     passages at all. A failed search (embedding server down) gives no document passages and is
+     logged; documents can move what the agents propose, never the decision rule.
 3. **Data policies**: tables and columns per role.
 4. **Tenant profile** (`verdict/intelligence/profiles.py`, `/api/profiles`): model per agent role,
    agent policy, retrieval on/off and size, and optionally a customer **adapter** (a fine-tuned or
@@ -223,6 +257,7 @@ tuned on `dev` only. Rules and the review checklist: `verdict/eval/questions/REA
 | Agent outputs recorded for audit | done (hashes in receipts; full outputs in the ask record) | `trust/receipts.py`, `present.py` |
 | Disagreement / missing evidence → REVIEW/BLOCK | done | `agent_checks`, `decide` |
 | Customer intelligence: contracts, retrieval, profiles, adapters, versions, gate, rollback | done; tenant fine-tuning pipeline not in scope | `intelligence/profiles.py` |
+| Document RAG: upload (PDF, Markdown, text), ACL per document, background ingestion with status, embedding adapter, permission-aware retrieval at question time, receipts reference the chunks, re-index script, Documents tab | done, tested offline (hashing embedder; a fake OpenAI-compatible `/embeddings` server) on SQLite and on PostgreSQL 16 with pgvector 0.8 (RLS, ACL, top-k); **no real embedding model run yet**, so retrieval quality is not measured; no OCR | `engine/documents.py`, `routes/knowledge.py`, `store/documents.py`, migration 0005, §11 |
 | Training only with authorization | enforced for adapters; Verdict itself never trains | `routes/profiles.py` |
 | PostgreSQL in the full flow | done, tested end to end | `connectors/postgres.py`, `routes/connections.py` |
 | Snowflake, BigQuery, Databricks | adapters done, **not tested against live services** | `connectors/warehouse.py` |
@@ -242,6 +277,20 @@ tuned on `dev` only. Rules and the review checklist: `verdict/eval/questions/REA
 | Python SDK for `/v1/verify` (and ask, receipt, databases), sync and async | done: unit tests with mocked HTTP; quickstart and opt-in live test run against a local server in deterministic mode; `full` mode not run live; not published to PyPI | `clients/python/` |
 
 ## 11. Remaining gaps
+
+- **Document RAG limits**: retrieval quality has not been measured with a real embedding model
+  (the offline `HashingEmbedder` matches words, not meaning); the scripted DemoShop exam's agents
+  do not read passages, so it cannot show a gain: with retrieval on it was unchanged (73/73 cases
+  the same outcome), also with a metric handbook, an owners-only note and a prompt-injection
+  document seeded into the demo org (57 of 73 receipts referenced document chunks; the
+  owners-only chunk never reached the analyst). A live run is needed to measure the benefit. No OCR
+  (scanned PDFs fail with a reason). Documents are org-wide, not per database. The ACL is by org
+  role or user id; the UI sets roles only (user ids through the API). The in-memory index holds
+  each org's vectors in each server process (fine for thousands of chunks; use pgvector beyond).
+  Ingestion runs in the API process (FastAPI background task), not a job queue; a document cut
+  off by a restart shows as failed after 30 minutes. pypdf parses PDFs in-process (its own
+  decompression limits apply; no subprocess isolation as for data uploads). A failed search at
+  question time is logged but not recorded in the receipt.
 
 - **SSO limits**: tested against a mock IdP only; Google and Microsoft Entra are configured
   from documentation and need one live login each (Entra needs the `xms_edov` optional claim).

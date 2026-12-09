@@ -12,6 +12,7 @@ kind of receipt.
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 
 from fastapi import HTTPException
@@ -37,6 +38,8 @@ from verdict.trust.grain import normalize_keys
 from verdict.trust.keys import keys_of_tables
 from verdict.trust.policy import DataPolicy
 from verdict.trust.receipts import build_receipt
+
+log = logging.getLogger(__name__)
 
 #: Knowledge passages given to the agents, at most.
 MAX_KNOWLEDGE = 20
@@ -66,15 +69,40 @@ def relationships(db) -> list[str]:
             for r in profile_database(db.path).relationships]
 
 
-def knowledge_passages(s, db_id: str, limit: int = MAX_KNOWLEDGE) -> list[Passage]:
-    """Approved knowledge of the database (meanings, approved examples) as passages:
-    data for the agents, inside the prompt's data block, never instructions."""
+def knowledge_passages(s, db_id: str, limit: int = MAX_KNOWLEDGE, *, principal: Principal | None = None,
+                       question: str | None = None) -> list[Passage]:
+    """What the org has taught Verdict, as passages for the agents: data inside the
+    prompt's data block, never instructions. At most ``limit``, in this order:
+
+    1. meanings of the database;
+    2. the org's document chunks most like ``question`` that ``principal`` may read
+       (verdict/engine/documents.py), each labelled with its document's title and
+       chunk index; when the database has approved examples, at least half of what
+       is left after the meanings stays theirs;
+    3. approved examples (question and SQL) of the database.
+
+    Without ``principal`` and ``question`` no documents are searched. A failed
+    search (say, the embedding server is down) gives no document passages and is
+    logged; it cannot raise a decision, which the trust engine makes from checks."""
     kn = s.store.knowledge(db_id)
-    out: list[Passage] = []
+    meanings: list[Passage] = []
     for m in kn.get("meanings", [])[:limit]:
         hint = f" (SQL hint: {m['sql_hint']})" if m.get("sql_hint") else ""
-        out.append(Passage(id=m["id"], document_id="meaning", text=f"{m['term']}: {m['definition']}{hint}", score=1.0))
-    for e in kn.get("examples", [])[: max(0, limit - len(out))]:
+        meanings.append(Passage(id=m["id"], document_id="meaning", text=f"{m['term']}: {m['definition']}{hint}",
+                                score=1.0))
+    examples = kn.get("examples", [])
+    left = max(0, limit - len(meanings))
+    docs: list[Passage] = []
+    k = left - min(len(examples), left // 2)
+    if principal is not None and question and k > 0:
+        from verdict.engine.documents import documents_for
+
+        try:
+            docs = documents_for(s).search(principal, question, k)
+        except Exception as exc:  # noqa: BLE001  (retrieval is optional context; the run goes on without it)
+            log.warning("document retrieval failed: %s", type(exc).__name__)
+    out = meanings + docs
+    for e in examples[: max(0, limit - len(out))]:
         out.append(Passage(id=e["id"], document_id="approved_example",
                            text=f"Question: {e['question']}\nApproved SQL: {e['sql']}", score=1.0))
     return out
@@ -125,11 +153,12 @@ def build_trust_context(s, user: dict, db, question: str, conversation: str | No
     profile = active_profile(s.store, org)
     retrieval = (profile or {}).get("config", {}).get("retrieval") or {}
     limit = 0 if retrieval.get("enabled") is False else int(retrieval.get("max_passages") or MAX_KNOWLEDGE)
+    principal = Principal(org_id=org, user_id=user["id"], roles=frozenset({org_role(user)}))
     ctx = build_context(
         question=question, database_id=db.id, dialect=db.engine,
-        principal=Principal(org_id=org, user_id=user["id"], roles=frozenset({org_role(user)})),
+        principal=principal,
         tables=tables, contract_rows=rows,
-        passages=(knowledge_passages(s, db.id, limit) if limit else []) + (
+        passages=(knowledge_passages(s, db.id, limit, principal=principal, question=question) if limit else []) + (
             [Passage(id="turns", document_id="previous_turns", text=conversation, score=1.0)] if conversation else []),
         policy=DataPolicy.model_validate(stored, context={"dialect": db.engine}) if stored else None,
         relationships=relationships(db), unique_keys=normalize_keys(keys_of_tables(described)),
@@ -188,6 +217,11 @@ def write_receipt(s, user: dict, run_ctx: AgentContext, result: PipelineResult, 
         execution=result.execution, decision=result.final_decision(),
         challenger_view_sha256=result.challenger_view_sha256,
     )
+    from verdict.engine.documents import document_receipt_entries
+
+    docs = document_receipt_entries(run_ctx.passages)
+    if docs:        # which document chunks the agents were given: ids and hashes, never the text
+        payload["document_passages"] = docs
     payload.update(extra or {})
     return s.store.add_receipt(user["id"], result.final_decision().decision, payload, ask_id=ask_id)
 

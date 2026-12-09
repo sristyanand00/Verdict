@@ -69,16 +69,25 @@ class Chunk(BaseModel):
 
 
 class Passage(BaseModel):
-    """A search result: the chunk's text and where it came from, without its vector."""
+    """A search result: the chunk's text and where it came from, without its vector.
+
+    Document chunks also carry the document's title, the chunk's index (from 1)
+    and the sha256 of its text, so a receipt can name exactly what the agents
+    were given without storing the text. Other passages (meanings, examples)
+    leave them None."""
 
     id: str
     document_id: str
     text: str
     score: float
+    title: str | None = None
+    chunk_index: int | None = None
+    sha256: str | None = None
 
 
 class Embedder(Protocol):
-    dim: int
+    @property
+    def dim(self) -> int: ...
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
 
