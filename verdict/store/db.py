@@ -259,7 +259,7 @@ def _public_user(row: dict | None) -> dict | None:
 
 #: Columns stored as JSON text, decoded on the way out.
 _JSON_COLS = {"response", "final_columns", "final_rows", "columns", "rows", "value", "history",
-              "contract", "payload", "data_policy", "summary", "cases"}
+              "contract", "payload", "data_policy", "summary", "cases", "config", "evaluation_summary"}
 
 
 def default_path() -> Path:
@@ -1543,6 +1543,149 @@ class Store:
             "SELECT id, org_id, user_id, suite, summary, created_at FROM evaluations WHERE org_id = ?"
             " ORDER BY created_at DESC, id DESC LIMIT ?", (org_id, int(limit)),
         )
+
+    # -- tenant intelligence profiles (verdict/intelligence/profiles.py) ------------
+
+    def create_profile(self, org_id: str, user_id: str, config: dict, config_sha256: str,
+                       notes: str = "") -> dict:
+        pid = new_id("prof")
+        with self._tx() as con:
+            row = con.execute("SELECT COALESCE(MAX(version), 0) AS v FROM tenant_profiles WHERE org_id = ?",
+                              (org_id,)).fetchone()
+            version = int(row[0]) + 1
+            con.execute(
+                "INSERT INTO tenant_profiles (id, org_id, version, status, config, config_sha256, notes,"
+                " created_by, created_at) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?)",
+                (pid, org_id, version, _dump(config), config_sha256, notes, user_id, now()),
+            )
+        return _must(self.get_profile(pid, org_id))
+
+    def get_profile(self, profile_id: str, org_id: str) -> dict | None:
+        return self._one("SELECT * FROM tenant_profiles WHERE id = ? AND org_id = ?", (profile_id, org_id))
+
+    def list_profiles(self, org_id: str) -> list[dict]:
+        return self._all("SELECT * FROM tenant_profiles WHERE org_id = ? ORDER BY version DESC", (org_id,))
+
+    def active_profile(self, org_id: str) -> dict | None:
+        return self._one("SELECT * FROM tenant_profiles WHERE org_id = ? AND status = 'active'", (org_id,))
+
+    def record_profile_evaluation(self, profile_id: str, org_id: str, evaluation_id: str,
+                                  evaluated_sha256: str, summary: dict) -> dict:
+        self._run(
+            "UPDATE tenant_profiles SET evaluation_id = ?, evaluated_config_sha256 = ?, evaluation_summary = ?"
+            " WHERE id = ? AND org_id = ? AND status = 'draft'",
+            (evaluation_id, evaluated_sha256, _dump(summary), profile_id, org_id),
+        )
+        return _must(self.get_profile(profile_id, org_id))
+
+    def approve_profile(self, profile_id: str, org_id: str, user_id: str, evaluation_id: str) -> dict:
+        """Approve the draft only if its evaluation is still the one the caller checked
+        (a re-evaluation in between changes it, and the approval is refused)."""
+        n = self._run(
+            "UPDATE tenant_profiles SET status = 'approved', approved_by = ?, approved_at = ?"
+            " WHERE id = ? AND org_id = ? AND status = 'draft' AND evaluation_id = ?",
+            (user_id, now(), profile_id, org_id, evaluation_id),
+        )
+        if n != 1:
+            raise ValueError("only a draft profile can be approved, and only with the evaluation that was checked")
+        return _must(self.get_profile(profile_id, org_id))
+
+    def activate_profile(self, profile_id: str, org_id: str, user_id: str) -> dict:
+        """Make an approved profile the active one; the active one goes back to approved (rollback target)."""
+        with self._tx() as con:
+            row = con.execute("SELECT status FROM tenant_profiles WHERE id = ? AND org_id = ?",
+                              (profile_id, org_id)).fetchone()
+            if row is None or row[0] not in ("approved", "active"):
+                raise ValueError("only an approved profile can be activated")
+            con.execute("UPDATE tenant_profiles SET status = 'approved' WHERE org_id = ? AND status = 'active'"
+                        " AND id <> ?", (org_id, profile_id))
+            con.execute("UPDATE tenant_profiles SET status = 'active', activated_by = ?, activated_at = ?"
+                        " WHERE id = ? AND org_id = ?", (user_id, now(), profile_id, org_id))
+        return _must(self.get_profile(profile_id, org_id))
+
+    # -- tenant database connections (verdict/connectors/registry.py) ---------------
+
+    _CONNECTION_COLS = "id, org_id, name, engine, key_id, created_by, created_at, last_tested_at, last_test_ok"
+
+    def add_connection(self, org_id: str, user_id: str, name: str, engine: str, secret: str, key_id: str) -> dict:
+        cid = new_id("conn")
+        self._run(
+            "INSERT INTO connections (id, org_id, name, engine, secret, key_id, created_by, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (cid, org_id, name, engine, secret, key_id, user_id, now()),
+        )
+        return _must(self.get_connection(cid, org_id))
+
+    def get_connection(self, connection_id: str, org_id: str | None) -> dict | None:
+        """The connection without its secret. ``org_id`` None: any org (internal callers)."""
+        sql, args = f"SELECT {self._CONNECTION_COLS} FROM connections WHERE id = ?", [connection_id]
+        if org_id is not None:
+            sql += " AND org_id = ?"
+            args.append(org_id)
+        return self._one(sql, tuple(args))
+
+    def list_connections(self, org_id: str) -> list[dict]:
+        return self._all(f"SELECT {self._CONNECTION_COLS} FROM connections WHERE org_id = ? ORDER BY name",
+                         (org_id,))
+
+    def all_connections(self) -> list[dict]:
+        """Every org's connections, without secrets (for the database list; the caller filters by org)."""
+        return self._all(f"SELECT {self._CONNECTION_COLS} FROM connections ORDER BY org_id, name")
+
+    def connection_secret(self, connection_id: str, org_id: str) -> tuple[str, str] | None:
+        """(encrypted settings, key id), for the connector only. Never sent to a client."""
+        row = self._one("SELECT secret, key_id FROM connections WHERE id = ? AND org_id = ?",
+                        (connection_id, org_id))
+        return (row["secret"], row["key_id"]) if row else None
+
+    def mark_connection_test(self, connection_id: str, org_id: str, ok: bool) -> None:
+        self._run("UPDATE connections SET last_tested_at = ?, last_test_ok = ? WHERE id = ? AND org_id = ?",
+                  (now(), 1 if ok else 0, connection_id, org_id))
+
+    def delete_connection(self, connection_id: str, org_id: str) -> bool:
+        return self._run("DELETE FROM connections WHERE id = ? AND org_id = ?", (connection_id, org_id)) > 0
+
+    # -- audit events (verdict/api/audit_log.py) --------------------------------------
+
+    def add_audit_event(self, org_id: str | None, actor: str | None, action: str, target: str | None,
+                        detail: dict, request_id: str = "") -> None:
+        self._run(
+            "INSERT INTO audit_events (id, org_id, actor, action, target, detail, request_id, at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (new_id("aud"), org_id, actor, action, target, _dump(detail), request_id or None, now()),
+        )
+
+    def list_audit_events(self, org_id: str | None, limit: int = 100, action_prefix: str = "") -> list[dict]:
+        """An org's events, newest first. ``org_id`` None: every org (platform view)."""
+        sql, args = "SELECT * FROM audit_events WHERE 1 = 1", list[Any]()
+        if org_id is not None:
+            sql += " AND org_id = ?"
+            args.append(org_id)
+        if action_prefix:                       # a checked prefix like "connection." (letters and dots)
+            if not re.fullmatch(r"[a-z.]{1,40}", action_prefix):
+                raise ValueError("action prefix: letters and dots only")
+            sql += " AND action LIKE ?"
+            args.append(action_prefix + "%")
+        sql += " ORDER BY at DESC, id DESC LIMIT ?"
+        args.append(int(limit))
+        # ``detail`` is JSON here, but not in ask_events (plain text): decoded per table, not globally.
+        return [{**r, "detail": json.loads(r["detail"]) if r.get("detail") else {}}
+                for r in self._all(sql, tuple(args))]
+
+    def purge_audit_events(self, before: str) -> int:
+        """Delete events older than ``before`` (ISO time): the retention policy."""
+        with self._write() as con:
+            self._allow_audit_purge(con)
+            return con.execute("DELETE FROM audit_events WHERE at < ?", (before,)).rowcount
+
+    def _allow_audit_purge(self, con: Any) -> None:
+        """PostgreSQL's trigger refuses deletes unless the purge says so; SQLite has no such trigger."""
+
+    def pending_migrations(self) -> list[str]:
+        """Migration versions this database has not applied (readiness check)."""
+        from verdict.store.migrate import SQLITE_MIGRATIONS
+
+        done = {r["version"] for r in self._all("SELECT version FROM schema_migrations")}
+        return [v for v, _, _ in SQLITE_MIGRATIONS if v not in done]
 
 _CONNINFO_KEY = re.compile(r"(?:^|\s)(?:host|hostaddr|dbname|user|port|service)\s*=")
 

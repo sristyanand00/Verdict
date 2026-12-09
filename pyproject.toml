@@ -35,6 +35,8 @@ app = [
     "psutil>=5.9",
     # Semantic contracts export and import as YAML.
     "pyyaml>=6.0",
+    # Encryption of tenant connection settings at rest (verdict/secretbox.py).
+    "cryptography>=42",
 ]
 train = [
     "torch>=2.0.0",
@@ -57,6 +59,16 @@ dev = [
 ]
 duckdb = [
     "duckdb>=1.0",
+]
+# Tenant warehouse connections (verdict/connectors/warehouse.py); imported only when used.
+snowflake = [
+    "snowflake-connector-python>=3.6",
+]
+bigquery = [
+    "google-cloud-bigquery>=3.17",
+]
+databricks = [
+    "databricks-sql-connector>=3.0",
 ]
 postgres = [
     "psycopg[binary]>=3.1",

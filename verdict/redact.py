@@ -23,8 +23,11 @@ _KEY = r"[A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_
 _VALUE_LIKE_CREDENTIAL = r"(?!(?:true|false|null|none|\d{1,7})\b)[^\s\"',;&}]{8,}"
 
 _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    # scheme://user:password@host (greedy to the last @ before the host; the user may be empty)
-    (re.compile(r"(\b[a-z][a-z0-9+.-]*://[^:/@\s]*:)[^\s/]+@(?=[^@\s/]+)", re.IGNORECASE), r"\1***@"),
+    # PEM private keys (service-account JSON, key-pair auth), whole block, escaped newlines too
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.DOTALL),
+     "-----PRIVATE KEY REDACTED-----"),
+    # scheme://user:password@host (the password may contain '/'; the user may be empty)
+    (re.compile(r"(\b[a-z][a-z0-9+.-]*://[^:/@\s]*:)[^\s@]+@(?=[^@\s/]+)", re.IGNORECASE), r"\1***@"),
     # Authorization: Bearer ... / Basic ...
     (re.compile(r"(\b(?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{6,}", re.IGNORECASE), r"\1***"),
     # password=... in DSNs and settings: always redacted, any length

@@ -138,9 +138,41 @@ def _sqlite_0001_baseline(con: sqlite3.Connection) -> None:
     Store._backfill_orgs(con)
 
 
+_SQLITE_0002 = """
+CREATE TABLE IF NOT EXISTS tenant_profiles (
+    id TEXT PRIMARY KEY, org_id TEXT NOT NULL, version INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('draft', 'approved', 'active', 'retired')),
+    config TEXT NOT NULL, config_sha256 TEXT NOT NULL, notes TEXT,
+    created_by TEXT, created_at TEXT NOT NULL,
+    evaluation_id TEXT, evaluated_config_sha256 TEXT, evaluation_summary TEXT,
+    approved_by TEXT, approved_at TEXT, activated_by TEXT, activated_at TEXT,
+    UNIQUE (org_id, version)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS tenant_profiles_one_active ON tenant_profiles (org_id) WHERE status = 'active';
+CREATE TABLE IF NOT EXISTS connections (
+    id TEXT PRIMARY KEY, org_id TEXT NOT NULL, name TEXT NOT NULL, engine TEXT NOT NULL,
+    secret TEXT NOT NULL, key_id TEXT NOT NULL, created_by TEXT, created_at TEXT NOT NULL,
+    last_tested_at TEXT, last_test_ok INTEGER,
+    UNIQUE (org_id, name)
+);
+CREATE TABLE IF NOT EXISTS audit_events (
+    id TEXT PRIMARY KEY, org_id TEXT, actor TEXT, action TEXT NOT NULL, target TEXT,
+    detail TEXT NOT NULL, request_id TEXT, at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS audit_events_org_at ON audit_events (org_id, at);
+CREATE TRIGGER IF NOT EXISTS audit_events_no_update BEFORE UPDATE ON audit_events
+BEGIN SELECT RAISE(ABORT, 'audit events cannot be changed'); END;
+"""
+
+
+def _sqlite_0002_enterprise(con: sqlite3.Connection) -> None:
+    con.executescript(_SQLITE_0002)
+
+
 #: (version, name, step). Keep the versions in step with the PostgreSQL files.
 SQLITE_MIGRATIONS: list[tuple[str, str, Callable[[sqlite3.Connection], None]]] = [
     ("0001", "baseline", _sqlite_0001_baseline),
+    ("0002", "enterprise", _sqlite_0002_enterprise),
 ]
 
 
