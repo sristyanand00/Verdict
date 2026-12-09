@@ -21,7 +21,7 @@ may be released, needs a person, or must be refused, and shows why.
 
 | Part | Where | State |
 |---|---|---|
-| Three agents with per-role models, vendor policy, stage time budget, retries, cancellation; their own model calls (no system prompt, temperature 0, per-role token limits, JSON mode); credits charged only for an answer | `verdict/agents/`, `verdict/api/routes/ask.py` | Done, tested with scripted models and a fake OpenAI-compatible server; **not yet run against a live model** |
+| Three agents with per-role models, vendor policy, stage time budget, retries, cancellation (an abandoned stream or a passed deadline stops every agent call; not charged); their own model calls (no system prompt, temperature 0, per-role token limits, JSON mode); credits charged only for an answer | `verdict/agents/`, `verdict/api/routes/ask.py` | Done, tested with scripted models and a fake OpenAI-compatible server; **not yet run against a live model** |
 | Deterministic trust engine: SQL policy, permissions, semantic contracts, invariants, ALLOW/REVIEW/BLOCK | `verdict/trust/`, `verdict/engine/trust.py` | Done, tested, mutation suite |
 | Semantic contracts: drafts, versions, four-eyes approval, import/export | `verdict/engine/contracts.py`, `/api/contracts` | Done, tested |
 | Tenant intelligence profiles: agents per role, policy, retrieval, adapters; evaluated before approval; rollback | `verdict/intelligence/`, `/api/profiles` | Done, tested |
@@ -31,6 +31,7 @@ may be released, needs a person, or must be refused, and shows why.
 | External verification API for other agents and apps | `POST /v1/verify` | Done, tested |
 | Python client (`verdict-client`): `verify`, `ask`, `receipt`, `databases`; sync and async; typed models, error classes, retries on 429/503 | [`clients/python/`](clients/python/README.md) | Done, tested with mocked HTTP and against a local server in deterministic mode; not on PyPI |
 | Operations: migrations, pooled connections, `/health`, `/ready`, `/metrics`, request ids, Docker | `verdict/store/migrate.py`, `verdict/api/` | Done; image smoke test runs in CI |
+| Monitoring (Prometheus, alert rules, Grafana dashboard), backup and restore runbook with a restore test, managed-container deployment guide, CI regression gate | [`docs/OPERATIONS.md`](docs/OPERATIONS.md), `docker/monitoring/`, `scripts/restore_check.sh`, `verdict/eval/regression_gate.py` | Monitoring started locally with live metrics; restore tested on PostgreSQL 16 + pgvector in Docker; deployment guide not yet used on a cloud; gate passes locally, not yet run on GitHub |
 | Web app: Ask, Trust Center, Contracts, Agents, Profiles, Connections, Audit Log, Performance, Organization | `frontend/` | Done |
 | DemoShop: a deterministic demo database (10,000 orders) with five approved contracts, a data policy and planted traps | `examples/demo_shop/`, `verdict/demo_shop.py`, `make demo` | Done, tested (data, seeding, trust decisions on hand-written SQL); not yet run with live models |
 | Fine-tuned model: Qwen2.5-Coder-1.5B (LoRA SFT, then GRPO) | `verdict/train/` (optional extra) | Done; research results below |

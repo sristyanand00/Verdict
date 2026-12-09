@@ -131,9 +131,9 @@ VERDICT_DB_PASSWORD=... VERDICT_RUNTIME_PASSWORD=... POSTGRES_PASSWORD=... \
 
 - `GET /health`: no login; 200, or 503 when the app database is down. For load balancers.
 - `GET /ready`: no login; 200 only when the app database answers, no migration is pending, a model is configured, and stored connection settings can be decrypted (`VERDICT_SECRET_KEY` set when connections exist); 503 otherwise, with one boolean per check. Point orchestrator readiness probes here and liveness probes at `/health`.
-- `GET /metrics`: Prometheus text. HTTP requests by method, route template and status class; request-duration histogram; trust decisions (ALLOW/REVIEW/BLOCK); agent calls by outcome (ok/error/timeout) and time per agent; customer-database queries and time per engine; audit-write failures; PostgreSQL pool gauges. No user, org, question or SQL in any label. Protect it with `VERDICT_METRICS_TOKEN` or at the proxy.
+- `GET /metrics`: Prometheus text. HTTP requests by method, route template and status class; request-duration histogram (up to 300 s); trust decisions (ALLOW/REVIEW/BLOCK); agent calls by outcome (ok/error/timeout/cancelled) and time per agent; asks cancelled by reason (client gone, deadline passed); customer-database queries and time per engine; audit-write failures; PostgreSQL pool gauges. No user, org, question or SQL in any label. Protect it with `VERDICT_METRICS_TOKEN` or at the proxy. Prometheus, alert rules and a Grafana dashboard: `docker-compose.monitoring.yml`, runbook in [OPERATIONS.md](OPERATIONS.md#6-monitoring).
 - Startup validation: a server configured from the environment refuses to start when an agent model setting names an unknown model or the configured roster breaks its own independence or privacy policy.
-- Backup and recovery, and shared versus dedicated deployments: [ARCHITECTURE.md](ARCHITECTURE.md#7-deployment-models).
+- Backup, restore and the restore test: [OPERATIONS.md](OPERATIONS.md). Shared versus dedicated deployments: [ARCHITECTURE.md](ARCHITECTURE.md#7-deployment-models).
 
 ### Tenant connections
 
@@ -141,6 +141,83 @@ VERDICT_DB_PASSWORD=... VERDICT_RUNTIME_PASSWORD=... POSTGRES_PASSWORD=... \
 - Settings per engine: postgres `{dsn}` (TLS required for remote hosts); snowflake `{account, user, password | private_key_pem, warehouse, database, schema, role?}`; bigquery `{project, dataset, service_account_json, location?, maximum_bytes_billed?}`; databricks `{server_hostname, http_path, access_token, catalog, schema}`.
 - Give each a database role or service account that can only read the tables Verdict should see; then `POST /api/connections/{id}/test` and set the data policy (`PUT /api/databases/{id}/policy`) before analysts use it.
 - Every response carries `X-Request-ID` (a valid one sent by the caller is kept) and `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`. JSON logs include the request id.
+
+## Managed containers (first customer)
+
+The production shape for a customer's own cloud account: the Verdict image on a managed container
+service, PostgreSQL 16 with pgvector as a managed database, secrets in the platform's secrets
+manager, TLS at the load balancer. Below with AWS names (ECS on Fargate, RDS, Secrets Manager,
+ALB); the same parameters map to Azure (Container Apps, Database for PostgreSQL Flexible Server,
+Key Vault, Application Gateway) and Google Cloud (Cloud Run, Cloud SQL, Secret Manager, HTTPS
+load balancer). This is a parameter list, not an infrastructure-as-code module. **Not yet deployed
+on any of them**: the compose stack (`docker-compose.postgres.yml`) is the tested equivalent.
+
+```
+users --HTTPS--> load balancer (TLS, ACM certificate) --HTTP:8000--> Verdict tasks (private subnets)
+                                                                      |-- PostgreSQL 16 + pgvector (private, TLS)
+                                                                      |-- model servers / model APIs
+                                                                      '-- customer warehouses (read-only roles)
+```
+
+**Image.** Build once per release and push to the registry (ECR): `docker build --build-arg
+EXTRAS="app,postgres" -t <registry>/verdict:<version> .` (add `snowflake`, `bigquery`, `databricks`
+for those connections). Deploy by version tag, never `latest`.
+
+**Database (RDS for PostgreSQL 16).**
+
+| Parameter | Value |
+|---|---|
+| Engine | PostgreSQL 16, Multi-AZ for production; storage encryption on (KMS) |
+| Extension | `CREATE EXTENSION vector;` once, as the master user, in database `verdict` (pgvector is available on RDS, Cloud SQL and Azure Flexible Server) |
+| Roles | as the master user: `verdict_app` (owns the tables, runs migrations), `verdict_runtime` (rows only), both `NOSUPERUSER NOBYPASSRLS` (the statements in `docker/postgres/init-app-role.sh`); `verdict_backup` if the platform allows `BYPASSRLS` ([OPERATIONS.md](OPERATIONS.md#2-taking-the-backup)) |
+| TLS | require it (`rds.force_ssl=1`); the URL gets `?sslmode=verify-full` with the platform's CA bundle in the image, or `require` at least |
+| Network | private subnets only; security group allows 5432 from the Verdict tasks' security group only |
+| Backups | automated snapshots with point-in-time recovery (7-35 days) **and** the nightly `pg_dump -Fc` of [OPERATIONS.md](OPERATIONS.md) to a separate, versioned bucket |
+| Size | start at 2 vCPU / 8 GB (db.m7g.large or equivalent); `max_connections` above tasks x `VERDICT_APP_DB_POOL_MAX` + 10 |
+
+**Secrets (Secrets Manager), injected as environment variables by the task definition:**
+`VERDICT_APP_DB_URL` (as `verdict_runtime`), `VERDICT_SECRET_KEY` and `VERDICT_SECRET_KEYS_OLD`,
+`VERDICT_ADMIN_PASSWORD`, `VERDICT_METRICS_TOKEN`, model API keys, `VERDICT_SSO_<ID>_CLIENT_SECRET`.
+`VERDICT_SECRET_KEY` is also kept, with every earlier key, where the database backups are **not**.
+The migration task gets the `verdict_app` URL instead; the API task never sees it.
+
+**Migrations: a one-off task per release**, before the service update, with the same image:
+command `["verdict-migrate", "--grant-runtime", "verdict_runtime"]` and `VERDICT_APP_DB_URL` as
+`verdict_app`. The service then starts with `VERDICT_APP_DB_MIGRATE=off` and refuses to start if a
+migration is pending (so a forgotten migration fails the deployment instead of running half-way).
+
+**API service (ECS service on Fargate).**
+
+| Parameter | Value |
+|---|---|
+| Tasks | 2 or more, across availability zones; 1 vCPU / 2 GB each to start |
+| Port | container 8000 (the image's `uvicorn` command) |
+| Health checks | load balancer target group: `GET /ready` (200 only when the database answers, no migration is pending, a model is configured and connection secrets are readable); container health check: `/health` (already in the image) |
+| Deregistration delay | at least `VERDICT_ASK_TIMEOUT_S` (180 s), so a deployment does not cut asks off mid-answer |
+| Load balancer idle timeout | above `VERDICT_ASK_TIMEOUT_S` (e.g. 240 s): `/api/ask/stream` keeps one connection open per ask |
+| Environment | `VERDICT_APP_DB_MIGRATE=off`, `VERDICT_LOG_FORMAT=json`, `VERDICT_UPLOADS=off` unless uploads are wanted (then a shared file system (EFS) at `/app/uploads`), `VERDICT_CORS_ORIGINS` only if the website is served from another origin, `VERDICT_SSO_REDIRECT_BASE=https://<public host>`, the agent roster and policy settings above |
+| Logs | stdout to the platform's log service (CloudWatch); JSON lines carry `request_id` |
+| Scaling | on CPU or on request count per target; the app database pool is per task |
+
+With more than one task: the per-user ask and login rate limits and the credit hold taken while an
+ask runs are kept in each task's memory, so they apply per task (the charge itself is checked in
+the database and never takes a balance below 0; a user who sends asks to two tasks at once on a
+balance for one gets a 402 on the second when it finishes). Put a per-client rate limit at the load
+balancer or WAF as well. The answer cache, sessions and everything else are in PostgreSQL.
+
+**TLS and the edge.** Terminate TLS at the load balancer with a managed certificate; redirect HTTP to
+HTTPS; only the load balancer is public. Block `/metrics` at the load balancer (a listener rule
+returning 404) and scrape it from inside the network with `VERDICT_METRICS_TOKEN`. The
+OIDC redirect URI is `https://<public host>/api/auth/sso/<id>/callback`.
+
+**Monitoring.** Use the platform's managed Prometheus and Grafana (or the self-hosted stack of
+`docker-compose.monitoring.yml`) with `docker/monitoring/rules/verdict.yml` and the dashboard JSON;
+probe `/ready` from outside the load balancer; route `page` alerts to on-call. Runbook:
+[OPERATIONS.md](OPERATIONS.md#6-monitoring).
+
+**Before the first customer logs in:** run `scripts/restore_check.sh` against a dump of the new
+database (restore tested, key correct); `GET /ready` through the public URL; one SSO login; one
+ask per model role; the alert rules loaded and one test alert delivered.
 
 ## Single sign-on
 
