@@ -130,7 +130,7 @@ export default function Ask() {
         <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
           <div>
             <h1 className="mb-1 text-3xl font-bold">Ask</h1>
-            <p className="text-muted">Ask in plain English. Verdict writes the SQL 8 times, checks the answers and tells you whether to trust them.</p>
+            <p className="text-muted">Ask in plain English. An analyst agent writes the SQL, an independent challenger checks its reading, and the trust engine decides: Allow, Review or Block.</p>
           </div>
           {thread.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
@@ -146,8 +146,8 @@ export default function Ask() {
           )}
         </div>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          {/* Investigation mode (SQL + model-written Python) is hidden: the server
-              refuses it unless VERDICT_INVESTIGATION is on. Every ask is the 8-attempt check. */}
+          {/* Investigation mode (SQL + model-written Python) is retired: the server refuses it
+              with 400, because its answers are not trust-checked. Every ask runs the three agents. */}
           <DatabasePicker disabled={busy} />
         </div>
 
@@ -315,7 +315,7 @@ function Loading({ task, databaseName, onCancel }: { task: AskTask; databaseName
       <p className="mt-2 text-sm text-muted">
         {investigation
           ? 'Planning a few SQL and Python steps, running each one safely and checking the result. On a laptop this can take a minute.'
-          : 'Writing 8 SQL attempts, running each one safely, comparing the results and running the checks. On a laptop this can take a minute.'}{' '}
+          : 'Planning the query, reading the question independently, checking permissions and approved metrics, running it safely and verifying the evidence. On a laptop this can take a minute.'}{' '}
         You can open other pages meanwhile; this keeps running.
       </p>
       {stages.length > 0 && (
@@ -333,6 +333,34 @@ function Loading({ task, databaseName, onCancel }: { task: AskTask; databaseName
             )
           })}
         </ol>
+      )}
+    </div>
+  )
+}
+
+// The trust engine's decision, the analyst's reading, and the receipt (docs/API.md "Trust decisions").
+function TrustPanel({ ask }: { ask: AskResponse }) {
+  if (!ask.decision) return null
+  const failed = ask.checks.filter((c) => c.status === 'fail')
+  const passed = ask.checks.filter((c) => c.status === 'pass').length
+  const review = ask.trust?.challenger_review
+  return (
+    <div className="mt-4 space-y-2 rounded-2xl border border-line bg-surface-2 p-4 text-sm">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="rounded-full border border-line px-2.5 py-0.5 font-mono text-xs font-bold">{ask.decision}</span>
+        <span className="text-muted">{passed} checks passed{failed.length ? `, ${failed.length} failed` : ''}</span>
+        {ask.receipt_id && <span className="ml-auto font-mono text-xs text-muted">Receipt {ask.receipt_id}</span>}
+      </div>
+      {ask.interpretation && <p><span className="text-muted">Read as:</span> {ask.interpretation}</p>}
+      {(ask.assumptions?.length ?? 0) > 0 && <p><span className="text-muted">Assumptions:</span> {ask.assumptions?.join('; ')}</p>}
+      {ask.clarification_question && <p className="text-lv-yellow">Clarification needed: {ask.clarification_question}</p>}
+      {review && !review.same_question && (
+        <p className="text-lv-yellow">The independent challenger read it differently: {ask.trust?.challenger_view?.interpretation}</p>
+      )}
+      {failed.length > 0 && (
+        <ul className="list-disc pl-5 text-xs text-muted">
+          {failed.map((c) => <li key={c.key}><span className="text-ink">{c.name}</span>{c.severity === 'block' ? ' (blocked)' : ''}: {c.detail}</li>)}
+        </ul>
       )}
     </div>
   )
@@ -447,6 +475,7 @@ function VerdictCard({
           <p className="mt-2 text-xs text-brand-text">Fixed automatically: {ask.repair_notes?.join('; ')}</p>
         )}
         {sanityWarnings.length > 0 && <p className="mt-2 text-xs text-lv-yellow">Sanity check: {sanityWarnings.join(' ')}</p>}
+        <TrustPanel ask={ask} />
       </div>
 
       {/* two meanings: pick one */}
@@ -466,7 +495,7 @@ function VerdictCard({
                   <span className="font-semibold">{o.label}</span>
                 </div>
                 <div className="font-mono text-2xl font-bold">{o.answer_text}</div>
-                <div className="mt-1 text-xs text-muted">{o.size} of {ask.n_attempts} attempts chose this</div>
+                <div className="mt-1 text-xs text-muted">{o.reading ?? `${o.size} of ${ask.n_attempts} attempts chose this`}</div>
               </button>
             ))}
           </div>

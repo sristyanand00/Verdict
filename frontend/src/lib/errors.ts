@@ -18,7 +18,3 @@ export function describeError(e: unknown, fallbackTitle = 'Could not check this 
   if (e instanceof TypeError) return { title: 'Could not reach the server', text: 'Check that the Verdict server is running, then try again.' }
   return { title: fallbackTitle, text }
 }
-
-export function errorText(e: unknown, fallback = 'Something went wrong.'): string {
-  return e instanceof Error && e.message ? e.message : fallback
-}

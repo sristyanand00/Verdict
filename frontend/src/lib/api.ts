@@ -6,6 +6,18 @@
 import type {
   AdminCacheEntry,
   AdminUserRow,
+  ApiKeyRow,
+  ApprovalStatus,
+  Contract,
+  ContractBody,
+  ContractStatus,
+  DataPolicy,
+  Evaluation,
+  Member,
+  OrgInfo,
+  OrgRole,
+  PolicyResponse,
+  Receipt,
   ArenaRunResponse,
   ArenaScore,
   AskEvent,
@@ -300,6 +312,41 @@ export const api = {
   // own model free, each outside model costs prices.arena_outside_model; 402 before anything runs
   arenaRun: (question: string, models: string[], databaseId: string, signal?: AbortSignal) =>
     post<ArenaRunResponse>('/arena/run', { question, database_id: databaseId, models }, signal),
+
+  // semantic contracts (Company Intelligence)
+  contracts: (databaseId: string, status?: ContractStatus) =>
+    get<Contract[]>(`/contracts?database_id=${q(databaseId)}${status ? `&status=${status}` : ''}`),
+  createContract: (databaseId: string, contract: ContractBody) => post<Contract>('/contracts', { database_id: databaseId, contract }),
+  approveContract: (id: string) => post<Contract>(`/contracts/${q(id)}/approve`),
+  async exportContracts(databaseId: string, format: 'yaml' | 'json' = 'yaml'): Promise<string> {
+    const token = getToken()
+    const res = await fetch(`${BASE}/api/contracts/export?database_id=${q(databaseId)}&format=${format}&status=all`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+    if (!res.ok) throw new ApiError(res.status, `Export failed (${res.status})`)
+    return res.text()
+  },
+
+  // receipts and human review of REVIEW decisions (Trust Center)
+  receipts: (approvalStatus?: ApprovalStatus) => get<Receipt[]>(`/receipts${approvalStatus ? `?approval_status=${approvalStatus}` : ''}`),
+  receipt: (id: string) => get<Receipt>(`/receipts/${q(id)}`),
+  resolveReceipt: (id: string, approve: boolean, note?: string) => post<Receipt>(`/receipts/${q(id)}/resolve`, { approve, note }),
+
+  // organization: members, roles, API keys, data policies
+  org: () => get<OrgInfo>('/org'),
+  members: () => get<Member[]>('/org/members'),
+  addMember: (m: { name: string; email: string; password: string; role: OrgRole }) => post<Member>('/org/members', m),
+  changeMember: (id: string, change: { role?: OrgRole; active?: boolean }) => put<Member>(`/org/members/${q(id)}`, change),
+  apiKeys: () => get<ApiKeyRow[]>('/org/api-keys'),
+  createApiKey: (name: string, role: OrgRole) => post<ApiKeyRow>('/org/api-keys', { name, role }),
+  revokeApiKey: (id: string) => del<ApiKeyRow>(`/org/api-keys/${q(id)}`),
+  policy: (databaseId: string) => get<PolicyResponse>(`/databases/${q(databaseId)}/policy`),
+  putPolicy: (databaseId: string, policy: DataPolicy) => put<PolicyResponse>(`/databases/${q(databaseId)}/policy`, policy),
+
+  // evaluations (Model Performance)
+  evaluations: () => get<Evaluation[]>('/evaluations'),
+  evaluation: (id: string) => get<Evaluation>(`/evaluations/${q(id)}`),
+  runEvaluation: (agents: 'scripted' | 'live' = 'scripted') => post<Evaluation>('/evaluations/run', { agents }),
 }
 
 // Tell other parts of the page (review count, credits) that something changed.

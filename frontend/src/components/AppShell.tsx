@@ -19,6 +19,10 @@ const PAGES: { to: string; label: string }[] = [
   { to: '/metrics', label: 'Metrics' },
   { to: '/review', label: 'Review queue' },
   { to: '/knowledge', label: 'Knowledge' },
+  { to: '/contracts', label: 'Contracts' },
+  { to: '/trust', label: 'Trust Center' },
+  { to: '/performance', label: 'Model performance' },
+  { to: '/organization', label: 'Organization' },
 ]
 
 // The sidebar page whose background work a path belongs to.
@@ -139,6 +143,7 @@ export function AppShell() {
               <span>
                 {Object.values(health.databases).filter(Boolean).length} DBs |{' '}
                 {Object.values(health.models).some(Boolean) ? 'Model online' : 'Model offline'}
+                {health.trust_rules ? ` | ${health.trust_rules}` : ''}
               </span>
             </div>
           )}
