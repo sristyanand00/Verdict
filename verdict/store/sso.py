@@ -124,7 +124,7 @@ class SsoStoreMixin:
                 return None
             con.execute("DELETE FROM sso_logins WHERE state_hash = ?", (state_hash,))
         keys = ("state_hash", "provider", "nonce", "code_verifier", "browser_hash", "expires_at")
-        d = dict(zip(keys, tuple(row), strict=True))
+        d = {k: row[k] for k in keys}          # by name: sqlite3.Row and PostgreSQL rows alike
         if d["provider"] != provider or d["expires_at"] <= _now():
             return None
         return d
@@ -142,10 +142,9 @@ class SsoStoreMixin:
             if row is None:
                 return None
             con.execute("DELETE FROM sso_handoffs WHERE code_hash = ?", (code_hash,))
-        user_id, provider, expires_at = tuple(row)
-        if expires_at <= _now():
+        if row["expires_at"] <= _now():
             return None
-        return {"user_id": user_id, "provider": provider}
+        return {"user_id": row["user_id"], "provider": row["provider"]}
 
     # -- identities --------------------------------------------------------------
 
