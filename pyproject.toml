@@ -37,6 +37,11 @@ app = [
     "pyyaml>=6.0",
     # Encryption of tenant connection settings at rest (verdict/secretbox.py).
     "cryptography>=42",
+    # Single sign-on (verdict/api/sso.py): OIDC client and ID-token checks (Authlib, joserfc),
+    # the HTTP client it runs on, and DNS TXT lookups that prove an org owns an email domain.
+    "authlib>=1.3",
+    "httpx>=0.27",
+    "dnspython>=2.6",
 ]
 train = [
     "torch>=2.0.0",
@@ -140,6 +145,6 @@ pretty = false
 # Libraries without type information.
 module = ["sklearn.*", "scipy.*", "openpyxl.*", "duckdb.*", "torch.*", "transformers.*",
           "trl.*", "peft.*", "accelerate.*", "datasets.*", "matplotlib.*", "google.*", "pandas.*",
-          "pyarrow.*"]
+          "pyarrow.*", "authlib.*"]
 ignore_missing_imports = true
 

@@ -1,9 +1,13 @@
-// Log in and sign up. One page, two modes (/login and /signup).
-// After logging in the user goes back to the page they tried to open, or to Ask.
+// Log in and sign up. One page, two modes (/login and /signup), plus /login/sso where
+// single sign-on comes back. After logging in the user goes back to the page they tried
+// to open, or to Ask.
 
-import { useState, type FormEvent, type InputHTMLAttributes } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type InputHTMLAttributes } from 'react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { Logo } from '../components/Logo'
+import { api, setToken } from '../lib/api'
+import { ssoErrorMessage } from '../lib/sso'
+import type { SsoProvider } from '../lib/types'
 import { useSession } from '../lib/useSession'
 
 export default function Login({ mode }: { mode: 'login' | 'signup' }) {
@@ -18,6 +22,18 @@ export default function Login({ mode }: { mode: 'login' | 'signup' }) {
   const [showPassword, setShowPassword] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [providers, setProviders] = useState<SsoProvider[]>([])
+  const ssoError = ssoErrorMessage(new URLSearchParams(location.search).get('sso_error'))
+
+  useEffect(() => {
+    if (mode !== 'login') return
+    const ctrl = new AbortController()
+    api
+      .ssoProviders(ctrl.signal)
+      .then((r) => setProviders(r.providers))
+      .catch(() => setProviders([]))
+    return () => ctrl.abort()
+  }, [mode])
 
   if (me) return <Navigate to={from} replace />
 
@@ -46,6 +62,10 @@ export default function Login({ mode }: { mode: 'login' | 'signup' }) {
         <p className="mt-1 text-sm text-muted">
           {signingUp ? 'Each question you ask uses credits from your account.' : 'Use the account your provider gave you, or create one.'}
         </p>
+
+        {ssoError && <p className="mt-6 rounded-md border border-lv-red/50 bg-lv-red-tint p-3 text-sm text-lv-red">{ssoError}</p>}
+
+        {!signingUp && <SsoButtons providers={providers} />}
 
         <form onSubmit={onSubmit} className="mt-8 flex flex-col gap-4">
           {signingUp && <Field label="Name" value={name} onChange={setName} autoComplete="name" required />}
@@ -77,6 +97,71 @@ export default function Login({ mode }: { mode: 'login' | 'signup' }) {
           )}
         </p>
 
+      </div>
+    </div>
+  )
+}
+
+// "Continue with <provider>": a full page load to the server, which redirects to the provider.
+export function SsoButtons({ providers }: { providers: SsoProvider[] }) {
+  if (providers.length === 0) return null
+  return (
+    <div className="mt-8 flex flex-col gap-3">
+      {providers.map((p) => (
+        <a
+          key={p.id}
+          href={api.ssoStartUrl(p.id)}
+          className="rounded-md border border-line bg-surface px-4 py-2.5 text-center text-sm font-semibold text-ink hover:border-brand"
+        >
+          Continue with {p.label}
+        </a>
+      ))}
+      <div className="flex items-center gap-3 text-xs text-muted">
+        <span className="h-px flex-1 bg-line" />
+        or with your password
+        <span className="h-px flex-1 bg-line" />
+      </div>
+    </div>
+  )
+}
+
+// /login/sso#code=...: trade the one-time code for a session. The code is in the
+// fragment, so it never reached a server log; it is removed from the address bar first.
+export function SsoComplete() {
+  const { refresh } = useSession()
+  const navigate = useNavigate()
+  const [error, setError] = useState<string | null>(null)
+  const started = useRef(false)
+
+  useEffect(() => {
+    if (started.current) return
+    started.current = true
+    const code = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('code')
+    window.history.replaceState(null, '', window.location.pathname)
+    if (!code) {
+      navigate('/login?sso_error=invalid_state', { replace: true })
+      return
+    }
+    api
+      .ssoExchange(code)
+      .then(async (r) => {
+        setToken(r.token)
+        await refresh()
+        navigate('/ask', { replace: true })
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : 'Could not reach the server.'))
+  }, [navigate, refresh])
+
+  return (
+    <div className="flex min-h-screen items-center justify-center px-6">
+      <div className="w-full max-w-sm">
+        <Logo />
+        <h1 className="mt-10 text-2xl font-semibold">Signing you in...</h1>
+        {error && (
+          <p className="mt-4 text-sm text-lv-red">
+            {error} <Link to="/login" className="text-brand-text hover:underline">Back to log in</Link>
+          </p>
+        )}
       </div>
     </div>
   )

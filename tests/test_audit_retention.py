@@ -180,7 +180,7 @@ def test_postgres_a_runtime_role_granted_before_0003_can_still_purge(pg_dsn, mon
         owner.execute(f"GRANT USAGE ON SCHEMA public TO {RUNTIME_ROLE}")
         owner.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {RUNTIME_ROLE}")
     try:
-        monkeypatch.setattr(migrate, "postgres_migrations", lambda: every)
+        monkeypatch.setattr(migrate, "postgres_migrations", lambda: [m for m in every if m.version <= "0003"])
         assert migrate.migrate_postgres(pg_dsn) == ["0003"]
         with psycopg.connect(make_conninfo(pg_dsn, user=RUNTIME_ROLE)) as raw:
             _platform(raw)

@@ -39,7 +39,9 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # (not prose such as "primary key = order_id")
     (re.compile(rf"(\bkey=|\"key\"\s*:\s*\"){_VALUE_LIKE_CREDENTIAL}", re.IGNORECASE), r"\1***"),
     # credential query parameters
-    (re.compile(r"([?&](?:key|api_key|access_token|token|secret|password|sig|signature)=)[^&\s]+", re.IGNORECASE),
+    # (code and state: an OAuth/OIDC callback's one-time authorization code and its state)
+    (re.compile(r"([?&](?:key|api_key|access_token|id_token|token|secret|password|sig|signature|code|state)=)"
+                r"[^&\s]+", re.IGNORECASE),
      r"\1***"),
     # known token formats
     (re.compile(r"\bvk_[A-Za-z0-9_-]{8,}"), "vk_***"),

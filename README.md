@@ -27,6 +27,7 @@ may be released, needs a person, or must be refused, and shows why.
 | Tenant intelligence profiles: agents per role, policy, retrieval, adapters; evaluated before approval; rollback | `verdict/intelligence/`, `/api/profiles` | Done, tested |
 | Tenant data sources: PostgreSQL (tested end to end), Snowflake, BigQuery, Databricks (adapters tested against driver fakes only) | `verdict/connectors/`, `/api/connections` | See [ARCHITECTURE.md](docs/ARCHITECTURE.md#4-enterprise-data-sources) |
 | Multi-tenancy: orgs, RBAC, PostgreSQL row-level security, encrypted credentials, audit log, retention | `verdict/store/`, `verdict/rbac.py` | Done, tested on SQLite and PostgreSQL 16 |
+| Single sign-on (OIDC + PKCE): "Continue with Google / Microsoft", invites, DNS-verified domains with auto-join, "require SSO" | `verdict/api/sso.py`, `/api/auth/sso`, `/api/org/sso` | Done, tested against a mock IdP; **not yet run against live Google or Entra** |
 | External verification API for other agents and apps | `POST /v1/verify` | Done, tested |
 | Python client (`verdict-client`): `verify`, `ask`, `receipt`, `databases`; sync and async; typed models, error classes, retries on 429/503 | [`clients/python/`](clients/python/README.md) | Done, tested with mocked HTTP and against a local server in deterministic mode; not on PyPI |
 | Operations: migrations, pooled connections, `/health`, `/ready`, `/metrics`, request ids, Docker | `verdict/store/migrate.py`, `verdict/api/` | Done; image smoke test runs in CI |
@@ -74,7 +75,8 @@ agreement voting was replaced; the old engine lives in `verdict/eval/legacy/` fo
   connection test with real, read-only credentials before relying on one.
 - Row-level filtering inside a customer's database is the customer role's job (or their RLS);
   Verdict enforces table and column permissions and read-only execution on top.
-- No SSO/OIDC yet: accounts use passwords and API keys. See [ARCHITECTURE.md](docs/ARCHITECTURE.md#11-remaining-gaps).
+- Single sign-on is OIDC only (no SAML, no SCIM provisioning) and has been tested against a mock
+  identity provider, not yet live Google or Entra. See [ARCHITECTURE.md](docs/ARCHITECTURE.md#11-remaining-gaps).
 - The Python analysis sandbox is used only by the legacy engine and is risk reduction, not a
   security boundary ([SECURITY.md](SECURITY.md)).
 

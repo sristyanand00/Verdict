@@ -34,6 +34,7 @@ from verdict.config import REPO_ROOT
 from verdict.rbac import APPROVER_ROLES
 from verdict.rbac import ORG_ROLES as RBAC_ROLES
 from verdict.store.scope import system
+from verdict.store.sso import SsoStoreMixin
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS databases (
@@ -285,7 +286,7 @@ def _dump(v: Any) -> str:
     return json.dumps(v, default=str)
 
 
-class Store:
+class Store(SsoStoreMixin):
     """The app database. This class is the SQLite backend and the contract:
     every method's SQL is written to run unchanged on PostgreSQL, where
     ``PostgresStore`` (verdict/store/postgres.py) only replaces the plumbing

@@ -11,6 +11,7 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from verdict.api.audit_log import audit
 from verdict.api.auth import (
     MIN_PASSWORD,
     SESSION_HOURS,
@@ -25,6 +26,7 @@ from verdict.api.auth import (
 )
 from verdict.api.deps import state
 from verdict.api.schemas import ActiveRequest, CreditsRequest, LoginRequest, SignupRequest
+from verdict.api.sso import SSO_REQUIRED, password_login_allowed
 from verdict.store.db import EmailTaken, NotEnoughCredits
 from verdict.store.scope import bind_request_scope, scope_for_user
 
@@ -83,6 +85,9 @@ def login(body: LoginRequest, request: Request) -> dict:
     if not row["active"]:
         raise HTTPException(403, "This account is turned off. Ask the provider.")
     bind_request_scope(scope_for_user(row))
+    if not password_login_allowed(s.store, row):    # the org requires single sign-on
+        audit(s.store, row, "sso.password.refused", row["id"], {"member_id": row["id"], "reason": "sso_required"})
+        raise HTTPException(403, SSO_REQUIRED)
     user = s.store.get_user(row["id"])
     if user is None:   # deleted between the two reads
         raise HTTPException(401, WRONG_LOGIN)

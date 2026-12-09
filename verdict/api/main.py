@@ -47,10 +47,12 @@ from verdict.api.routes import (
     results,
     review,
     saved,
+    sso,
     verify,
 )
 from verdict.api.routes.accounts import ensure_admin
 from verdict.api.routes.models import models_json
+from verdict.api.sso import SsoConfig
 from verdict.api.state import AppState
 from verdict.config import REPO_ROOT
 from verdict.engine.trust import DECISION_RULES_VERSION
@@ -77,8 +79,9 @@ FRONTEND_DIST = _resolve_frontend_dist()
 def create_app(app_state: AppState | None = None, frontend_dist: Path | None = FRONTEND_DIST) -> FastAPI:
     install_logging()                          # credentials never reach the logs
     state_obj = app_state or AppState.from_env()
+    sso_config = SsoConfig.from_env()          # single sign-on providers (verdict/api/sso.py)
     if app_state is None:                      # configured from the environment: refuse a broken setup
-        problems = startup_problems(state_obj)
+        problems = startup_problems(state_obj) + sso_config.problems
         if problems:
             state_obj.store.close()
             raise RuntimeError("Verdict will not start: " + "; ".join(problems))
@@ -108,6 +111,7 @@ def create_app(app_state: AppState | None = None, frontend_dist: Path | None = F
     app = FastAPI(title="Verdict API", version="1.1.0", lifespan=lifespan)
     app.state.verdict = state_obj
     app.state.auth_limiter = RateLimiter(app.state.verdict.auth_rate_per_minute)
+    app.state.sso = sso_config
     ensure_admin(app.state.verdict)
 
     origins = cors_origins(os.environ.get("VERDICT_CORS_ORIGINS", DEFAULT_CORS))   # refuses "*"
@@ -130,6 +134,7 @@ def create_app(app_state: AppState | None = None, frontend_dist: Path | None = F
     # other /api route needs a logged-in, active account. /api/health and the
     # website files are open.
     app.include_router(accounts.router, prefix="/api")
+    app.include_router(sso.router, prefix="/api")        # the SSO login flow; owner routes check the login
     for r in (ask, review, knowledge, contracts, agents, receipts, org, evaluations, data, models, results, saved,
               arena_run, admin_stats, profiles, audit, connections):
         app.include_router(r.router, prefix="/api", dependencies=[Depends(current_user)])
