@@ -58,7 +58,7 @@ The user decides. Ask before committing or pushing. No emojis or decorative symb
 - Honest receipt (status `info`; Safe is never a tick; Matches approved is `off` when nothing was compared). Answer lineage.
 - Serves `frontend/dist`, so the product can run as one process at `http://localhost:8000`.
 
-**Frontend:** Ask page with the receipt, review queue and detail, history, saved, knowledge, Model Arena, login and account pages, provider (Admin) page. Runs on a browser mock until built with `VITE_USE_MOCK=false`.
+**Frontend:** Ask, Trust Center, Contracts, Agents, Profiles, Connections, Audit Log, Performance, Organization (members, API keys, data policies), Data, Saved, Review, Knowledge, Arena (admin), Account/Usage, and Admin screens (`frontend/`), communicating directly with the FastAPI backend (`/api` and `/v1`). Current platform architecture and status live in `docs/ARCHITECTURE.md`.
 
 **Training:** the training guides (status, runbook, protocol) were removed from the repo; they are in git history.
 

@@ -122,10 +122,11 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
-      - name: Lint, typecheck and build
+      - name: Lint, test, typecheck and build
         working-directory: frontend
         run: |
           npm run lint       # oxlint --deny-warnings: any warning fails
+          npm test           # built-in node:test suites (frontend/tests/*.test.mjs)
           npm run build      # tsc -b (strict) then vite build
 
   docker:

@@ -195,6 +195,7 @@ Meaningful agent numbers need a live run with the customer's profile.
 | SSO / OIDC | **not done** | §11 |
 | Encryption at rest of the whole database | infrastructure (disk/volume encryption); credentials encrypted in-app | §5 |
 | Docker, migrations, readiness, metrics, config validation | done | `docker-compose.postgres.yml`, `migrate.py`, `readiness.py` |
+| Web UI: Ask, Trust Center, Contracts, Agents, Profiles, Connections, Audit Log, Performance, Organization | done (`frontend/tests/` unit/UI tests + `e2e_browser_check.py`) | `frontend/` |
 | Evidence that independence improves accuracy | **not measured yet** | §9 |
 
 ## 11. Remaining gaps
@@ -213,7 +214,6 @@ Meaningful agent numbers need a live run with the customer's profile.
   live, different-vendor rosters.
 - **Tenant fine-tuning pipeline** (data export with consent, training, evaluation, serving) is
   outside this codebase; profiles only reference authorized adapters.
-- **Frontend** does not yet have screens for profiles, connections or the audit log (API only).
 - **From the security review, not yet done** (each bounded, none a tenant-isolation hole):
   - An abandoned SSE stream or an outer ask timeout does not cancel running agent threads (each
     still stops at its own deadline); thread a cancel event from `/api/ask` into `run_pipeline`.

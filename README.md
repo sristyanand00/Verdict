@@ -29,7 +29,7 @@ may be released, needs a person, or must be refused, and shows why.
 | Multi-tenancy: orgs, RBAC, PostgreSQL row-level security, encrypted credentials, audit log, retention | `verdict/store/`, `verdict/rbac.py` | Done, tested on SQLite and PostgreSQL 16 |
 | External verification API for other agents and apps | `POST /v1/verify` | Done, tested |
 | Operations: migrations, pooled connections, `/health`, `/ready`, `/metrics`, request ids, Docker | `verdict/store/migrate.py`, `verdict/api/` | Done; image smoke test runs in CI |
-| Web app: Ask, Trust Center, Contracts, Performance, Organization | `frontend/` | Done |
+| Web app: Ask, Trust Center, Contracts, Agents, Profiles, Connections, Audit Log, Performance, Organization | `frontend/` | Done |
 | Fine-tuned model: Qwen2.5-Coder-1.5B (LoRA SFT, then GRPO) | `verdict/train/` (optional extra) | Done; research results below |
 
 ## Measured results
