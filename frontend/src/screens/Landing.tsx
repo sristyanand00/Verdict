@@ -12,12 +12,12 @@ import { Logo } from '../components/Logo'
 const BTN = 'inline-flex items-center gap-2.5 rounded-full border-[0.0938rem] px-[1.375rem] py-3 text-sm font-bold transition-transform hover:-translate-y-px'
 
 const FACTS: { title: string; body: string }[] = [
-  { title: 'Read-only, always', body: 'Your database is never changed' },
-  { title: 'Our own model', body: 'A Qwen model the team trained, not a cloud API' },
-  { title: 'Reasons, not scores', body: 'Every verdict says why' },
+  { title: 'Read-only & policy-enforced', body: 'Every query passes AST, RBAC, and invariant checks' },
+  { title: 'Three independent agents', body: 'Analyst, Independent Challenger, and Evidence Verifier' },
+  { title: 'Cryptographic receipts', body: 'Immutable SHA-256 trust receipts for every run' },
 ]
 
-const SOURCES = ['Olist e-commerce', 'BIRD benchmark databases', 'Your own SQLite database']
+const SOURCES = ['PostgreSQL, Snowflake, BigQuery & Databricks', 'Olist & BIRD benchmarks', 'CSV, Excel, Parquet & SQLite uploads']
 
 export default function Landing() {
   const { me } = useSession()
@@ -55,13 +55,13 @@ export default function Landing() {
             <AnimatedHeadline startMs={300} stepMs={30} segments={[{ text: 'The trust layer for' }, { text: 'AI-generated', highlight: true }, { text: 'analytics.' }]} />
           </span>
         </h1>
-        <p className="mb-9 max-w-[42rem] text-lg leading-relaxed text-muted lg:text-xl">
+        <p className="mb-9 max-w-[44rem] text-lg leading-relaxed text-muted lg:text-xl">
           <AnimatedWords
             startMs={1250}
             segments={[
-              { text: 'Verdict writes the SQL eight times, runs every attempt safely, and gives each answer a verdict:' },
-              { text: 'Trusted, Review or Reject,', bold: true },
-              { text: 'with the reasons and the evidence behind it.' },
+              { text: 'Three independent AI agents plan, challenge, and verify every query against deterministic policy, permission, and metric rules — returning' },
+              { text: 'ALLOW, REVIEW or BLOCK,', bold: true },
+              { text: 'with an immutable trust receipt.' },
             ]}
           />
         </p>
@@ -131,9 +131,9 @@ export default function Landing() {
         <FlowStory />
 
         <div className="mt-6 grid grid-cols-1 gap-3 md:grid-cols-3">
-          <LevelExplain level="trusted" body="Most attempts agree and every check that ran passed. The reasons and the evidence are one click away, so you can see why." />
-          <LevelExplain level="review" body="Something is off: attempts disagree, the question has two meanings, or it conflicts with an approved answer. An analyst decides." />
-          <LevelExplain level="reject" body="Most attempts failed, or the data does not contain what the question needs. Verdict says what is missing." />
+          <LevelExplain level="trusted" body="ALLOW: Analyst, independent Challenger, and Evidence Verifier aligned, and all policy, permission, and semantic contract checks passed." />
+          <LevelExplain level="review" body="REVIEW: Agents diverged on interpretation, an approved metric contract filter needs verification, or human approval is required." />
+          <LevelExplain level="reject" body="BLOCK: Query violated read-only policy, table/column permissions, or invariant checks. Protected rows are withheld and logged." />
         </div>
       </section>
 

@@ -1,5 +1,5 @@
-// One review item. The analyst sees why it was not Trusted and the attempt groups,
-// edits and re-runs the SQL (same read-only verifier), then approves, fixes or rejects.
+// One review item. The approver inspects the three-agent trust evidence and checks,
+// edits and re-runs the SQL through the deterministic verifier, then approves, fixes or rejects.
 // Approvals become approved examples; optionally a meaning or a known number too.
 // Unsaved edits and a running SQL check live in the workspace (lib/workspace.tsx), keyed by
 // the review id, so they are still here after visiting another page.
@@ -8,14 +8,20 @@ import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { LevelBadge, ReasonChip } from '../components/LevelBadge'
 import { AttemptDots, Receipt } from '../components/Receipt'
+import { ApprovalBadge, DecisionBadge } from '../components/StatusBadge'
+import { TrustCheckList } from '../components/TrustCheckList'
 import { GROUP_COLORS, groupLetter } from '../lib/groups'
 import { ResultTable } from '../components/ResultTable'
 import { api, notifyChanged } from '../lib/api'
+import { describeError } from '../lib/errors'
 import { formatCell, seconds, timeAgo } from '../lib/format'
+import { PERMS } from '../lib/rbac'
+import { normalizeAskChecks } from '../lib/trustChecks'
 import { useDatabase } from '../lib/useDatabase'
 import { useNow } from '../lib/useNow'
+import { useSession } from '../lib/useSession'
 import { elapsedSeconds, useWorkspace, type ReviewDraft } from '../lib/useWorkspace'
-import type { ResolveBody, ReviewDetail as Detail } from '../lib/types'
+import type { ApprovalStatus, ResolveBody, ReviewDetail as Detail } from '../lib/types'
 
 export default function ReviewDetail() {
   const { id = '' } = useParams()
@@ -23,6 +29,8 @@ export default function ReviewDetail() {
   const [error, setError] = useState<string | null>(null)
 
   const w = useWorkspace()
+  const { can } = useSession()
+  const canResolve = can(PERMS.RESOLVE_REVIEW)
   const { databases } = useDatabase()
   const draftState: ReviewDraft = w.ws.reviewDrafts[id] ?? {}
   const task = w.ws.reviewRuns[id] ?? null
@@ -54,17 +62,20 @@ export default function ReviewDetail() {
     api
       .reviewGet(id)
       .then((d) => setItem(d))
-      .catch((e) => setError(e instanceof Error ? e.message : 'Could not load this item'))
+      .catch((e) => setError(describeError(e, 'Could not load this item').text))
   }, [id])
 
   if (error) return <p className="rounded-xl border border-lv-red/50 bg-lv-red-tint p-4 text-sm">{error}</p>
   if (!item) return <p className="text-muted">Loading...</p>
 
   const ask = item.ask
+  const blocked = ask.decision === 'BLOCK' || ask.level === 'reject'
+  const decision = ask.decision ?? (ask.level === 'trusted' ? 'ALLOW' : ask.level === 'review' ? 'REVIEW' : 'BLOCK')
+  const approvalStatus = (ask.approval_status as ApprovalStatus | undefined) ?? 'not_required'
   const draft = ask.sql ?? ''
   const edited = sql.trim() !== draft.trim()
   const fixReady = edited && run?.status === 'ok' && ranSql === sql
-  const open = item.status === 'open'
+  const open = item.status === 'open' && canResolve
 
   function runIt() {
     w.runReviewSql(id, sql, ask.database_id)
@@ -86,7 +97,7 @@ export default function ReviewDetail() {
       w.clearReview(id)
       notifyChanged()
     } catch (e) {
-      setActionErr(e instanceof Error ? e.message : 'Could not save this')
+      setActionErr(describeError(e, 'Could not save this').text)
     } finally {
       setBusy(false)
     }
@@ -97,10 +108,17 @@ export default function ReviewDetail() {
       <Link to="/review" className="mb-4 inline-block text-sm text-muted hover:text-ink">&larr; Back to the review queue</Link>
 
       <div className="mb-6 rounded-2xl border border-line bg-surface p-6">
-        <div className="mb-3 flex flex-wrap items-center gap-4">
+        <div className="mb-3 flex flex-wrap items-center gap-3">
+          <DecisionBadge decision={decision} />
+          <ApprovalBadge status={approvalStatus} />
           <LevelBadge level={ask.level} big />
           <h1 className="text-2xl font-bold">{ask.question}</h1>
-          <span className="ml-auto text-xs text-muted">Asked {timeAgo(ask.created_at)}</span>
+          {ask.receipt_id && (
+            <Link to={`/trust?receipt=${encodeURIComponent(ask.receipt_id)}`} className="ml-auto font-mono text-xs text-brand-text hover:underline">
+              {ask.receipt_id}
+            </Link>
+          )}
+          <span className="text-xs text-muted">Asked {timeAgo(ask.created_at)}</span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {item.source === 'flagged' && <span className="rounded-full bg-accent px-2.5 py-0.5 text-xs font-bold text-on-accent">Flagged by you{ask.flag_note ? `: ${ask.flag_note}` : ''}</span>}
@@ -109,36 +127,99 @@ export default function ReviewDetail() {
         </div>
       </div>
 
-      {!open && <Resolved item={item} />}
+      {item.status !== 'open' && <Resolved item={item} />}
+      {item.status === 'open' && !canResolve && (
+        <div className="mb-6 rounded-2xl border border-line bg-surface-2 px-5 py-3 text-sm text-muted">
+          Read-only view: an Organization Approver or Owner is required to edit, re-run, or resolve this review item.
+        </div>
+      )}
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,26rem)_1fr]">
-        {/* left: attempt groups */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,28rem)_1fr]">
+        {/* left: three-agent evidence + checks (and legacy groups only if present) */}
         <div className="min-w-0 space-y-4">
-          <div className="rounded-2xl border border-line bg-surface p-5">
-            <h2 className="mb-3 text-xs font-extrabold uppercase tracking-[0.14em] text-muted">{ask.n_attempts} attempts</h2>
-            <div className="mb-4"><AttemptDots ask={ask} /></div>
-            <p className="mb-2 text-xs text-muted">Click a group to load its SQL into the editor.</p>
-            <div className="space-y-2">
-              {ask.groups.map((g, gi) => (
-                <button
-                  key={gi}
-                  disabled={!open}
-                  onClick={() => {
-                    setSql(g.sql)
-                    setRun(null)
-                  }}
-                  className={`flex w-full items-center gap-3 rounded-xl border px-4 py-3 text-left ${sql.trim() === g.sql.trim() ? 'border-brand bg-brand/10' : 'border-line bg-surface-2 hover:border-brand/60'}`}
-                >
-                  <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: GROUP_COLORS[gi % GROUP_COLORS.length] }} />
-                  <span className="text-sm font-semibold">Group {groupLetter(gi)}</span>
-                  <span className="text-sm text-muted">{g.size} of {ask.n_attempts}</span>
-                  <span className="ml-auto font-mono text-sm font-bold">{g.empty || !g.preview.length ? 'empty' : g.preview[0].map(formatCell).join(', ')}</span>
-                </button>
-              ))}
-              {ask.n_cannot_answer > 0 && <p className="text-sm text-muted">{ask.n_cannot_answer} said it cannot be answered.</p>}
-              {ask.n_failed > 0 && <p className="text-sm text-muted">{ask.n_failed} failed to run.</p>}
+          {ask.trust && (
+            <div className="rounded-2xl border border-line bg-surface p-5">
+              <h2 className="mb-3 text-xs font-extrabold uppercase tracking-[0.14em] text-muted">Three-Agent Evidence</h2>
+              <div className="space-y-3 text-sm">
+                {ask.interpretation && (
+                  <div className="rounded-xl border border-line bg-surface-2 p-3">
+                    <div className="text-[0.7rem] font-extrabold uppercase tracking-wider text-muted">Analyst reading</div>
+                    <p className="mt-1 text-ink">{ask.interpretation}</p>
+                  </div>
+                )}
+                {ask.trust.challenger_view && (
+                  <div className="rounded-xl border border-line bg-surface-2 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[0.7rem] font-extrabold uppercase tracking-wider text-muted">Independent Challenger</span>
+                      {ask.trust.challenger_review && (
+                        <span className={`text-[0.65rem] font-bold uppercase ${ask.trust.challenger_review.same_question ? 'text-lv-green' : 'text-lv-yellow'}`}>
+                          {ask.trust.challenger_review.same_question ? 'Aligned' : 'Diverged'}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-ink">{ask.trust.challenger_view.interpretation}</p>
+                    {ask.trust.challenger_view.sql && (
+                      <button
+                        type="button"
+                        disabled={!open}
+                        onClick={() => {
+                          setSql(ask.trust!.challenger_view!.sql!)
+                          setRun(null)
+                        }}
+                        className="mt-2 rounded-lg border border-brand/40 bg-brand/10 px-3 py-1 text-xs font-semibold text-brand-text hover:bg-brand/20 disabled:opacity-40"
+                      >
+                        Load challenger SQL
+                      </button>
+                    )}
+                  </div>
+                )}
+                {ask.trust.verifier && (
+                  <div className="rounded-xl border border-line bg-surface-2 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[0.7rem] font-extrabold uppercase tracking-wider text-muted">Evidence Verifier</span>
+                      <span className={`text-[0.65rem] font-bold uppercase ${ask.trust.verifier.supported ? 'text-lv-green' : 'text-lv-yellow'}`}>
+                        {ask.trust.verifier.supported ? 'Supported' : 'Needs review'}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-ink">{ask.trust.verifier.answer_summary}</p>
+                  </div>
+                )}
+              </div>
             </div>
+          )}
+
+          <div className="rounded-2xl border border-line bg-surface p-5">
+            <h2 className="mb-3 text-xs font-extrabold uppercase tracking-[0.14em] text-muted">Trust Checks</h2>
+            <TrustCheckList checks={normalizeAskChecks(ask.checks)} compact />
           </div>
+
+          {ask.groups.length > 0 && (
+            <div className="rounded-2xl border border-line bg-surface p-5">
+              <h2 className="mb-3 text-xs font-extrabold uppercase tracking-[0.14em] text-muted">Legacy SQL attempts ({ask.n_attempts})</h2>
+              <div className="mb-4"><AttemptDots ask={ask} /></div>
+              <p className="mb-2 text-xs text-muted">Click a group to load its SQL into the editor.</p>
+              <div className="space-y-2">
+                {ask.groups.map((g, gi) => (
+                  <button
+                    key={gi}
+                    disabled={!open}
+                    onClick={() => {
+                      setSql(g.sql)
+                      setRun(null)
+                    }}
+                    className={`flex w-full items-center gap-3 rounded-xl border px-4 py-3 text-left ${sql.trim() === g.sql.trim() ? 'border-brand bg-brand/10' : 'border-line bg-surface-2 hover:border-brand/60'}`}
+                  >
+                    <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: GROUP_COLORS[gi % GROUP_COLORS.length] }} />
+                    <span className="text-sm font-semibold">Group {groupLetter(gi)}</span>
+                    <span className="text-sm text-muted">{g.size} of {ask.n_attempts}</span>
+                    <span className="ml-auto font-mono text-sm font-bold">{g.empty || !g.preview.length ? 'empty' : g.preview[0].map(formatCell).join(', ')}</span>
+                  </button>
+                ))}
+                {ask.n_cannot_answer > 0 && <p className="text-sm text-muted">{ask.n_cannot_answer} said it cannot be answered.</p>}
+                {ask.n_failed > 0 && <p className="text-sm text-muted">{ask.n_failed} failed to run.</p>}
+              </div>
+            </div>
+          )}
 
           {ask.options && (
             <div className="rounded-2xl border border-line bg-surface p-5">
@@ -180,7 +261,7 @@ export default function ReviewDetail() {
               className="w-full resize-y rounded-xl border border-line bg-bg p-4 font-mono text-sm leading-relaxed text-ink focus:border-brand focus:outline-none"
             />
             <div className="mt-3 flex items-center gap-3">
-              <button onClick={runIt} disabled={running || !sql.trim()} className="rounded-xl bg-brand px-6 py-2 text-sm font-bold text-on-brand disabled:opacity-50">
+              <button onClick={runIt} disabled={!open || running || !sql.trim()} className="rounded-xl bg-brand px-6 py-2 text-sm font-bold text-on-brand disabled:opacity-50">
                 {running ? `Running... ${elapsedSeconds(task?.startedAt ?? null, now)} s` : 'Run'}
               </button>
               {running ? (
@@ -188,15 +269,18 @@ export default function ReviewDetail() {
                   Cancel
                 </button>
               ) : (
-                <span className="text-xs text-muted">Runs read-only through the same safe verifier as every attempt.</span>
+                <span className="text-xs text-muted">Runs read-only through the deterministic SQL policy verifier.</span>
               )}
             </div>
           </div>
 
           <div className="rounded-2xl border border-line bg-surface p-5">
             <h2 className="mb-3 text-xs font-extrabold uppercase tracking-[0.14em] text-muted">Result</h2>
-            {!run && !ask.rows.length && <p className="text-sm text-muted">Press Run to see the result.</p>}
-            {!run && ask.rows.length > 0 && (
+            {!run && blocked && (
+              <p className="text-sm text-lv-red">Draft result withheld because the original run was blocked by the trust engine.</p>
+            )}
+            {!run && !blocked && !ask.rows.length && <p className="text-sm text-muted">Press Run to see the result.</p>}
+            {!run && !blocked && ask.rows.length > 0 && (
               <>
                 <p className="mb-2 text-sm text-muted">Draft result (unverified):</p>
                 <ResultTable columns={ask.columns} rows={ask.rows} />

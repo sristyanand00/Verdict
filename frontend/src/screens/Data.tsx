@@ -1,22 +1,31 @@
-// Data: the databases this account can ask about (GET /api/databases): the user's own uploads
-// and the provided ones. Upload a SQLite file, view a database's tables, start asking, remove an upload.
-// Sizes and dates are shown only when the server reports them; nothing is filled in.
-// An upload is private to the person who uploaded it. The server may have uploads turned off (403).
-// The provider also sets the server defaults here (PUT /api/settings is admin only).
+// Data: preloaded databases, uploaded files (CSV, Excel, Parquet, SQLite), and enterprise connections.
+// Displays schema, column profiling, effective role data access (GET /api/databases/{id}/access),
+// and a read-only SQL workbench gated by ASK permission.
 
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
+import { ConfirmDialog } from '../components/ConfirmDialog'
+import { UPLOAD_ACCEPT } from '../components/DatabasePicker'
 import { ResultTable } from '../components/ResultTable'
-import { SQLITE_ACCEPT } from '../components/DatabasePicker'
+import { EngineBadge } from '../components/StatusBadge'
 import { api, notifyChanged } from '../lib/api'
-import { csvCell } from '../lib/export'
-import { useDatabase } from '../lib/useDatabase'
 import { describeError } from '../lib/errors'
+import { csvCell } from '../lib/export'
 import { formatDate } from '../lib/format'
+import { PERMS } from '../lib/rbac'
+import { useDatabase } from '../lib/useDatabase'
 import { useNow } from '../lib/useNow'
 import { useSession } from '../lib/useSession'
 import { elapsedSeconds, useWorkspace } from '../lib/useWorkspace'
-import type { DatabaseInfo, DatabaseProfile, DatabaseSchema, ModelInfo, Settings, SqlRunResult } from '../lib/types'
+import type {
+  DatabaseAccessResponse,
+  DatabaseInfo,
+  DatabaseProfile,
+  DatabaseSchema,
+  ModelInfo,
+  Settings,
+  SqlRunResult,
+} from '../lib/types'
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`
@@ -26,27 +35,27 @@ function formatBytes(n: number): string {
 }
 
 export default function Data() {
-  const { me } = useSession()
+  const { me, can } = useSession()
   const { databases, current, error, choose, reload } = useDatabase()
   const navigate = useNavigate()
   const [openId, setOpenId] = useState<string | null>(null)
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
-  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [confirmDeleteDb, setConfirmDeleteDb] = useState<DatabaseInfo | null>(null)
+  const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
 
   async function removeDatabase(id: string) {
-    setDeletingId(id)
+    setDeleting(true)
     setDeleteError(null)
     try {
       await api.deleteDatabase(id)
       if (openId === id) setOpenId(null)
-      setConfirmDeleteId(null)
+      setConfirmDeleteDb(null)
       await reload()
       notifyChanged()
     } catch (e) {
       setDeleteError(describeError(e, 'Could not remove the database').text)
     } finally {
-      setDeletingId(null)
+      setDeleting(false)
     }
   }
 
@@ -55,8 +64,9 @@ export default function Data() {
     navigate('/ask')
   }
 
+  const connections = (databases ?? []).filter((d) => d.source === 'connection')
   const uploads = (databases ?? []).filter((d) => d.source === 'upload')
-  const provided = (databases ?? []).filter((d) => d.source !== 'upload')
+  const provided = (databases ?? []).filter((d) => d.source === 'preloaded')
 
   const card = (d: DatabaseInfo) => (
     <DatabaseCard
@@ -64,24 +74,30 @@ export default function Data() {
       d={d}
       inUse={current?.id === d.id}
       schemaOpen={openId === d.id}
-      confirming={confirmDeleteId === d.id}
-      deleting={deletingId === d.id}
+      canAsk={can(PERMS.ASK)}
       onAsk={() => askAbout(d.id)}
       onToggleSchema={() => setOpenId(openId === d.id ? null : d.id)}
-      onRemove={() => setConfirmDeleteId(d.id)}
-      onConfirmRemove={() => void removeDatabase(d.id)}
-      onCancelRemove={() => setConfirmDeleteId(null)}
+      onRemove={() => setConfirmDeleteDb(d)}
     />
   )
 
   return (
-    <div className="max-w-[64rem]">
-      <h1 className="text-2xl font-semibold">Your databases</h1>
-      <p className="mt-1 text-sm text-muted">
-        Manage the databases you want Verdict to analyze. Verdict only reads them: every query runs read-only, and your data is never changed.
-      </p>
+    <div className="mx-auto max-w-[72rem]">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold">Data Sources</h1>
+          <p className="mt-1 text-sm text-muted">
+            Preloaded datasets, uploaded files, and connected enterprise warehouses. All queries run read-only under your organization&apos;s data policy.
+          </p>
+        </div>
+        {can(PERMS.MANAGE_CONNECTIONS) && (
+          <Link to="/connections" className="rounded-lg bg-brand px-4 py-2 text-sm font-semibold text-on-brand">
+            Manage connections
+          </Link>
+        )}
+      </div>
 
-      <UploadPanel />
+      {can(PERMS.UPLOAD) && <UploadPanel />}
 
       {error && <p className="mt-6 text-sm text-lv-red">{error}</p>}
       {deleteError && <p className="mt-4 text-sm text-lv-red">{deleteError}</p>}
@@ -90,12 +106,39 @@ export default function Data() {
       {databases && (
         <>
           <section className="mt-10">
-            <h2 className="text-base font-semibold">Your uploads</h2>
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-base font-semibold">Enterprise connections ({connections.length})</h2>
+              {can(PERMS.MANAGE_CONNECTIONS) && (
+                <Link to="/connections" className="text-xs text-brand-text hover:underline">
+                  Add or test connections &rarr;
+                </Link>
+              )}
+            </div>
+            {connections.length === 0 ? (
+              <div className="mt-3 rounded-xl border border-dashed border-line px-6 py-7 text-center text-sm text-muted">
+                No connected enterprise warehouses yet.
+                {can(PERMS.MANAGE_CONNECTIONS) && (
+                  <>
+                    {' '}
+                    <Link to="/connections" className="text-brand-text hover:underline">
+                      Connect PostgreSQL, Snowflake, BigQuery, or Databricks
+                    </Link>
+                    .
+                  </>
+                )}
+              </div>
+            ) : (
+              <ul className="mt-3 space-y-3">{connections.map(card)}</ul>
+            )}
+          </section>
+
+          <section className="mt-10">
+            <h2 className="text-base font-semibold">Organization uploads ({uploads.length})</h2>
             {uploads.length === 0 ? (
-              <div className="mt-3 rounded-xl border border-dashed border-line px-6 py-8 text-center">
-                <div className="font-semibold text-ink">No databases uploaded yet</div>
+              <div className="mt-3 rounded-xl border border-dashed border-line px-6 py-7 text-center">
+                <div className="font-semibold text-ink">No files uploaded yet</div>
                 <p className="mx-auto mt-1 max-w-[30rem] text-sm text-muted">
-                  Upload a SQLite database above to ask questions about your own data. Only you can see your uploads.
+                  Upload a CSV, Excel (.xlsx), Parquet, or SQLite file above to query it privately within your organization.
                 </p>
               </div>
             ) : (
@@ -105,17 +148,32 @@ export default function Data() {
 
           {provided.length > 0 && (
             <section className="mt-10">
-              <h2 className="text-base font-semibold">Provided databases</h2>
-              <p className="mt-1 text-sm text-muted">Ready-made databases everyone on this server can ask about.</p>
+              <h2 className="text-base font-semibold">Provided databases ({provided.length})</h2>
+              <p className="mt-1 text-sm text-muted">Shared datasets available to your organization.</p>
               <ul className="mt-3 space-y-3">{provided.map(card)}</ul>
             </section>
           )}
         </>
       )}
 
-      <SqlWorkbench />
+      {can(PERMS.ASK) && <SqlWorkbench />}
 
       {me?.user.role === 'admin' && <ServerDefaults />}
+
+      <ConfirmDialog
+        open={confirmDeleteDb !== null}
+        title="Delete uploaded database?"
+        message={
+          confirmDeleteDb
+            ? `Remove "${confirmDeleteDb.name}"? This permanently deletes the uploaded file and the questions, answers, and knowledge created from it.`
+            : ''
+        }
+        confirmLabel="Remove upload"
+        destructive
+        busy={deleting}
+        onConfirm={() => confirmDeleteDb && void removeDatabase(confirmDeleteDb.id)}
+        onCancel={() => setConfirmDeleteDb(null)}
+      />
     </div>
   )
 }
@@ -124,27 +182,20 @@ function DatabaseCard({
   d,
   inUse,
   schemaOpen,
-  confirming,
-  deleting,
+  canAsk,
   onAsk,
   onToggleSchema,
   onRemove,
-  onConfirmRemove,
-  onCancelRemove,
 }: {
   d: DatabaseInfo
   inUse: boolean
   schemaOpen: boolean
-  confirming: boolean
-  deleting: boolean
+  canAsk: boolean
   onAsk: () => void
   onToggleSchema: () => void
   onRemove: () => void
-  onConfirmRemove: () => void
-  onCancelRemove: () => void
 }) {
-  // only facts the server reported
-  const facts: string[] = [d.engine === 'postgres' ? 'PostgreSQL' : 'SQLite']
+  const facts: string[] = []
   if (d.available && typeof d.tables_count === 'number') facts.push(`${d.tables_count} ${d.tables_count === 1 ? 'table' : 'tables'}`)
   if (typeof d.size_bytes === 'number') facts.push(formatBytes(d.size_bytes))
   if (d.created_at) facts.push(`Added ${formatDate(d.created_at)}`)
@@ -156,48 +207,40 @@ function DatabaseCard({
       <div className="flex flex-wrap items-start gap-4">
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <span title={d.name} className={`truncate font-semibold ${d.available ? 'text-ink' : 'text-muted'}`}>{d.name}</span>
+            <span title={d.name} className={`truncate font-semibold ${d.available ? 'text-ink' : 'text-muted'}`}>
+              {d.name}
+            </span>
+            <EngineBadge engine={d.engine ?? 'sqlite'} />
             {inUse && <span className="rounded-full bg-brand/15 px-2 py-0.5 text-xs text-brand-text">In use</span>}
             {d.available ? (
               <span className="text-xs text-lv-green">Ready</span>
             ) : (
-              <span className="text-xs text-lv-yellow">Not available: the file is not on the server</span>
+              <span className="text-xs text-lv-yellow">Unavailable</span>
             )}
           </div>
-          <div className="mt-0.5 text-sm text-muted">{facts.join(' · ')}</div>
+          {facts.length > 0 && <div className="mt-1 text-xs text-muted">{facts.join(' · ')}</div>}
           {d.description && <div className="mt-1 text-sm text-muted">{d.description}</div>}
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           {d.available && (
             <>
-              <button type="button" onClick={onAsk} className="rounded-md bg-brand px-3 py-1.5 text-sm font-semibold text-on-brand">
-                Ask questions
-              </button>
+              {canAsk && (
+                <button type="button" onClick={onAsk} className="rounded-md bg-brand px-3 py-1.5 text-sm font-semibold text-on-brand">
+                  Ask
+                </button>
+              )}
               <button type="button" onClick={onToggleSchema} className={btn}>
                 {schemaOpen ? 'Hide schema' : 'View schema'}
               </button>
             </>
           )}
-          {d.source === 'upload' &&
-            (confirming ? (
-              <>
-                <button type="button" disabled={deleting} onClick={onConfirmRemove} className="rounded-md border border-lv-red/60 px-3 py-1.5 text-sm font-semibold text-lv-red disabled:opacity-50">
-                  {deleting ? 'Removing...' : 'Confirm remove'}
-                </button>
-                <button type="button" onClick={onCancelRemove} className="px-2 py-1.5 text-sm text-muted hover:text-ink">
-                  Cancel
-                </button>
-              </>
-            ) : (
-              <button type="button" onClick={onRemove} className="rounded-md px-3 py-1.5 text-sm text-muted hover:text-lv-red">
-                Remove
-              </button>
-            ))}
+          {d.source === 'upload' && (
+            <button type="button" onClick={onRemove} className="rounded-md px-3 py-1.5 text-sm text-muted hover:text-lv-red">
+              Remove
+            </button>
+          )}
         </div>
       </div>
-      {confirming && (
-        <p className="mt-2 text-xs text-muted">Removing deletes the uploaded copy and the questions, answers and knowledge made from it.</p>
-      )}
       {schemaOpen && <Schema id={d.id} />}
     </li>
   )
@@ -206,24 +249,40 @@ function DatabaseCard({
 function Schema({ id }: { id: string }) {
   const [schema, setSchema] = useState<DatabaseSchema | null>(null)
   const [profile, setProfile] = useState<DatabaseProfile | null>(null)
+  const [access, setAccess] = useState<DatabaseAccessResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    Promise.all([api.schema(id), api.profile(id).catch(() => null)])
-      .then(([s, p]) => {
+    Promise.all([api.schema(id), api.profile(id).catch(() => null), api.databaseAccess(id).catch(() => null)])
+      .then(([s, p, acc]) => {
         setSchema(s)
         setProfile(p)
+        setAccess(acc)
       })
-      .catch((e) => setError(e instanceof Error ? e.message : 'Could not load the tables'))
+      .catch((e) => setError(describeError(e, 'Could not load schema').text))
   }, [id])
 
   if (error) return <p className="mt-3 text-sm text-lv-red">{error}</p>
-  if (!schema) return <p className="mt-3 text-sm text-muted">Loading tables...</p>
-  if (schema.tables.length === 0) return <p className="mt-3 text-sm text-muted">This database has no tables.</p>
+  if (!schema) return <p className="mt-3 text-sm text-muted">Loading tables and policy access...</p>
+  if (schema.tables.length === 0) return <p className="mt-3 text-sm text-muted">No tables visible for your role.</p>
   const profByTable = new Map((profile?.tables ?? []).map((t) => [t.name, t]))
 
   return (
-    <div className="mt-3 space-y-4">
+    <div className="mt-4 space-y-4 border-t border-line pt-4">
+      {access && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-surface-2 px-3 py-2 text-xs text-muted">
+          <span>
+            Effective access for <b className="text-ink">{access.role}</b>:
+          </span>
+          <span>
+            <b className="font-mono text-ink">{Object.keys(access.tables).length}</b> readable{' '}
+            {Object.keys(access.tables).length === 1 ? 'table' : 'tables'}
+          </span>
+          <span>
+            Max rows: <b className="font-mono text-ink">{access.max_rows.toLocaleString('en-US')}</b>
+          </span>
+        </div>
+      )}
       <div className="grid gap-x-8 gap-y-4 md:grid-cols-2">
         {schema.tables.map((t) => {
           const tp = profByTable.get(t.name)
@@ -232,7 +291,9 @@ function Schema({ id }: { id: string }) {
             <div key={t.name} className="min-w-0">
               <div className="text-sm">
                 <span className="font-mono text-ink">{t.name}</span>
-                <span className="ml-2 text-xs text-muted">{t.row_count.toLocaleString('en-US')} rows</span>
+                {typeof t.row_count === 'number' && (
+                  <span className="ml-2 text-xs text-muted">{t.row_count.toLocaleString('en-US')} rows</span>
+                )}
               </div>
               <div className="mt-1 space-y-1 font-mono text-xs leading-relaxed text-muted">
                 {t.columns.map((c) => {
@@ -270,9 +331,6 @@ function Schema({ id }: { id: string }) {
   )
 }
 
-
-// The upload runs in the workspace (lib/workspace.tsx): leaving the page does not stop it, and
-// when it finishes the new database becomes the one in use.
 function UploadPanel() {
   const input = useRef<HTMLInputElement>(null)
   const w = useWorkspace()
@@ -289,14 +347,13 @@ function UploadPanel() {
   return (
     <section className="mt-6 rounded-xl border border-line bg-surface p-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 max-w-[40rem]">
-          <h2 className="text-base font-semibold">Upload a SQLite database</h2>
+        <div className="min-w-0 max-w-[42rem]">
+          <h2 className="text-base font-semibold">Upload a file or SQLite database</h2>
           <p className="mt-1 text-sm text-muted">
-            A .sqlite, .sqlite3 or .db file, up to 50 MB. Verdict checks that it is a real SQLite database with tables, keeps a private copy that
-            only you can see, and makes it the database in use. Then open Ask and ask questions about it in plain English.
+            Accepts CSV, Excel (.xlsx/.xlsm), Parquet, or SQLite (.sqlite/.sqlite3/.db) up to 50 MB. Verdict validates and indexes it in an isolated process and shares it with your organization.
           </p>
         </div>
-        <input ref={input} type="file" accept={SQLITE_ACCEPT} className="hidden" onChange={(e) => pick(e.target.files?.[0])} />
+        <input ref={input} type="file" accept={UPLOAD_ACCEPT} className="hidden" onChange={(e) => pick(e.target.files?.[0])} />
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -304,7 +361,7 @@ function UploadPanel() {
             disabled={busy}
             className="rounded-md bg-accent px-4 py-2 text-sm font-bold text-on-accent disabled:opacity-60"
           >
-            {busy ? 'Uploading...' : 'Upload SQLite database'}
+            {busy ? 'Uploading...' : 'Upload file'}
           </button>
           {busy && (
             <button onClick={w.cancelUpload} className="rounded-md border border-line px-3 py-2 text-xs text-muted hover:border-lv-red hover:text-lv-red">
@@ -315,7 +372,7 @@ function UploadPanel() {
       </div>
       {busy && (
         <p className="mt-3 text-sm text-muted">
-          Uploading and checking {task?.fileName}... {elapsedSeconds(task?.startedAt ?? null, now)} s
+          Uploading and indexing {task?.fileName}... {elapsedSeconds(task?.startedAt ?? null, now)} s
         </p>
       )}
       {task?.message && !busy && <p className={`mt-3 text-sm ${task.message.ok ? 'text-lv-green' : 'text-lv-red'}`}>{task.message.text}</p>}
@@ -323,7 +380,6 @@ function UploadPanel() {
   )
 }
 
-// Provider only: the defaults every account starts with.
 function ServerDefaults() {
   const { databases } = useDatabase()
   const [settings, setSettings] = useState<Settings | null>(null)
@@ -336,7 +392,7 @@ function ServerDefaults() {
         setSettings(s)
         setModels(m)
       })
-      .catch((e) => setMsg({ ok: false, text: e instanceof Error ? e.message : 'Could not load the settings' }))
+      .catch((e) => setMsg({ ok: false, text: describeError(e, 'Could not load settings').text }))
   }, [])
 
   async function save(change: Partial<Settings>) {
@@ -346,7 +402,7 @@ function ServerDefaults() {
       notifyChanged()
       setMsg({ ok: true, text: 'Saved.' })
     } catch (e) {
-      const d = describeError(e, 'Could not save the settings')
+      const d = describeError(e, 'Could not save settings')
       setMsg({ ok: false, text: `${d.title}. ${d.text}` })
     }
   }
@@ -355,7 +411,7 @@ function ServerDefaults() {
   return (
     <section className="mt-12 border-t border-line pt-8">
       <h2 className="text-sm font-semibold">Server defaults (provider only)</h2>
-      <p className="mt-1 text-sm text-muted">Shared by every account. Each analyst can still pick another database for themselves.</p>
+      <p className="mt-1 text-sm text-muted">Default database and fallback model when no organization profile overrides them.</p>
       {settings && models && (
         <div className="mt-4 flex flex-wrap gap-6 text-sm">
           <label className="flex items-center gap-2 text-muted">
@@ -371,10 +427,10 @@ function ServerDefaults() {
             </select>
           </label>
           <label className="flex items-center gap-2 text-muted">
-            Model for Ask
+            Default model
             <select value={settings.model} onChange={(e) => void save({ model: e.target.value })} className={select}>
               {models
-                .filter((m) => m.kind === 'own')
+                .filter((m) => m.kind !== 'base')
                 .map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.label}
@@ -390,13 +446,12 @@ function ServerDefaults() {
   )
 }
 
-
 function SqlWorkbench() {
   const { databases, current } = useDatabase()
   const available = (databases ?? []).filter((d) => d.available)
   const [open, setOpen] = useState(false)
   const [selectedDb, setSelectedDb] = useState<string>('')
-  const [sql, setSql] = useState('SELECT name FROM sqlite_master WHERE type = \'table\'')
+  const [sql, setSql] = useState('SELECT 1 AS ok')
   const [running, setRunning] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [result, setResult] = useState<SqlRunResult | null>(null)
@@ -424,10 +479,7 @@ function SqlWorkbench() {
 
   function exportCsv() {
     if (!result) return
-    const lines = [
-      result.columns.map(csvCell).join(','),
-      ...result.rows.map((r) => r.map(csvCell).join(',')),
-    ]
+    const lines = [result.columns.map(csvCell).join(','), ...result.rows.map((r) => r.map(csvCell).join(','))]
     const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }))
     const link = document.createElement('a')
     link.href = url
@@ -441,7 +493,9 @@ function SqlWorkbench() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-sm font-semibold">Read-only SQL Workbench</h2>
-          <p className="mt-0.5 text-xs text-muted">Run read-only SQL directly against any available database. The result is not checked for correctness.</p>
+          <p className="mt-0.5 text-xs text-muted">
+            Run read-only SQL against any available database or connected warehouse under your role&apos;s data policy.
+          </p>
         </div>
         <button
           type="button"
@@ -464,7 +518,7 @@ function SqlWorkbench() {
               >
                 {available.map((d) => (
                   <option key={d.id} value={d.id}>
-                    {d.name}
+                    {d.name} ({d.engine ?? 'sqlite'})
                   </option>
                 ))}
               </select>
@@ -478,11 +532,7 @@ function SqlWorkbench() {
               {running ? 'Running...' : 'Run SQL'}
             </button>
             {result && result.status === 'ok' && result.rows.length > 0 && (
-              <button
-                type="button"
-                onClick={exportCsv}
-                className="rounded-md border border-line px-3 py-1.5 text-xs text-ink hover:border-brand"
-              >
+              <button type="button" onClick={exportCsv} className="rounded-md border border-line px-3 py-1.5 text-xs text-ink hover:border-brand">
                 Export CSV
               </button>
             )}
@@ -508,11 +558,7 @@ function SqlWorkbench() {
                 <span>{result.elapsed_ms} ms</span>
                 {result.truncated && <span className="text-lv-yellow">Results truncated to row limit</span>}
               </div>
-              {result.error ? (
-                <p className="text-sm text-lv-red">{result.error}</p>
-              ) : (
-                <ResultTable columns={result.columns} rows={result.rows} max={100} />
-              )}
+              {result.error ? <p className="text-sm text-lv-red">{result.error}</p> : <ResultTable columns={result.columns} rows={result.rows} max={100} />}
             </div>
           )}
         </div>
