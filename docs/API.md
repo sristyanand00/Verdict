@@ -145,7 +145,8 @@ Costs `prices.ask` credits:
 
 - Before anything runs: if the balance is below the price, the answer is 402 with `detail: "You have no credits left. Ask the provider for more."`. Nothing runs.
 - The charge is written when the ask is saved, in the same transaction: one `ask` row with the `ask_id` and the question.
-- A `review` or `reject` verdict is a real answer and is charged. A server failure (503, 500) is not charged.
+- Only an answer is charged: the analyst made a plan with SQL, it is not a clarifying question, and the trust engine reached a verdict on it (the query ran, zero rows included, or the policy blocked it before it ran). A `review` or `reject` verdict on such a plan is a real answer and is charged.
+- Not charged, and never cached: no valid plan from the analyst, a clarifying question, a query that failed while running, and server failures (503, 504, 500). The ask is still saved; the response has `answered: false`, `credits_charged: 0` and `notice` ("No answer was produced. You were not charged." or "The analyst asked a clarifying question. You were not charged."). An answer has `answered: true` and `credits_charged` set to the price. `POST /api/ask/stream` and `POST /api/saved/{id}/rerun` follow the same rule.
 - Two asks sent at the same time cannot take the balance below 0: the second gets 402 if the first already holds the last credit.
 
 | `POST /api/ask` | `{question, database_id?, model?, thread_id?, parent_ask_id?, mode?}` |

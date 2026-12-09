@@ -56,7 +56,9 @@ from datetime import UTC
 from pathlib import Path
 from typing import Any
 
-from verdict.agents.roster import ROLES, RosterPolicy, parse_vendors
+from verdict.agents.budget import StageShares
+from verdict.agents.provider import JSON_MODES
+from verdict.agents.roster import ROLES, AgentDecoding, RosterPolicy, parse_vendors
 from verdict.config import REPO_ROOT, data_root, db_path, results_root
 from verdict.connectors.registry import SchemaCache
 from verdict.engine.llm import FixedWriter, GeminiWriter, OpenAICompatWriter, SQLWriter
@@ -279,6 +281,9 @@ class ModelEntry:
     max_parallel: int | None = None
     #: prompt version from verdict.engine.prompts ("qwen_v1", "standard_v1")
     prompt_version: str = "standard_v1"
+    #: how the agents ask this model for JSON (kind "openai" only): "object"
+    #: (response_format json_object), "schema" (the reply's JSON schema) or "none"
+    json_mode: str = "object"
 
     @property
     def prompt_style(self) -> str:
@@ -360,8 +365,8 @@ def load_models() -> list[ModelEntry]:
     """Models from VERDICT_MODELS_FILE if set, else the two defaults.
 
     File format: a JSON list of {"id", "label", "kind", "private", "base_url", "model", "own",
-    "arena_only", "api_key_env", "max_parallel", "prompt_version"} ("prompt_style" is read as an
-    old name for "prompt_version"). "own" defaults to true for
+    "arena_only", "api_key_env", "max_parallel", "prompt_version", "json_mode"} ("prompt_style" is
+    read as an old name for "prompt_version"; "json_mode" is object, schema or none, default object). "own" defaults to true for
     kind "openai" (vLLM or Ollama serving Qwen) and false for kind "gemini".
     """
     path = os.environ.get("VERDICT_MODELS_FILE")
@@ -370,6 +375,10 @@ def load_models() -> list[ModelEntry]:
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     out = []
     for m in raw:
+        json_mode = str(m.get("json_mode") or "object").strip().lower()
+        if json_mode not in JSON_MODES:
+            raise ValueError(f"model {m.get('id')!r}: json_mode must be one of {', '.join(JSON_MODES)}, "
+                             f"not {json_mode!r}")
         private = bool(m.get("private", m["kind"] != "gemini"))
         default_mp = _local_max_parallel() if private else 8
         default_style = _qwen_prompt_style() if (m["kind"] == "openai" and private) else "standard_v1"
@@ -380,6 +389,7 @@ def load_models() -> list[ModelEntry]:
             arena_only=bool(m.get("arena_only", False)), api_key_env=m.get("api_key_env", ""),
             max_parallel=int(m["max_parallel"]) if m.get("max_parallel") is not None else default_mp,
             prompt_version=get_version(m.get("prompt_version") or m.get("prompt_style") or default_style).name,
+            json_mode=json_mode,
         ))
     return out
 
@@ -466,6 +476,10 @@ class AppState:
     agent_models: dict[str, str] = field(default_factory=dict)
     #: deployment default agent policy (independence, vendors, row privacy)
     agent_policy: RosterPolicy = field(default_factory=RosterPolicy)
+    #: the agents' decoding: per-role max_tokens and temperature (verdict/agents/roster.py)
+    agent_decoding: AgentDecoding = field(default_factory=AgentDecoding)
+    #: the ask's time budget per pipeline stage (verdict/agents/budget.py)
+    agent_stage_shares: StageShares = field(default_factory=StageShares)
     #: encrypts tenant connection settings (VERDICT_SECRET_KEY); None: connections cannot be stored
     secretbox: SecretBox | None = None
     #: tenant connections' schema profiles, per (org, connection), a few minutes
@@ -528,6 +542,9 @@ class AppState:
             agent_models={r: env(f"VERDICT_AGENT_{r.upper()}_MODEL", "").strip() for r in ROLES
                           if env(f"VERDICT_AGENT_{r.upper()}_MODEL", "").strip()},
             agent_policy=_agent_policy(env),
+            # Both refuse to start on a bad value (shares not summing to 1, a negative limit).
+            agent_decoding=AgentDecoding.from_env(env),
+            agent_stage_shares=StageShares.from_env(env),
             secretbox=secretbox_from_env(env),
             connection_query_timeout_s=float(env("VERDICT_CONNECTION_QUERY_TIMEOUT_S", "30")),
         )

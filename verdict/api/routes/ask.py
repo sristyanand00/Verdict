@@ -1,10 +1,14 @@
 """/api/ask and /api/asks: ask a question, read past ones, flag, pick a meaning.
 
-Asking costs credits (prices.ask, flat: 8 attempts are one question).
-The balance is checked before anything runs (402 if too low), and the charge
-is written in the same transaction that saves the ask. A server failure
-(model unreachable, crash) is not charged. A Review or Reject verdict is a
-real answer and is charged.
+Asking costs credits (prices.ask, flat per question). The balance is checked
+before anything runs (402 if too low), and the charge is written in the same
+transaction that saves the ask. Only an answer is charged: the analyst made a
+plan with SQL, it is not a clarifying question, and the trust engine reached a
+verdict on it: the query ran (zero rows count), or the engine blocked it before
+it ran (a policy BLOCK is a real verdict). Review and Reject are charged. No
+plan, a clarifying question, a query that failed while running, or a server
+failure (model unreachable, timeout, crash) is not charged, and an unanswered
+response is never cached.
 
 Every ask belongs to the user who asked it. Other users get 404, not 403, so
 ask ids do not leak. The provider (admin) sees all.
@@ -26,6 +30,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from verdict.agents.budget import ask_budget
 from verdict.agents.roster import RosterError
 from verdict.api.auth import current_user, is_admin, require
 from verdict.api.deps import get_database, state, tested_trust
@@ -206,11 +211,21 @@ def _finalize_ask(
     cacheable: bool,
 ) -> dict:
     """Save to the cache (when eligible), charge, log usage, and queue anything
-    that is not trusted for review."""
-    if fresh_run and cacheable:
+    that is not trusted for review.
+
+    Only an answer (``is_answered``) is charged or cached. Anything else (no plan,
+    a clarifying question, a query that did not run) is saved for the record,
+    free, with a ``notice`` saying so."""
+    answered = is_answered(resp)
+    resp["answered"] = answered
+    charge = price if answered else 0
+    resp["credits_charged"] = charge
+    if not answered:
+        resp["notice"] = CLARIFICATION if resp.get("clarification_question") else NOT_ANSWERED
+    if fresh_run and cacheable and answered:
         s.store.cache_put(key, db.id, question, resp, org_id=current_org_id() or None)
     try:
-        s.store.save_ask_and_charge(resp, user["id"], price)
+        s.store.save_ask_and_charge(resp, user["id"], charge)
     except NotEnoughCredits:
         # Only if the provider took credits back while this ask ran.
         raise HTTPException(402, NO_CREDITS) from None
@@ -293,6 +308,9 @@ BUSY = "The server is busy with other questions. Try again in a minute. You were
 TOO_SLOW = "The question took too long to answer, so it was stopped. You were not charged."
 MODEL_DOWN = "The model is not reachable right now. Try again later. You were not charged."
 
+NOT_ANSWERED = "No answer was produced. You were not charged."
+CLARIFICATION = "The analyst asked a clarifying question. You were not charged."
+
 #: "usage" of an answer that did not call a model (a cache hit).
 NO_USAGE = {"model_ms": 0, "prompt_tokens": 0, "completion_tokens": 0}
 
@@ -353,6 +371,11 @@ class _Metered:
     def write(self, prompt: str, n: int, cancel_event=None, deadline=None) -> list[str]:
         kw = _supported_kwargs(self._w.write, cancel_event=cancel_event, deadline=deadline)
         return self._measure(lambda: self._w.write(prompt, n, **kw))
+
+    def complete(self, prompt: str, *, deadline=None, cancel_event=None, schema=None) -> str:
+        """For a wrapped agent provider (ChatProvider)."""
+        return self._measure(lambda: self._w.complete(
+            prompt, deadline=deadline, cancel_event=cancel_event, schema=schema))
 
     def __getattr__(self, name):
         attr = getattr(self._w, name)
@@ -444,11 +467,12 @@ def _pipeline(
         metered.append(m)
         return m
 
-    budget = (deadline - time.monotonic()) if deadline else s.ask_timeout_s
+    budget = ask_budget((deadline - time.monotonic()) if deadline else s.ask_timeout_s,
+                        s.agent_stage_shares)
     stage("generating", "The analyst plans the query; the challenger reads the question on its own")
     try:
         run = run_trust(s, user, db, question, model, second=m2, ask_id=ask_id, wrap=wrap,
-                        conversation=conversation_context, agent_timeout_s=max(1.0, budget / 3))
+                        conversation=conversation_context, budget=budget)
     except LLMError:
         log.exception("model not reachable")
         raise HTTPException(503, MODEL_DOWN) from None
@@ -476,6 +500,7 @@ def _pipeline(
         options=options,
     )
     resp["cache_hit"] = False
+    resp["answered"] = run_answered(run)
     resp["prompt_version"] = getattr(model, "prompt_version", "standard_v1")
     resp["cached_at"] = None
     resp["usage"] = {
@@ -484,6 +509,28 @@ def _pipeline(
         "completion_tokens": sum(w.completion_tokens for w in metered),
     }
     return resp
+
+
+def run_answered(run) -> bool:
+    """An answer: the analyst made a plan with SQL, not a clarifying question, and the
+    trust engine reached a verdict on it: the query ran (zero rows count), or the
+    engine blocked it before running it. A query that failed while running is not."""
+    res = run.result
+    plan, ex = res.plan, res.execution
+    if plan is None or plan.needs_clarification or not (plan.sql or "").strip() or res.evaluation is None:
+        return False
+    if ex is None:                       # nothing ran: only a block by the engine is a verdict
+        return res.final_decision().decision == "BLOCK"
+    return ex.ok
+
+
+def is_answered(resp: dict) -> bool:
+    """``resp["answered"]``; for a response cached before the field existed, read from
+    the same facts (SQL, no clarifying question, the query ran or was blocked)."""
+    if "answered" in resp:
+        return bool(resp["answered"])
+    return bool((resp.get("sql") or "").strip() and not resp.get("clarification_question")
+                and (resp.get("n_failed") == 0 or resp.get("decision") == "BLOCK"))
 
 
 def _sse_event(event: str, data: object) -> str:

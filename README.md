@@ -21,7 +21,7 @@ may be released, needs a person, or must be refused, and shows why.
 
 | Part | Where | State |
 |---|---|---|
-| Three agents with per-role models, vendor policy, timeouts, retries, cancellation | `verdict/agents/` | Done, tested with scripted models; live models configurable |
+| Three agents with per-role models, vendor policy, stage time budget, retries, cancellation; their own model calls (no system prompt, temperature 0, per-role token limits, JSON mode); credits charged only for an answer | `verdict/agents/`, `verdict/api/routes/ask.py` | Done, tested with scripted models and a fake OpenAI-compatible server; **not yet run against a live model** |
 | Deterministic trust engine: SQL policy, permissions, semantic contracts, invariants, ALLOW/REVIEW/BLOCK | `verdict/trust/`, `verdict/engine/trust.py` | Done, tested, mutation suite |
 | Semantic contracts: drafts, versions, four-eyes approval, import/export | `verdict/engine/contracts.py`, `/api/contracts` | Done, tested |
 | Tenant intelligence profiles: agents per role, policy, retrieval, adapters; evaluated before approval; rollback | `verdict/intelligence/`, `/api/profiles` | Done, tested |

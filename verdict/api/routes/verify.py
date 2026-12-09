@@ -25,6 +25,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from verdict.agents.budget import ask_budget
 from verdict.agents.pipeline import candidate_plan
 from verdict.api.auth import require
 from verdict.api.deps import get_database, state
@@ -113,7 +114,7 @@ def verify(body: VerifyRequest, request: Request, user: Verifier) -> dict:
         run = run_trust(
             s, user, db, body.question, model, second=second,
             candidate=candidate_plan(body.candidate.content, body.candidate.metric_ids),
-            use_agents=body.mode == "full", agent_timeout_s=max(1.0, s.ask_timeout_s / 3),
+            use_agents=body.mode == "full", budget=ask_budget(s.ask_timeout_s, s.agent_stage_shares),
             extra={"verification_id": verification_id, "mode": body.mode, "context": body.context},
         )
     finally:

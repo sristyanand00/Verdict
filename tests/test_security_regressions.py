@@ -136,7 +136,7 @@ def test_an_analyst_timeout_is_a_504_and_not_charged(tmp_path):
         return Slow()
 
     state.writer_factory = slow_factory
-    state.ask_timeout_s = 6.0                     # agents get a third: 2 s
+    state.ask_timeout_s = 4.0                     # stage 1 (analyst) gets 55% of what is left: ~2.1 s
     before = client.get("/api/me").json()["credits"]["balance"]
     r = client.post("/api/ask", json={"question": "How many students?", "database_id": "tiny", "model": "fixed"})
     assert r.status_code == 504
