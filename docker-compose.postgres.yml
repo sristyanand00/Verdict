@@ -1,0 +1,59 @@
+# Verdict with a PostgreSQL 16 app database (row-level security on, pgvector available).
+#
+#   VERDICT_DB_PASSWORD=... VERDICT_RUNTIME_PASSWORD=... POSTGRES_PASSWORD=... \
+#     docker compose -f docker-compose.yml -f docker-compose.postgres.yml up --build
+#
+# All three passwords are required (compose stops with an error when one is missing); use
+# URL-safe characters for the two VERDICT_ ones, which go into connection URLs.
+#
+# The production layout, out of the box:
+#   * postgres  pgvector/pgvector:pg16; docker/postgres/init-app-role.sh creates verdict_app
+#               (owns the tables) and verdict_runtime (rows only), and the vector extension.
+#               It runs only when the data volume is new: an existing volume made before
+#               verdict_runtime existed needs that role created by hand (see docs/DEPLOYMENT.md).
+#   * migrate   runs once: verdict-migrate as verdict_app, then grants verdict_runtime row rights.
+#   * verdict   starts after migrate succeeded, as verdict_runtime with VERDICT_APP_DB_MIGRATE=off:
+#               it cannot alter the schema, and refuses to start if a migration is pending.
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      VERDICT_DB_PASSWORD: ${VERDICT_DB_PASSWORD:?set VERDICT_DB_PASSWORD}
+      VERDICT_RUNTIME_PASSWORD: ${VERDICT_RUNTIME_PASSWORD:?set VERDICT_RUNTIME_PASSWORD}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./docker/postgres/init-app-role.sh:/docker-entrypoint-initdb.d/10-verdict-app-role.sh:ro
+    healthcheck:
+      # over TCP, as the app connects: the temporary server that runs the init scripts
+      # listens only on a socket, so this passes only once the real server and the roles exist
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U verdict_runtime -d verdict"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    image: verdict:local
+    build: .
+    command: ["verdict-migrate", "--grant-runtime", "verdict_runtime"]
+    environment:
+      VERDICT_APP_DB_URL: postgresql://verdict_app:${VERDICT_DB_PASSWORD:?set VERDICT_DB_PASSWORD}@postgres:5432/verdict
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  verdict:
+    image: verdict:local
+    environment:
+      VERDICT_APP_DB_URL: postgresql://verdict_runtime:${VERDICT_RUNTIME_PASSWORD:?set VERDICT_RUNTIME_PASSWORD}@postgres:5432/verdict
+      VERDICT_APP_DB_MIGRATE: "off"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pg_data:

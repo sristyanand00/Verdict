@@ -9,7 +9,8 @@ RUN npm run build
 
 FROM python:3.11-slim AS runtime
 
-ARG EXTRAS=app
+# app: the API server; postgres: psycopg, for the PostgreSQL 16 app database (VERDICT_APP_DB_URL).
+ARG EXTRAS=app,postgres
 
 WORKDIR /app
 
@@ -28,6 +29,8 @@ RUN useradd --create-home --shell /bin/sh verdict \
 
 USER verdict
 
+# The app database: SQLite at VERDICT_APP_DB by default. Set VERDICT_APP_DB_URL=postgresql://...
+# to use PostgreSQL 16 with row-level security (see docker-compose.postgres.yml).
 ENV VERDICT_APP_DB=/app/data/app.db \
     VERDICT_UPLOADS_ROOT=/app/uploads \
     VERDICT_RESULTS_ROOT=/app/results \
@@ -38,6 +41,6 @@ ENV VERDICT_APP_DB=/app/data/app.db \
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3).read()"
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).read()"
 
 CMD ["uvicorn", "verdict.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
