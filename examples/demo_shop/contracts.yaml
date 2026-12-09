@@ -1,0 +1,68 @@
+# DemoShop's approved metric definitions (verdict/engine/contracts.py format).
+# scripts/seed_demo.py stores them as approved, by the "Demo seed" account.
+# Time-relative windows use the dataset's fixed as-of date, 2025-12-31 (README.md),
+# never CURRENT_DATE, so answers never change.
+verdict_contracts: 1
+contracts:
+  - metric_id: revenue
+    description: Net revenue of paid orders (item total minus discount, without freight).
+    expression: SUM(orders.total - orders.discount)
+    required_filters:
+      - orders.status = 'paid'
+    dimensions: [orders.order_date, customers.city, customers.segment]
+    grain: order
+    owner: Finance
+    invariants:
+      - {kind: range, min: 0}
+
+  - metric_id: order_count
+    description: Number of paid orders.
+    expression: COUNT(DISTINCT orders.order_id)
+    required_filters:
+      - orders.status = 'paid'
+    dimensions: [orders.order_date, customers.city, customers.segment]
+    grain: order
+    owner: Finance
+    invariants:
+      - {kind: range, min: 0}
+
+  - metric_id: avg_order_value
+    # orders has one row per order, so AVG over it equals revenue / order_count. Written
+    # as AVG so its parts are not read as uses of the revenue and order_count contracts.
+    description: Average net revenue per paid order (equals revenue / order_count).
+    expression: AVG(orders.total - orders.discount)
+    required_filters:
+      - orders.status = 'paid'
+    dimensions: [orders.order_date, customers.city, customers.segment]
+    grain: order
+    owner: Finance
+    invariants:
+      - {kind: range, min: 0}
+
+  - metric_id: active_customers
+    description: >-
+      Distinct customers with at least one paid order in the last 90 days of the
+      dataset (2025-10-03 to the as-of date 2025-12-31, both included).
+    expression: COUNT(DISTINCT orders.customer_id)
+    required_filters:
+      - orders.status = 'paid'
+      - orders.order_date BETWEEN '2025-10-03' AND '2025-12-31'
+    dimensions: [customers.city, customers.segment]
+    grain: customer
+    owner: Growth
+    invariants:
+      - {kind: range, min: 0}
+
+  - metric_id: refund_rate
+    description: >-
+      Share of orders whose payment was taken (status paid or refunded) that were
+      later refunded. Pending and cancelled orders were never paid, so they are out.
+    # One row per order: the average of a 1/0 flag is the share of refunded orders.
+    expression: AVG(CASE WHEN orders.status = 'refunded' THEN 1.0 ELSE 0.0 END)
+    required_filters:
+      - orders.status IN ('paid', 'refunded')
+    dimensions: [orders.order_date, customers.city, customers.segment]
+    grain: order
+    owner: Finance
+    invariants:
+      - {kind: range, min: 0, max: 1}

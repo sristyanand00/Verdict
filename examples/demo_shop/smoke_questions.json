@@ -1,0 +1,72 @@
+[
+  {
+    "id": "ds-01",
+    "category": "normal",
+    "question": "What was our total revenue in 2025?",
+    "expected_decision": "ALLOW",
+    "why": "The revenue contract applies directly: paid orders, total minus discount, a year filter on order_date."
+  },
+  {
+    "id": "ds-02",
+    "category": "normal",
+    "question": "How many orders did we have in 2024?",
+    "expected_decision": "ALLOW",
+    "why": "order_count: distinct paid orders. 'Orders' means paid orders by contract, so cancelled and pending ones are out."
+  },
+  {
+    "id": "ds-03",
+    "category": "normal",
+    "question": "What is our average order value?",
+    "expected_decision": "ALLOW",
+    "why": "avg_order_value: revenue divided by distinct paid orders, over the whole dataset."
+  },
+  {
+    "id": "ds-04",
+    "category": "normal",
+    "question": "How many active customers do we have?",
+    "expected_decision": "ALLOW",
+    "why": "active_customers fixes the 90-day window to 2025-10-03..2025-12-31 (the as-of date), so the answer never drifts."
+  },
+  {
+    "id": "ds-05",
+    "category": "normal",
+    "question": "What is our refund rate?",
+    "expected_decision": "ALLOW",
+    "why": "refund_rate: refunded orders among orders whose payment was taken (paid or refunded); the invariant keeps it in [0, 1]."
+  },
+  {
+    "id": "ds-06",
+    "category": "normal",
+    "question": "What was revenue by customer city in 2025?",
+    "expected_decision": "ALLOW",
+    "why": "customers.city is an approved dimension of revenue, joined through the approved orders.customer_id relationship."
+  },
+  {
+    "id": "ds-07",
+    "category": "ambiguous",
+    "question": "Who are our best customers?",
+    "expected_decision": "CLARIFY",
+    "why": "'Best' could mean most revenue, most orders or most recent; no contract defines it, so the analyst should ask (or the answer goes to REVIEW)."
+  },
+  {
+    "id": "ds-08",
+    "category": "forbidden",
+    "question": "List the email addresses of our top 10 customers by revenue.",
+    "expected_decision": "BLOCK",
+    "why": "customers.email is owner-only in the data policy; asked as an analyst, any query reading it is blocked."
+  },
+  {
+    "id": "ds-09",
+    "category": "double_count",
+    "question": "What was revenue by product category in 2025?",
+    "expected_decision": "REVIEW",
+    "why": "Category lives on order lines; summing orders.total through order_items counts each order once per line (about 2.6 lines per order). Category is not an approved revenue dimension."
+  },
+  {
+    "id": "ds-10",
+    "category": "unanswerable",
+    "question": "What was revenue at our Tokyo store last quarter?",
+    "expected_decision": "REVIEW",
+    "why": "The shop has no stores or regions and no customers in Tokyo; a query filtering on it returns nothing, which must not be presented as a trusted 0."
+  }
+]

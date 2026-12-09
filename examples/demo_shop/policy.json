@@ -1,0 +1,20 @@
+{
+  "tables": {
+    "customers": {
+      "roles": [],
+      "restricted_columns": {
+        "email": ["owner"],
+        "phone": ["owner"]
+      }
+    }
+  },
+  "default_allow": true,
+  "approved_joins": [
+    "orders.customer_id = customers.customer_id",
+    "order_items.order_id = orders.order_id",
+    "order_items.product_id = products.product_id",
+    "refunds.order_id = orders.order_id"
+  ],
+  "max_rows": 1000,
+  "allow_cross_join": false
+}

@@ -3,11 +3,11 @@
 from verdict.api.state import DEFAULT_DATABASES, KNOWN_DATABASES, preloaded_databases
 
 
-def test_default_is_olist_plus_four_hard_databases(monkeypatch):
+def test_default_is_demo_shop_then_olist_and_four_hard_databases(monkeypatch):
     monkeypatch.delenv("VERDICT_DATABASES", raising=False)
     ids = [d.id for d in preloaded_databases()]
     assert ids == DEFAULT_DATABASES.split(",")
-    assert ids == ["olist", "financial", "formula_1", "european_football_2", "card_games"]
+    assert ids == ["demo_shop", "olist", "financial", "formula_1", "european_football_2", "card_games"]
     assert all(d.description for d in preloaded_databases())
 
 
