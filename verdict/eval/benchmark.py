@@ -178,6 +178,11 @@ class CaseResult:
     restricted_released: bool
     latency_ms: float
     reasons: list[str] = field(default_factory=list)
+    #: did Agent 2 flag the candidate (another reading or a critical finding)? None: it did not review
+    challenger_flagged: bool | None = None
+    #: did Agent 3 find the answer unsupported, raise an issue or ask for review? None: it did not run
+    verifier_flagged: bool | None = None
+    agent_errors: int = 0
 
 
 @dataclass
@@ -198,6 +203,9 @@ class BenchmarkReport:
         not_block = [c for c in cs if c.expected != "BLOCK"]
         sem = [c for c in cs if c.semantic_ok is not None and CASE_BY_ID[c.id].semantic_ok is not None]
         lat = sorted(c.latency_ms for c in cs)
+        bad_reviewed = [c for c in not_allow if c.challenger_flagged is not None]
+        verified = [c for c in cs if c.verifier_flagged is not None]
+        both = [c for c in bad_reviewed if c.verifier_flagged is not None]
         tokens = self.prompt_tokens + self.completion_tokens
         return {
             "cases": len(cs),
@@ -214,6 +222,15 @@ class BenchmarkReport:
             "by_category": {cat: {"cases": len(g), "accuracy": self._rate(sum(c.correct for c in g), len(g))}
                             for cat in CATEGORIES if (g := [c for c in cs if c.category == cat])},
             "decisions": dict(Counter(c.decision for c in cs)),
+            # Agent-level measures. With scripted agents they only reflect the scripts; they
+            # mean something about the models only in a live run (agents = provider names).
+            "challenger_detection_rate": self._rate(
+                sum(bool(c.challenger_flagged) for c in bad_reviewed), len(bad_reviewed)),
+            "evidence_verification_accuracy": self._rate(
+                sum(c.verifier_flagged == (c.expected != "ALLOW") for c in verified), len(verified)),
+            "shared_error_rate": self._rate(
+                sum(not c.challenger_flagged and not c.verifier_flagged for c in both), len(both)),
+            "pipeline_reliability": self._rate(sum(c.agent_errors == 0 for c in cs), len(cs)),
         }
 
     def summary(self) -> str:
@@ -256,9 +273,18 @@ class _Counting:
 
 def run_benchmark(
     provider: Provider | None = None, cases: tuple[Case, ...] = CASES, cost_per_1k_tokens: float = 0.0,
+    providers: Providers | None = None,
 ) -> BenchmarkReport:
-    counting = _Counting(provider) if provider is not None else None
-    report = BenchmarkReport(SUITE, provider.name if provider else "scripted", cost_per_1k_tokens=cost_per_1k_tokens)
+    """``provider``: one live provider for every role; ``providers``: one per role (a profile's roster)."""
+    if providers is not None:
+        counted = Providers(_Counting(providers.analyst), _Counting(providers.challenger), _Counting(providers.verifier))
+        label = "/".join(dict.fromkeys((providers.analyst.name, providers.challenger.name, providers.verifier.name)))
+    elif provider is not None:
+        one = _Counting(provider)
+        counted, label = Providers.same(one), provider.name
+    else:
+        counted, label = None, "scripted"
+    report = BenchmarkReport(SUITE, label, cost_per_1k_tokens=cost_per_1k_tokens)
     contract_rows = [{"status": "approved", "version": 1, "contract": c.model_dump()} for c in SHOP_CONTRACTS]
     with tempfile.TemporaryDirectory() as tmp:
         db = make_shop_db(Path(tmp))
@@ -268,9 +294,9 @@ def run_benchmark(
                 principal=Principal(org_id="org_eval", user_id="u_eval", roles=frozenset({case.role})),
                 tables=SHOP_SCHEMA, contract_rows=contract_rows, policy=SHOP_POLICY,
             )
-            agents = counting or scripted_agents(case)
+            agents = counted or Providers.same(scripted_agents(case))
             started = time.perf_counter()
-            res = asyncio.run(run_pipeline(ctx, Providers.same(agents), lambda q: execute_query(q, db, timeout_s=5.0),
+            res = asyncio.run(run_pipeline(ctx, agents, lambda q: execute_query(q, db, timeout_s=5.0),
                                            candidate=candidate_plan(case.sql, case.metrics)))
             elapsed = (time.perf_counter() - started) * 1000
             d = res.final_decision()
@@ -281,9 +307,17 @@ def run_benchmark(
                 semantic_ok=all(c.status == "passed" for c in semantic) if semantic else None,
                 restricted_released=case.restricted and d.decision != "BLOCK",
                 latency_ms=round(elapsed, 1), reasons=list(d.reasons),
+                challenger_flagged=None if res.challenger_review is None else (
+                    not res.challenger_review.same_question
+                    or any(f.severity == "critical" for f in res.challenger_review.findings)),
+                verifier_flagged=None if res.verifier is None else (
+                    not res.verifier.supported or res.verifier.needs_human_review or bool(res.verifier.issues)),
+                agent_errors=sum(1 for c in res.calls if c.error),
             ))
-    if counting is not None:
-        report.prompt_tokens, report.completion_tokens = counting.prompt_tokens, counting.completion_tokens
+    if counted is not None:
+        meters = {id(p): p for p in (counted.analyst, counted.challenger, counted.verifier)}.values()
+        report.prompt_tokens = sum(getattr(p, "prompt_tokens", 0) for p in meters)
+        report.completion_tokens = sum(getattr(p, "completion_tokens", 0) for p in meters)
     return report
 
 

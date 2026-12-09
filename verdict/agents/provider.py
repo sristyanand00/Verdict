@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Generic, Protocol, TypeVar
@@ -68,6 +70,51 @@ class WriterProvider:
         if not text or not text.strip():
             raise LLMError(f"{self.name} gave no reply")
         return text
+
+
+#: Provider failures worth one more try: rate limits, server errors, timeouts, dropped connections.
+_TRANSIENT = re.compile(
+    r"\b(429|50[0-4]|rate.?limit|timed? ?out|timeout|temporar\w*|unavailable|overloaded|"
+    r"connection (?:refused|reset|aborted)|connectionerror|remote ?disconnected)\b", re.IGNORECASE)
+
+
+def is_transient(error: BaseException) -> bool:
+    return isinstance(error, (LLMError, OSError)) and bool(_TRANSIENT.search(str(error)))
+
+
+class RetryingProvider:
+    """Retries a provider on transient failures, with backoff, within the call's deadline.
+
+    Invalid output is not retried here (``structured`` re-asks with the problems);
+    a cancelled or past-deadline call is never retried. ``retries`` counts the extra tries made."""
+
+    def __init__(self, inner: Provider, retries: int = 1, backoff_s: float = 0.5):
+        self.inner = inner
+        self.name = inner.name
+        self.max_retries = max(0, retries)
+        self.backoff_s = backoff_s
+        self.retries = 0
+
+    def complete(
+        self, prompt: str, *, deadline: float | None = None, cancel_event: threading.Event | None = None,
+    ) -> str:
+        attempt = 0
+        while True:
+            try:
+                return self.inner.complete(prompt, deadline=deadline, cancel_event=cancel_event)
+            except (LLMError, OSError) as e:
+                wait = self.backoff_s * (2 ** attempt)
+                out_of_time = deadline is not None and time.monotonic() + wait >= deadline
+                cancelled = cancel_event is not None and cancel_event.is_set()
+                if attempt >= self.max_retries or not is_transient(e) or out_of_time or cancelled:
+                    raise
+                attempt += 1
+                self.retries += 1
+                if cancel_event is not None:
+                    if cancel_event.wait(wait):
+                        raise
+                else:
+                    time.sleep(wait)
 
 
 class ScriptedProvider:
