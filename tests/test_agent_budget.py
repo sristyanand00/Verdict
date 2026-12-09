@@ -107,18 +107,24 @@ def test_a_fast_stage1_gives_the_verifier_more_than_its_share(tiny):  # noqa: F8
 
 
 def test_a_stalled_analyst_times_out_at_its_share(tiny):  # noqa: F811
+    """Deterministic: the analyst waits on its *own* call's cancel event (the challenger runs at
+    the same time, so "the last event recorded" may be the challenger's, which is never set,
+    and the run would then wait for the stalled thread), and the budget's clock is frozen
+    while the shares are computed, so stage 1 is exactly 55% of 2 s whatever the load."""
     provider = None
 
     def stalled(prompt):
-        provider.cancel_events[-1].wait(5)        # until the pipeline cancels it
+        event = provider.cancel_events[provider.prompts.index(prompt)]    # this call's own event
+        event.wait(5)                             # until the pipeline cancels it
         return "{}"
 
     provider = scripted({**DEFAULT, "primary_analyst": stalled})
+    frozen = time.monotonic()
     t = time.monotonic()
-    res = run(ctx(), provider, tiny, budget=Budget(2.0, StageShares()))
+    res = run(ctx(), provider, tiny, budget=Budget(2.0, StageShares(), clock=lambda: frozen))
     took = time.monotonic() - t
     a = res.call("primary_analyst")
-    assert a is not None and not a.ok and a.error.startswith("timed out after 1.1s"), a
+    assert a is not None and not a.ok and a.error == "timed out after 1.1s", a
     assert res.plan is None and res.final_decision().decision != "ALLOW"
     assert took < 1.9           # stopped at its share (55% of 2 s), not the whole budget
 
@@ -127,7 +133,7 @@ def test_agent_timeout_s_still_works_without_a_budget(tiny):  # noqa: F811
     provider = None
 
     def stalled(prompt):
-        provider.cancel_events[-1].wait(5)
+        provider.cancel_events[provider.prompts.index(prompt)].wait(5)
         return "{}"
 
     provider = scripted({**DEFAULT, "primary_analyst": stalled})

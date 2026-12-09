@@ -12,13 +12,14 @@ kind of receipt.
 from __future__ import annotations
 
 import asyncio
+import threading
 from dataclasses import dataclass
 
 from fastapi import HTTPException
 
 from verdict.agents.budget import Budget
 from verdict.agents.context import AgentContext, build_context
-from verdict.agents.pipeline import PipelineResult, Providers, run_pipeline
+from verdict.agents.pipeline import Cancelled, PipelineResult, Providers, run_pipeline
 from verdict.agents.roster import (
     AgentDecoding,
     Roster,
@@ -29,7 +30,7 @@ from verdict.agents.roster import (
 from verdict.agents.schemas import AnalystPlan
 from verdict.api.audit_log import audit
 from verdict.api.deps import run_sql
-from verdict.api.observability import record_trust_run
+from verdict.api.observability import record_cancelled_run, record_trust_run
 from verdict.api.routes.data import database_tables
 from verdict.rbac import org_role
 from verdict.store.vectors import Passage, Principal
@@ -196,14 +197,20 @@ def run_trust(
     s, user: dict, db, question: str, model, *, second=None, candidate: AnalystPlan | None = None,
     use_agents: bool = True, ask_id: str | None = None, extra: dict | None = None,
     agent_timeout_s: float | None = None, conversation: str | None = None, wrap=None,
-    budget: Budget | None = None,
+    budget: Budget | None = None, cancel: threading.Event | None = None, roster: Roster | None = None,
 ) -> TrustRun:
     """The whole run; call from a worker thread (it starts its own event loop).
     ``conversation``: earlier turns of the thread, given to the agents as data.
     ``budget``: the time per pipeline stage (verdict/agents/budget.py); without it,
-    each agent call gets ``agent_timeout_s`` (or the pipeline's default)."""
+    each agent call gets ``agent_timeout_s`` (or the pipeline's default).
+    ``cancel``: the ask's cancel event. Once set, agent calls in flight are cancelled, no
+    later stage runs, and ``Cancelled`` is raised: no receipt, no decision counted.
+    ``roster``: already resolved by the caller (``roster_for``), else resolved here."""
     ctx, rows = build_trust_context(s, user, db, question, conversation)
-    roster = roster_for(s, user, model, second) if use_agents else None
+    if not use_agents:
+        roster = None
+    elif roster is None:
+        roster = roster_for(s, user, model, second)
     providers = providers_for(s, roster, wrap) if roster is not None else None
     kwargs: dict = {} if agent_timeout_s is None else {"agent_timeout_s": agent_timeout_s}
     if budget is not None:
@@ -214,7 +221,10 @@ def run_trust(
                                       result_checks=lambda r, sql: knowledge_checks(
                                           question, r, kn, {t.name: t.columns for t in ctx.tables}, sql),
                                       extra_checks=[independence_check(roster)] if roster else [],
-                                      **kwargs))
+                                      cancel=cancel, **kwargs))
+    if result.cancelled:
+        record_cancelled_run(result.calls)          # /metrics: the calls made, no decision
+        raise Cancelled(result.calls)
     extra = {**(extra or {}), "agent_roster": roster.describe() if roster else None}
     receipt = write_receipt(s, user, ctx, result, rows, ask_id=ask_id, extra=extra)
     record_trust_run(result.final_decision().decision, result.calls)   # /metrics

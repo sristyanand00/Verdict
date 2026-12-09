@@ -110,13 +110,15 @@ COUNTERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "verdict_http_requests_total": ("HTTP requests, by method, route template and status class.",
                                     ("method", "route", "status")),
     "verdict_trust_decisions_total": ("Trust-engine decisions (ALLOW, REVIEW, BLOCK).", ("decision",)),
-    "verdict_agent_calls_total": ("Agent (LLM) calls, by agent and outcome (ok, error, timeout).",
+    "verdict_agent_calls_total": ("Agent (LLM) calls, by agent and outcome (ok, error, timeout, cancelled).",
                                   ("agent", "outcome")),
     "verdict_agent_seconds_total": ("Time spent in agent calls, by agent (divide by calls for the mean).",
                                     ("agent",)),
     "verdict_db_queries_total": ("Queries run on customer databases, by engine and outcome.", ("engine", "outcome")),
     "verdict_db_query_seconds_total": ("Time spent running customer-database queries, by engine.", ("engine",)),
     "verdict_audit_write_failures_total": ("Audit events that could not be written.", ()),
+    "verdict_asks_cancelled_total": ("Asks stopped before a verdict, by reason (client gone, deadline passed).",
+                                     ("reason",)),
 }
 
 #: psycopg_pool get_stats() key -> (gauge, help). PostgreSQL only.
@@ -139,11 +141,32 @@ _AGENTS = {"primary_analyst", "independent_challenger", "independent_challenger_
 def record_trust_run(decision: str, calls: Iterable[object]) -> None:
     """Count one trust-engine run: its decision and each agent call's outcome."""
     METRICS.inc("verdict_trust_decisions_total", (decision if decision in ("ALLOW", "REVIEW", "BLOCK") else "other",))
+    _record_calls(calls)
+
+
+def record_cancelled_run(calls: Iterable[object]) -> None:
+    """Count the agent calls of a run cancelled before a verdict (no decision is counted)."""
+    _record_calls(calls)
+
+
+def record_cancelled_ask(reason: str) -> None:
+    """Count one ask stopped before a verdict: ``client`` (went away) or ``deadline``."""
+    METRICS.inc("verdict_asks_cancelled_total", (reason if reason in ("client", "deadline") else "other",))
+
+
+def _call_outcome(error: str) -> str:
+    e = error.lower()
+    if not e:
+        return "ok"
+    if e == "cancelled" or e.endswith(": cancelled"):
+        return "cancelled"
+    return "timeout" if "timeout" in e or "timed out" in e else "error"
+
+
+def _record_calls(calls: Iterable[object]) -> None:
     for c in calls:
         agent = str(getattr(c, "agent", "other"))
-        error = str(getattr(c, "error", "") or "")
-        outcome = "ok" if not error else ("timeout" if "timeout" in error.lower() or "timed out" in error.lower()
-                                          else "error")
+        outcome = _call_outcome(str(getattr(c, "error", "") or ""))
         METRICS.inc("verdict_agent_calls_total", (agent if agent in _AGENTS else "other", outcome))
         started, finished = getattr(c, "started_at", None), getattr(c, "finished_at", None)
         if isinstance(started, (int, float)) and isinstance(finished, (int, float)) and finished >= started:
