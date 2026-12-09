@@ -45,6 +45,13 @@ the deterministic checks. **No measurement yet shows that independent agents imp
 that needs live models on real questions (`POST /api/profiles/{id}/evaluate` or the live benchmark
 mode), and is the first thing to measure in a pilot.
 
+**The DemoShop exam** (`verdict/eval/questions/`, 105 questions with an answer key) measures the
+whole pipeline, Agent 1 included: `python -m verdict.eval.pipeline_eval --split test` (scripted) or
+`--live`. With scripted agents answering with the reference queries, the test split gives 0 false
+ALLOW (0/73, 95% CI 0-5.0%) and 95.9% accuracy: three correct queries are held at REVIEW by the
+engine (`results/pipeline_eval/2026-12-09_scripted/report.md`). That checks the harness and the
+engine, not a model. **No live run yet.**
+
 **Research history (the retired agreement engine).** Before the three-agent design, Verdict wrote
 the SQL 8 times and trusted answers when attempts agreed. On BIRD dev with the project's scorer:
 
@@ -82,7 +89,8 @@ verdict/
   store/         app database (SQLite or PostgreSQL 16 + RLS), migrations, tenant scope
   api/           FastAPI: routes, trust flow, audit log, observability, readiness
   verifier/      sandboxed SQLite execution, read-only filter
-  eval/          benchmark, mutation suite, trust run; legacy/ = the retired agreement engine
+  eval/          benchmark, mutation suite, trust run, DemoShop exam (questions/, pipeline_eval.py);
+                 legacy/ = the retired agreement engine
   train/         SFT and GRPO (optional extra, not in the image)
 frontend/        React + TypeScript web app
 docs/            architecture, API, deployment, trust run, load test

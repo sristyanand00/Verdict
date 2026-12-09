@@ -197,6 +197,18 @@ detection rate, evidence-verification accuracy, shared-error rate (both agents m
 reliability. Offline it runs with scripted agents, so the agent measures describe the scripts.
 Meaningful agent numbers need a live run with the customer's profile.
 
+The DemoShop exam (`verdict/eval/questions/demo_shop_v1.jsonl`, 105 business questions in six
+categories, 32 `dev` / 73 `test`, with an answer key bound to the data's SHA-256) goes through the
+**whole** pipeline, Agent 1 included, with the same flow as `/api/ask` (`verdict/eval/pipeline_eval.py`:
+the demo analyst's context, stage budget, trust engine, knowledge and independence checks, receipt).
+It scores rows against the key (`verifier/compare.py` plus display precision and extra columns) and
+reports false ALLOW (headline), false BLOCK, accuracy, answer accuracy, review/clarify rates and
+coverage with Wilson 95% intervals, per category, latency p50/p95 per agent, tokens and cost, and an
+ablation without Agents 2-3 (the `mode: "deterministic"` decision from the same run). CLI:
+`python -m verdict.eval.pipeline_eval --split test [--live]`; API: suite `demo_shop_v1` in
+`POST /api/evaluations/run` and `POST /api/profiles/{id}/evaluate?suite=demo_shop_v1`. Prompts may be
+tuned on `dev` only. Rules and the review checklist: `verdict/eval/questions/README.md`.
+
 ## 10. Requirement status
 
 | Requirement | Status | Where |
@@ -222,7 +234,8 @@ Meaningful agent numbers need a live run with the customer's profile.
 | Encryption at rest of the whole database | infrastructure (disk/volume encryption); credentials encrypted in-app | §5 |
 | Docker, migrations, readiness, metrics, config validation | done | `docker-compose.postgres.yml`, `migrate.py`, `readiness.py` |
 | Web UI: Ask, Trust Center, Contracts, Agents, Profiles, Connections, Audit Log, Performance, Organization | done (`frontend/tests/` unit/UI tests + `e2e_browser_check.py`) | `frontend/` |
-| Evidence that independence improves accuracy | **not measured yet** | §9 |
+| Evidence that independence improves accuracy | **not measured yet**; the exam's ablation reports it once run live | §9 |
+| A fixed question set with an answer key, and a runner through the whole pipeline (Agent 1 included) with honest metrics | done, tested offline with scripted agents (scripted test split: 0 false ALLOW, 95.9% accuracy); **not yet run live**; questions not yet human-reviewed | `eval/questions/`, `eval/pipeline_eval.py`, `scripts/build_answer_key.py`, `results/pipeline_eval/` |
 | Demo data on a fresh clone: database, approved contracts, policy, demo logins | done, tested; built on server start if missing; not yet run with live models | `examples/demo_shop/`, `demo_shop.py`, `scripts/seed_demo.py` |
 | Clean server logs (credential redaction without breaking uvicorn access lines) | done, tested | `api/logs.py` |
 
@@ -255,7 +268,15 @@ Meaningful agent numbers need a live run with the customer's profile.
   `schema` JSON mode on each, still has to be checked. The Ask page does not yet show the API's
   `notice` ("You were not charged.") for an unanswered ask.
 - **Measured benefit of agent independence**: run the benchmark and real-question evaluations with
-  live, different-vendor rosters.
+  live, different-vendor rosters (`python -m verdict.eval.pipeline_eval --split test --live`; its
+  ablation table is the measurement).
+- **The DemoShop exam** has had no human review yet (`verdict/eval/questions/README.md` lists the
+  judgement calls), and its live run is S8's. Correct queries the engine holds at REVIEW today, found
+  by the exam: an approved expression used only in `ORDER BY` (n06, n40); an undeclared
+  `COUNT(DISTINCT orders.customer_id)` matched to `active_customers` (n31, t03); `HAVING COUNT(*) > 3`
+  reported as a tautology (t12). A live `/api/evaluations/run` of the whole split runs inside the HTTP
+  request (no background job), and the run's receipts live in a temporary store: the CLI copies the
+  worst cases' receipts next to its report, the API does not keep them.
 - **Tenant fine-tuning pipeline** (data export with consent, training, evaluation, serving) is
   outside this codebase; profiles only reference authorized adapters.
 - **From the security review, not yet done** (each bounded, none a tenant-isolation hole):

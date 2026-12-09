@@ -1,0 +1,285 @@
+{
+  "id": "rcpt_223033e154",
+  "org_id": "org_688643b338",
+  "user_id": "u_4fa91af267",
+  "ask_id": null,
+  "decision": "REVIEW",
+  "payload": {
+    "agent_roster": {
+      "independence": "off",
+      "roles": {
+        "analyst": {
+          "model": "scripted",
+          "private": true,
+          "vendor": "test"
+        },
+        "challenger": {
+          "model": "scripted",
+          "private": true,
+          "vendor": "test"
+        },
+        "verifier": {
+          "model": "scripted",
+          "private": true,
+          "vendor": "test"
+        }
+      },
+      "source": "scripted"
+    },
+    "agents": [
+      {
+        "agent": "primary_analyst",
+        "attempts": 1,
+        "ok": true,
+        "output_sha256": "959e5ee62af1ff4ddc2496868043994415b2e0e38fe9cc6b382fdb514b390a17",
+        "prompt_sha256": "393e4e979cd77f55952a01f0de609c0da88f69ec984236f2622ce3aed6339b3b",
+        "prompt_version": "analyst-v1",
+        "provider": "scripted-analyst",
+        "transient_retries": 0
+      },
+      {
+        "agent": "independent_challenger",
+        "attempts": 1,
+        "ok": true,
+        "output_sha256": "ea6202437141c8a18bfd15af7eee7a8696ab067ddc1b090086796abfffb98576",
+        "prompt_sha256": "8b41e2adfc003e105068ffaef61bf18f1fb632343c8762de6fb6360bf030854b",
+        "prompt_version": "challenger-view-v1",
+        "provider": "scripted-challenger",
+        "transient_retries": 0
+      },
+      {
+        "agent": "independent_challenger_review",
+        "attempts": 1,
+        "ok": true,
+        "output_sha256": "965500c83813d2804fd5e0a20b9884c33f5096062f7f08781f8a6d62ed1eff98",
+        "prompt_sha256": "ac3b184f50240d4b9261406854416b7ca86d5cd71569e856f07606267089a448",
+        "prompt_version": "challenger-review-v1",
+        "provider": "scripted-challenger",
+        "transient_retries": 0
+      },
+      {
+        "agent": "evidence_verifier",
+        "attempts": 1,
+        "ok": true,
+        "output_sha256": "a449a4971528224edb80cff276b35637d83eea342ba2180bff32f367ba52547f",
+        "prompt_sha256": "9694cb60d484409ef95a14ca9b7c64663636b769ca7a9c7f8f5ee4526b706452",
+        "prompt_version": "verifier-v1",
+        "provider": "scripted-verifier",
+        "transient_retries": 0
+      }
+    ],
+    "challenger_view_sha256": "ea6202437141c8a18bfd15af7eee7a8696ab067ddc1b090086796abfffb98576",
+    "checks": [
+      {
+        "category": "policy",
+        "detail": "",
+        "name": "read_only_sql",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "policy",
+        "detail": "",
+        "name": "allowed_functions",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "permission",
+        "detail": "",
+        "name": "authorized_tables",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "permission",
+        "detail": "",
+        "name": "authorized_columns",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "policy",
+        "detail": "",
+        "name": "joins",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "policy",
+        "detail": "LIMIT 1",
+        "name": "query_bounds",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "semantic",
+        "detail": "revenue: the approved expression is not in the query (SUM(orders.total - orders.discount))",
+        "name": "contract_expression",
+        "severity": "review",
+        "status": "failed"
+      },
+      {
+        "category": "semantic",
+        "detail": "",
+        "name": "contract_filters",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "semantic",
+        "detail": "",
+        "name": "contract_dimensions",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "semantic",
+        "detail": "",
+        "name": "tautologies",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "semantic",
+        "detail": "no metric to check",
+        "name": "grain",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "execution",
+        "detail": "1 rows",
+        "name": "execution_ok",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "execution",
+        "detail": "",
+        "name": "non_empty_result",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "agent",
+        "detail": "",
+        "name": "analyst_plan",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "agent",
+        "detail": "",
+        "name": "approved_metrics",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "agent",
+        "detail": "",
+        "name": "challenger_view",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "agent",
+        "detail": "",
+        "name": "challenger_review",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "agent",
+        "detail": "",
+        "name": "verifier_supported",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "evidence",
+        "detail": "",
+        "name": "numbers_grounded",
+        "severity": "review",
+        "status": "passed"
+      },
+      {
+        "category": "evidence",
+        "detail": "says supported although these failed: contract_expression",
+        "name": "verifier_consistent",
+        "severity": "review",
+        "status": "failed"
+      },
+      {
+        "category": "agent",
+        "detail": "all three agents use scripted; independence is not required by policy",
+        "name": "agent_independence",
+        "severity": "review",
+        "status": "skipped"
+      }
+    ],
+    "contracts": [
+      {
+        "metric_id": "active_customers",
+        "sha256": "64aae63b3492433df4e30dcbecf511873510f3d774f2811db15fa040559c4cbd",
+        "version": 1
+      },
+      {
+        "metric_id": "avg_order_value",
+        "sha256": "59cbad962f9b5379fd74f9e05e5b633fe9d64de572ea6501d1c61793086cdd58",
+        "version": 1
+      },
+      {
+        "metric_id": "order_count",
+        "sha256": "a04f7bfd0c6563604841cc7e9de6f30925f71296c196c77628c1c40c3ffce6a1",
+        "version": 1
+      },
+      {
+        "metric_id": "refund_rate",
+        "sha256": "2df4aa0dd0df8f6cd95a894c5f3b8ee30e1d777a662fa0031e4105b367acaf2d",
+        "version": 1
+      },
+      {
+        "metric_id": "revenue",
+        "sha256": "0ebcda2fb2339f2a76de45dfd75d366839198c4f8417ec80b9a0d8c125c32e67",
+        "version": 1
+      }
+    ],
+    "database_id": "demo_shop",
+    "decision": "REVIEW",
+    "dialect": "sqlite",
+    "evaluation": {
+      "question_id": "n06",
+      "suite": "demo_shop_v1"
+    },
+    "policy_sha256": "f352377c1c8b050a03ba6879efac8edb2d3d3b2698f4360cd3a641783c07f087",
+    "question_sha256": "f09fa3731c7bdd9b4734dc9df5d2c9e82a69f8b36d1a3d1d904176ddeeba333f",
+    "reasons": [
+      "contract_expression: revenue: the approved expression is not in the query (SUM(orders.total - orders.discount))",
+      "verifier_consistent: says supported although these failed: contract_expression"
+    ],
+    "receipt_version": 1,
+    "requester": {
+      "org_id": "org_688643b338",
+      "user_id": "u_4fa91af267"
+    },
+    "result": {
+      "columns": [
+        "city"
+      ],
+      "row_count": 1,
+      "rows_sha256": "e15bc30dacd00788a07850c23a99c2bbf333cd91edf69825390f4ca3358499ee",
+      "status": "ok",
+      "truncated": false
+    },
+    "rules_version": "trust-v1",
+    "schema_sha256": "1be1b3fd552790476f7f52a62bf33c1333992deaf3be456dfdf5df08ff95757f",
+    "sql_sha256": "486563e43544eb6e9877cc9e1fb9f2ca09bfa6fb81ab1e713dfedfc9153d54a4"
+  },
+  "created_at": "2026-12-09T16:28:43+00:00",
+  "payload_sha256": "65266656a08551c6f7fdc156aca98c8064904642c71fb076543bf3b8cfd117cf",
+  "approval_status": "pending",
+  "approved_by": null,
+  "approved_at": null,
+  "approval_note": null
+}
