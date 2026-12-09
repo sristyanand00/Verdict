@@ -197,12 +197,19 @@ def _sqlite_0004_sso(con: sqlite3.Connection) -> None:
     sqlite_0004_sso(con)
 
 
+def _sqlite_0005_documents(con: sqlite3.Connection) -> None:
+    from verdict.store.documents import sqlite_0005_documents
+
+    sqlite_0005_documents(con)
+
+
 #: (version, name, step). Keep the versions in step with the PostgreSQL files.
 SQLITE_MIGRATIONS: list[tuple[str, str, Callable[[sqlite3.Connection], None]]] = [
     ("0001", "baseline", _sqlite_0001_baseline),
     ("0002", "enterprise", _sqlite_0002_enterprise),
     ("0003", "audit_purge", _sqlite_0003_audit_purge),
     ("0004", "sso", _sqlite_0004_sso),
+    ("0005", "documents", _sqlite_0005_documents),
 ]
 
 
