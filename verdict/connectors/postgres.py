@@ -20,6 +20,7 @@ import time
 import sqlglot
 
 from verdict.engine.sqltext import SQL_PARSE_ERRORS
+from verdict.redact import redact
 from verdict.verifier.execute import MAX_ROWS
 from verdict.verifier.safety import read_only_problem
 from verdict.verifier.types import ExecutionResult, Status
@@ -47,8 +48,12 @@ class PostgresConnector:
 
     engine = "postgres"
 
-    def __init__(self, dsn: str | None = None):
+    def __init__(self, dsn: str | None = None, dialect: str = "sqlite"):
+        """``dialect``: the SQL dialect of the queries. "sqlite" (the provider's legacy
+        database) translates to PostgreSQL first; "postgres" (a tenant connection, where
+        the agents and the trust engine work in PostgreSQL) runs the query as validated."""
         self.dsn = dsn or os.environ.get("VERDICT_POSTGRES_DSN", "")
+        self.dialect = dialect
 
     def execute(self, sql: str, timeout_s: float = 5.0) -> ExecutionResult:
         start = time.perf_counter()
@@ -59,10 +64,10 @@ class PostgresConnector:
         def blocked(why: str) -> ExecutionResult:
             return ExecutionResult(status="blocked", error=f"rejected by read-only filter: {why}", elapsed_ms=ms())
 
-        problem = read_only_problem(sql, read="sqlite")
+        problem = read_only_problem(sql, read=self.dialect)
         if problem:
             return blocked(problem)
-        pg_sql = _transpile_to_postgres(sql)
+        pg_sql = sql if self.dialect == "postgres" else _transpile_to_postgres(sql)
         if pg_sql is None:
             return blocked("the query could not be translated to PostgreSQL")
         problem = read_only_problem(pg_sql, read="postgres")
@@ -99,7 +104,8 @@ class PostgresConnector:
             denied = "read-only" in msg.lower() or "permission denied" in msg.lower()
             timed = "statement timeout" in msg.lower() or "canceling statement" in msg.lower()
             status: Status = "blocked" if denied else ("timeout" if timed else "error")
-            return ExecutionResult(status=status, error=f"{type(e).__name__}: {msg}", elapsed_ms=ms())
+            # a connection error can quote the DSN: credentials removed before it goes anywhere
+            return ExecutionResult(status=status, error=redact(f"{type(e).__name__}: {msg}")[:500], elapsed_ms=ms())
 
     def describe_schema(self, sample_rows: int = 0) -> str:
         res = self.execute(

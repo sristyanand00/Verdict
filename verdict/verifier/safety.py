@@ -110,7 +110,21 @@ _BLOCKED_FUNCTIONS = frozenset({
     "sqlite_scan", "sqlite_attach", "postgres_scan", "postgres_attach", "mysql_scan", "getenv",
     # SQLite extensions (the SQLite path is guarded by the authorizer as well)
     "load_extension", "readfile", "writefile", "edit", "fts3_tokenizer",
+    # More Postgres: whole-table dumps, snapshots, statistics resets, dblink cursors
+    "table_to_xml", "table_to_xml_and_xmlschema", "schema_to_xml", "database_to_xml",
+    "pg_export_snapshot", "pg_stat_reset", "pg_stat_reset_shared", "dblink_open", "dblink_fetch",
+    "dblink_get_result", "dblink_close", "dblink_disconnect",
+    # Snowflake: re-reading other queries' results, external access
+    "result_scan", "external_function",
+    # BigQuery: queries on other systems
+    "external_query",
+    # Databricks: secrets, files, network, JVM reflection
+    "secret", "read_files", "http_request", "java_method", "reflect", "try_reflect",
 })
+
+#: Function-name prefixes refused on any engine (Snowflake's SYSTEM$ functions can change state
+#: or reveal account details; ML.* in BigQuery runs models over data).
+_BLOCKED_PREFIXES = ("system$", "ml.")
 
 
 def _function_names(tree: exp.Expr) -> set[str]:
@@ -147,7 +161,10 @@ def read_only_problem(sql: str, read: str = "sqlite") -> str | None:
         return "the query contains a write, DDL or transaction command"
     if any(sel.args.get("into") is not None for sel in tree.find_all(exp.Select)):
         return "SELECT INTO writes a table"
-    blocked = sorted(_function_names(tree) & _BLOCKED_FUNCTIONS)
+    if tree.find(exp.Lock) is not None:
+        return "row locks (FOR UPDATE / FOR SHARE) are not allowed"
+    names = _function_names(tree)
+    blocked = sorted((names & _BLOCKED_FUNCTIONS) | {n for n in names if n.startswith(_BLOCKED_PREFIXES)})
     if blocked:
         return f"function not allowed: {', '.join(blocked)}"
     return None
