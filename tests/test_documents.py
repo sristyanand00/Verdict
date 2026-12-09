@@ -218,6 +218,9 @@ def test_bad_uploads_are_refused(docs_env):
     upload_doc(client, "long.pdf", make_pdf(["p"] * 6), status=413)
     upload_doc(client, "x.md", HANDBOOK, roles=["finance"], status=400)          # not an org role
     upload_doc(client, "x.md", HANDBOOK, users=["u_somebody_else"], status=400)  # not a member
+    upload_doc(client, "x.md", HANDBOOK, users=[f"u_{i}" for i in range(201)], status=400)  # too many
+    upload_doc(client, "x.md", HANDBOOK, roles=["owner"] * 6, status=202)       # duplicates are one role
+    client.delete(f"/api/knowledge/documents/{list_docs(client)['x']['id']}")
     assert list_docs(client) == {}
 
 

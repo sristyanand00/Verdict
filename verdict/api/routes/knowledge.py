@@ -28,7 +28,7 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from verdict.api.audit_log import audit
 from verdict.api.auth import admin_user, current_user, require
@@ -134,8 +134,12 @@ def upload_document(
     name = (title or "").strip() or filename.rsplit(".", 1)[0]
     if not name or len(name) > 200:
         raise HTTPException(400, "The title must be 1 to 200 characters.")
-    roles, users = _check_acl(s, org, DocumentAcl(allowed_roles=_csv(allowed_roles),
-                                                    allowed_user_ids=_csv(allowed_user_ids)))
+    try:
+        acl = DocumentAcl(allowed_roles=sorted(set(_csv(allowed_roles))),
+                          allowed_user_ids=sorted(set(_csv(allowed_user_ids))))
+    except ValidationError:
+        raise HTTPException(400, "Too many roles or users in the access list.") from None
+    roles, users = _check_acl(s, org, acl)
     buf = bytearray()
     while True:
         part = file.file.read(256 * 1024)
