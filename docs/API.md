@@ -473,6 +473,21 @@ POST /v1/verify
 
 The response never holds the query's rows: failed invariant and execution details are summarized ("the result breaks this approved invariant"); the org's receipt keeps the full detail.
 
+### Python client
+
+[`clients/python/`](../clients/python/README.md) is a typed client for this endpoint (`verdict-client`, depends only on `httpx` and `pydantic`), with sync and async variants. It also covers `POST /api/ask`, `GET /api/asks/{id}`, `GET /api/receipts/{id}` and `GET /api/databases`.
+
+```python
+from verdict_client import VerdictClient
+
+client = VerdictClient("http://localhost:8000", api_key=os.environ["VERDICT_API_KEY"])
+v = client.verify(question="How many orders are there?", sql="SELECT COUNT(*) AS n FROM orders",
+                  database_id="demo_shop", mode="deterministic")
+v.decision, v.checks, v.receipt_id
+```
+
+Field names are the ones above. Each error status has its own exception (`AuthError` for 401/403, `NotFound`, `Conflict`, `ValidationError` for 422, `RateLimited`, `ServerError` for 5xx); only 429 and 503 are retried, honouring `Retry-After`. The key never appears in logs, exception messages or `repr`.
+
 ## Organization: members, API keys, data policies
 
 | Method and path | Who | Body | Returns |
