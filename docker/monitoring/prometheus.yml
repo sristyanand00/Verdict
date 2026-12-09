@@ -1,0 +1,44 @@
+# Prometheus for Verdict (docker-compose.monitoring.yml starts it).
+#
+# Scrapes the API's /metrics (names in verdict/api/observability.py) and probes /ready through
+# the blackbox exporter. When the API has VERDICT_METRICS_TOKEN, the compose file writes the
+# same token to /prometheus/metrics_token and it is sent as a bearer token (empty: no token).
+#
+# Outside compose: change the targets (verdict:8000) to your API's address, one entry per
+# replica (or use your platform's service discovery), and keep the job names: the alert
+# rules and the dashboard select on them.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 30s
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+# alerting:                     # point at your Alertmanager to get notified (not included here)
+#   alertmanagers:
+#     - static_configs:
+#         - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: verdict
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /prometheus/metrics_token
+    static_configs:
+      - targets: ["verdict:8000"]
+
+  # /ready: database up, migrations applied, a model configured, connection secrets readable.
+  - job_name: verdict-ready
+    metrics_path: /probe
+    params:
+      module: [ready]
+    static_configs:
+      - targets: ["http://verdict:8000/ready"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115

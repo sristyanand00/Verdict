@@ -19,13 +19,16 @@ agent's output is never guessed or repaired.
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import inspect
 import json
 import re
+import socket
 import threading
 import time
 import urllib.parse
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Generic, Literal, Protocol, TypeVar
@@ -183,12 +186,13 @@ class ChatProvider:
             headers=self._headers(), method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310  (http/https only)
-                data = json.loads(resp.read().decode("utf-8"))
+            data = json.loads(_fetch(req, timeout, cancel_event).decode("utf-8"))
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:300]
             raise LLMError(f"{self.name}: HTTP {e.code}: {detail}") from None
         except (OSError, ValueError, http.client.HTTPException) as e:
+            if cancel_event is not None and cancel_event.is_set():
+                raise LLMError(f"{self.name}: cancelled") from None     # aborted mid-request
             # connection refused, timed out, a reply that is not JSON
             raise LLMError(f"{self.name}: {type(e).__name__}: {e}") from None
         # The answer may have arrived after the caller gave up: do not hand it back.
@@ -203,6 +207,68 @@ class ChatProvider:
         if not isinstance(text, str) or not text.strip():
             raise LLMError(f"{self.name} gave no reply")
         return text
+
+
+#: How often a request in flight checks its cancel event, in seconds.
+_CANCEL_POLL_S = 0.05
+
+
+def _fetch(req: urllib.request.Request, timeout: float, cancel_event: threading.Event | None) -> bytes:
+    """The response body of ``req``; with ``cancel_event``, abortable while it waits.
+
+    The request runs in a helper thread and this call returns (``ConnectionAbortedError``)
+    within ``_CANCEL_POLL_S`` of the cancel. The request's socket is shut down, so the
+    server sees the client leave (OpenAI-compatible servers then stop generating) and,
+    on Linux and macOS, the helper's blocked read ends at once; elsewhere it ends at the
+    socket timeout, which the deadline bounds. Proxies and TLS work as with ``urlopen``:
+    only the connection classes are wrapped, to keep a handle on the socket."""
+    if cancel_event is None:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310  (http/https: checked by the caller)
+            return resp.read()
+    conns: list[http.client.HTTPConnection] = []
+
+    def tracked(cls):
+        def make(host, **kw):
+            conn = cls(host, **kw)
+            conns.append(conn)
+            return conn
+        return make
+
+    class _HTTP(urllib.request.HTTPHandler):
+        def http_open(self, r):
+            return self.do_open(tracked(http.client.HTTPConnection), r)
+
+    class _HTTPS(urllib.request.HTTPSHandler):
+        def https_open(self, r):
+            kw: dict[str, Any] = {"context": getattr(self, "_context", None)}
+            if hasattr(self, "_check_hostname"):          # Python < 3.12
+                kw["check_hostname"] = self._check_hostname
+            return self.do_open(tracked(http.client.HTTPSConnection), r, **kw)
+
+    out: dict[str, Any] = {}
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            with urllib.request.build_opener(_HTTP, _HTTPS).open(req, timeout=timeout) as resp:
+                out["body"] = resp.read()
+        except BaseException as e:  # noqa: BLE001  (handed to the caller below)
+            out["error"] = e
+        finally:
+            done.set()
+
+    threading.Thread(target=run, daemon=True, name="chat-request").start()
+    while not done.wait(_CANCEL_POLL_S):
+        if cancel_event.is_set():
+            for c in conns:
+                sock = getattr(c, "sock", None)
+                if sock is not None:
+                    with contextlib.suppress(OSError):
+                        sock.shutdown(socket.SHUT_RDWR)
+            raise ConnectionAbortedError("cancelled")
+    if "error" in out:
+        raise out["error"]
+    return out["body"]
 
 
 #: Provider failures worth one more try: rate limits, server errors, timeouts, dropped connections.

@@ -10,12 +10,20 @@ plan, a clarifying question, a query that failed while running, or a server
 failure (model unreachable, timeout, crash) is not charged, and an unanswered
 response is never cached.
 
+Cancellation: each ask has one cancel event. It is set when the outer deadline
+(``ask_timeout_s``) passes, and on /api/ask/stream when the client disconnects.
+It reaches every agent call through ``run_trust`` -> ``run_pipeline``, so agent
+calls in flight stop instead of running on to their own deadlines. A cancelled
+ask is not charged, not cached and not saved; it gets an ``ask.cancelled`` audit
+event ("cancelled by client" or "deadline passed").
+
 Every ask belongs to the user who asked it. Other users get 404, not 403, so
 ask ids do not leak. The provider (admin) sees all.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import hashlib
 import json
@@ -31,13 +39,16 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from verdict.agents.budget import ask_budget
-from verdict.agents.roster import RosterError
+from verdict.agents.pipeline import Cancelled
+from verdict.agents.roster import ROLES, RosterError
+from verdict.api.audit_log import audit
 from verdict.api.auth import current_user, is_admin, require
 from verdict.api.deps import get_database, state, tested_trust
+from verdict.api.observability import record_cancelled_ask
 from verdict.api.present import trust_ask_response
 from verdict.api.routes.review import approve_with_sql
 from verdict.api.schemas import AskRequest, ChooseRequest, FlagRequest
-from verdict.api.trustflow import alternative_options, run_trust
+from verdict.api.trustflow import alternative_options, roster_for, run_trust
 from verdict.engine.knowledge import normalize
 from verdict.engine.llm import LLMError
 from verdict.rbac import ASK, org_role
@@ -321,6 +332,30 @@ CLARIFICATION = "The analyst asked a clarifying question. You were not charged."
 NO_USAGE = {"model_ms": 0, "prompt_tokens": 0, "completion_tokens": 0}
 
 
+#: How often the stream checks whether its client is still there, in seconds.
+DISCONNECT_POLL_S = 0.1
+#: Audit reasons of a cancelled ask.
+BY_CLIENT = "cancelled by client"
+BY_DEADLINE = "deadline passed"
+
+
+def record_cancelled(s, user: dict, db_id: str, model_id: str, reason: str, start: float,
+                     calls: list | None = None) -> None:
+    """A cancelled ask: counted, logged as a run (outcome "cancelled"), and audited. Not charged,
+    not cached, not saved as an ask. ``calls``: the agent calls made before it stopped."""
+    record_cancelled_ask("client" if reason == BY_CLIENT else "deadline")
+    try:
+        s.store.log_run(kind="ask", user_id=user["id"], database_id=db_id, model=model_id, outcome="cancelled",
+                        total_ms=int((time.perf_counter() - start) * 1000))
+    except Exception:
+        log.exception("could not write the usage log")
+    audit(s.store, user, "ask.cancelled", None, {          # audit detail keys are an allowlist
+        "reason": reason, "database_id": db_id, "status": "not charged",
+        "agents": [{"agent": c.agent, "ok": c.ok, "ms": round((c.finished_at - c.started_at) * 1000)}
+                   for c in (calls or [])],
+    })
+
+
 def outcome_of(e: HTTPException) -> str:
     if e.status_code == 504:
         return "timeout"
@@ -439,8 +474,10 @@ def _run_fresh(
     try:
         return future.result(timeout=s.ask_timeout_s)
     except FutureTimeout:
-        cancel_event.set()
+        cancel_event.set()          # every agent call in flight stops (run_pipeline's cancel)
         log.warning("ask stopped after %.0f s", s.ask_timeout_s)
+        if user is not None:
+            record_cancelled(s, user, db.id, model.id, BY_DEADLINE, start)
         raise HTTPException(504, TOO_SLOW) from None
 
 
@@ -461,7 +498,16 @@ def _pipeline(
         raise RuntimeError("an ask needs the asking user (for the org, the policy and the receipt)")
     stage = on_stage or (lambda *_: None)
     try:
-        s.writer_factory(model)              # fail fast: the model must be reachable
+        # Which model plays each role (the org's profile, the deployment, else the request).
+        roster = roster_for(s, user, model, m2)
+    except RosterError as e:
+        # The agent configuration breaks the org's policy: refused, never run on a weaker setup.
+        raise HTTPException(409, f"Agent configuration refused: {e}. You were not charged.") from None
+    try:
+        # Fail fast: the models the roster uses must be reachable (not the requested model,
+        # which a profile or the deployment roster may not use at all).
+        for m in {id(roster.model(r)): roster.model(r) for r in ROLES}.values():
+            s.writer_factory(m)
     except LLMError:
         log.exception("model not available")
         raise HTTPException(503, MODEL_DOWN) from None
@@ -478,7 +524,9 @@ def _pipeline(
     stage("generating", "The analyst plans the query; the challenger reads the question on its own")
     try:
         run = run_trust(s, user, db, question, model, second=m2, ask_id=ask_id, wrap=wrap,
-                        conversation=conversation_context, budget=budget)
+                        conversation=conversation_context, budget=budget, cancel=cancel_event, roster=roster)
+    except Cancelled:
+        raise                                # the caller decides: client gone or deadline passed
     except LLMError:
         log.exception("model not reachable")
         raise HTTPException(503, MODEL_DOWN) from None
@@ -553,95 +601,113 @@ def ask(body: AskRequest, request: Request, user: Asker) -> dict:
 
 @router.post("/ask/stream")
 def ask_stream(body: AskRequest, request: Request, user: Asker) -> StreamingResponse:
-    """Stream real-time Ask stages as Server-Sent Events (stage, done, error)."""
+    """Stream real-time Ask stages as Server-Sent Events (stage, done, error).
+
+    The ask runs in its own thread (``_stream_ask``), which charges, caches, saves and
+    releases credits by itself, whatever happens to the connection. The response only
+    relays its events and watches the client: when the client disconnects (Starlette's
+    ``request.is_disconnected``, or the response task being cancelled), the ask's cancel
+    event is set, the agents stop, and nothing is charged or cached."""
     s = state(request)
+    cancel = threading.Event()          # the ask's cancel event (agents, SQL stages)
+    client_gone = threading.Event()     # why it was cancelled: the client left (not the deadline)
+    events: queue.Queue[tuple[str, object]] = queue.Queue()
 
-    def _generate():
-        reserved_price = 0
-        stream_cancel = threading.Event()
+    async def _relay():
+        worker = threading.Thread(target=contextvars.copy_context().run,
+                                  args=(_stream_ask, s, user, body, cancel, client_gone, events.put),
+                                  daemon=True, name="ask-stream")
+        worker.start()
+        finished = False
         try:
-            check_mode(s, body.mode)
-            db, model, m2, key, reserved_price, conversation_context = _prepare_ask(
-                s, user, body.question, body.database_id, body.model, thread_id=body.thread_id
-            )
-            start = time.perf_counter()
-            cacheable = _cacheable(s, body.parent_ask_id, conversation_context, body.mode)
-            cached = s.store.cache_get(key) if cacheable else None
-            if cached is not None:
-                yield _sse_event("stage", {"stage": "cache", "detail": "Matched an earlier answer in the cache"})
-                resp = _cached_response(
-                    cached, body.question, start, body.thread_id, body.parent_ask_id
-                )
-                resp = _finalize_ask(
-                    s, user, db, model, body.question, resp, key, reserved_price,
-                    fresh_run=False, cacheable=cacheable,
-                )
-                yield _sse_event("done", resp)
-                return
-
-            events_q: queue.Queue[tuple[str, object]] = queue.Queue()
-
-            def _worker() -> None:
-                try:
-                    result = _run_fresh(
-                        s, db, model, m2, body.question, start,
-                        thread_id=body.thread_id, parent_ask_id=body.parent_ask_id,
-                        mode=body.mode, conversation_context=conversation_context,
-                        on_stage=lambda st, detail: events_q.put(
-                            ("stage", {"stage": st, "detail": detail})
-                        ),
-                        cancel_event=stream_cancel, user=user,
-                    )
-                    events_q.put(("result", result))
-                except BaseException as exc:  # noqa: BLE001  (re-raised by the stream reader)  # pragma: no cover
-                    events_q.put(("exc", exc))
-
-            threading.Thread(target=contextvars.copy_context().run, args=(_worker,), daemon=True).start()
-            fresh_run = True
             while True:
-                kind, payload = events_q.get()
-                if kind == "stage":
-                    yield _sse_event("stage", payload)
-                elif kind == "exc":
-                    if not isinstance(payload, HTTPException):
-                        raise payload  # type: ignore[misc]
-                    old = _stale_fallback(s, user, db, model, m2, body.question, payload, start,
-                                          allowed=cacheable)
-                    if old is None:
-                        raise payload
-                    yield _sse_event("stage", {"stage": "cache",
-                                               "detail": "Model unavailable; showing an earlier checked answer"})
-                    resp = _cached_response(old, body.question, start, body.thread_id,
-                                            body.parent_ask_id, stale=True)
-                    fresh_run = False
+                try:
+                    kind, payload = events.get_nowait()
+                except queue.Empty:
+                    if await request.is_disconnected():
+                        break
+                    await asyncio.sleep(DISCONNECT_POLL_S)
+                    continue
+                if kind == "end":
+                    finished = True
                     break
-                else:
-                    resp = payload  # type: ignore[assignment]
-                    break
-
-            resp = _finalize_ask(
-                s, user, db, model, body.question, resp, key, reserved_price,
-                fresh_run=fresh_run, cacheable=cacheable,
-            )
-            yield _sse_event("done", resp)
-        except HTTPException as exc:
-            yield _sse_event("error", {"status": exc.status_code, "detail": exc.detail})
-        except Exception:
-            log.exception("ask stream failed")
-            yield _sse_event(
-                "error",
-                {"status": 500, "detail": "Something went wrong on the server. You were not charged."},
-            )
+                yield _sse_event(kind, payload)
         finally:
-            stream_cancel.set()
-            if reserved_price:
-                s.release_credits(user["id"], reserved_price)
+            # Reached without "end": the client disconnected, or the response was cancelled
+            # (an ASGI server that reports a disconnect by cancelling the response task).
+            if not finished:
+                client_gone.set()
+                cancel.set()
 
     return StreamingResponse(
-        _generate(),
+        _relay(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+def _stream_ask(s, user: dict, body: AskRequest, cancel: threading.Event, client_gone: threading.Event,
+                emit: Callable[[tuple[str, object]], None]) -> None:
+    """One streamed ask, start to end, in its own thread. Emits ("stage" | "done" | "error",
+    payload) and always ("end", None) last. If the client is gone before the answer is
+    saved, the ask is cancelled: not charged, not cached, not saved, audited."""
+    reserved_price = 0
+    start = time.perf_counter()
+    try:
+        check_mode(s, body.mode)
+        db, model, m2, key, reserved_price, conversation_context = _prepare_ask(
+            s, user, body.question, body.database_id, body.model, thread_id=body.thread_id
+        )
+        cacheable = _cacheable(s, body.parent_ask_id, conversation_context, body.mode)
+        cached = s.store.cache_get(key) if cacheable else None
+        if cached is not None:
+            emit(("stage", {"stage": "cache", "detail": "Matched an earlier answer in the cache"}))
+            resp = _cached_response(cached, body.question, start, body.thread_id, body.parent_ask_id)
+            fresh_run = False
+        else:
+            try:
+                resp = _run_fresh(
+                    s, db, model, m2, body.question, start,
+                    thread_id=body.thread_id, parent_ask_id=body.parent_ask_id,
+                    mode=body.mode, conversation_context=conversation_context,
+                    on_stage=lambda st, detail: emit(("stage", {"stage": st, "detail": detail})),
+                    cancel_event=cancel, user=user,
+                )
+                fresh_run = True
+            except Cancelled as c:
+                if not client_gone.is_set():      # stopped by the deadline, not by the client
+                    raise HTTPException(504, TOO_SLOW) from None
+                record_cancelled(s, user, db.id, model.id, BY_CLIENT, start, c.calls)
+                return
+            except HTTPException as e:
+                if client_gone.is_set():
+                    record_cancelled(s, user, db.id, model.id, BY_CLIENT, start)
+                    return
+                old = _stale_fallback(s, user, db, model, m2, body.question, e, start, allowed=cacheable)
+                if old is None:
+                    raise
+                emit(("stage", {"stage": "cache", "detail": "Model unavailable; showing an earlier checked answer"}))
+                resp = _cached_response(old, body.question, start, body.thread_id, body.parent_ask_id, stale=True)
+                fresh_run = False
+        if client_gone.is_set():
+            # Nobody is there to receive it: not charged, not cached, not saved.
+            record_cancelled(s, user, db.id, model.id, BY_CLIENT, start)
+            return
+        resp = _finalize_ask(
+            s, user, db, model, body.question, resp, key, reserved_price,
+            fresh_run=fresh_run, cacheable=cacheable,
+        )
+        emit(("done", resp))
+    except HTTPException as exc:
+        emit(("error", {"status": exc.status_code, "detail": exc.detail}))
+    except Exception:
+        log.exception("ask stream failed")
+        emit(("error", {"status": 500, "detail": "Something went wrong on the server. You were not charged."}))
+    finally:
+        cancel.set()                      # nothing still running for this ask
+        if reserved_price:
+            s.release_credits(user["id"], reserved_price)
+        emit(("end", None))
 
 
 @router.get("/threads")

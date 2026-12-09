@@ -1,0 +1,105 @@
+# Recording rules and alerts for Verdict. Metric names: verdict/api/observability.py
+# (tests/test_monitoring.py fails if a name used here does not exist there).
+#
+# Severity: "page" wakes someone; "ticket" can wait for working hours.
+groups:
+  - name: verdict-recording
+    rules:
+      # The ask budget, in seconds. Keep equal to VERDICT_ASK_TIMEOUT_S (default 180).
+      - record: verdict:ask_budget_seconds
+        expr: vector(180)
+      - record: verdict:http_error_ratio:rate5m
+        expr: |
+          sum(rate(verdict_http_requests_total{status="5xx"}[5m]))
+            / clamp_min(sum(rate(verdict_http_requests_total[5m])), 1e-9)
+      - record: verdict:ask_latency_seconds:p95_10m
+        expr: |
+          histogram_quantile(0.95, sum by (le) (
+            rate(verdict_http_request_duration_seconds_bucket{route=~"/api/ask|/api/ask/stream|/v1/verify"}[10m])))
+      - record: verdict:review_ratio:rate1h
+        expr: |
+          sum(rate(verdict_trust_decisions_total{decision="REVIEW"}[1h]))
+            / clamp_min(sum(rate(verdict_trust_decisions_total[1h])), 1e-9)
+      - record: verdict:review_ratio:rate7d
+        expr: |
+          sum(rate(verdict_trust_decisions_total{decision="REVIEW"}[7d]))
+            / clamp_min(sum(rate(verdict_trust_decisions_total[7d])), 1e-9)
+      - record: verdict:agent_error_ratio:rate10m
+        expr: |
+          sum by (agent) (rate(verdict_agent_calls_total{outcome=~"error|timeout"}[10m]))
+            / clamp_min(sum by (agent) (rate(verdict_agent_calls_total[10m])), 1e-9)
+
+  - name: verdict-alerts
+    rules:
+      - alert: VerdictHighErrorRate
+        expr: |
+          verdict:http_error_ratio:rate5m > 0.05
+            and sum(rate(verdict_http_requests_total[5m])) > 0.05
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: "More than 5% of requests fail with 5xx"
+          description: "{{ $value | humanizePercentage }} of requests answered 5xx over 5 minutes. Check the API logs (by request id) and /ready."
+
+      - alert: VerdictAskLatencyOverBudget
+        # p95 at 90% of the budget: one ask in twenty is close to being stopped as too slow.
+        expr: verdict:ask_latency_seconds:p95_10m > scalar(verdict:ask_budget_seconds) * 0.9
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "p95 ask latency is near or over the ask budget"
+          description: "p95 of /api/ask, /api/ask/stream and /v1/verify is {{ $value | humanizeDuration }}. Look at agent time per role (dashboard) and model-server health."
+
+      - alert: VerdictReviewRateSpike
+        # Twice the 7-day share of REVIEW decisions, at least 10 points higher, on real volume:
+        # a model, prompt, contract or data change is sending answers to people.
+        expr: |
+          verdict:review_ratio:rate1h > 2 * verdict:review_ratio:rate7d
+            and (verdict:review_ratio:rate1h - verdict:review_ratio:rate7d) > 0.10
+            and sum(increase(verdict_trust_decisions_total[1h])) >= 20
+        for: 15m
+        labels: {severity: ticket}
+        annotations:
+          summary: "The REVIEW rate spiked against its 7-day baseline"
+          description: "{{ $value | humanizePercentage }} of decisions in the last hour were REVIEW. Check recent profile activations, contract approvals and agent errors."
+
+      - alert: VerdictNotReady
+        expr: probe_success{job="verdict-ready"} == 0
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "/ready is failing"
+          description: "{{ $labels.instance }} is not ready (database down, migration pending, no model, or connection secrets unreadable). curl it to see which check is false."
+
+      - alert: VerdictDown
+        expr: up{job="verdict"} == 0
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "Prometheus cannot scrape /metrics"
+          description: "{{ $labels.instance }} does not answer /metrics (down, or VERDICT_METRICS_TOKEN does not match)."
+
+      - alert: VerdictAgentErrorRate
+        expr: |
+          verdict:agent_error_ratio:rate10m > 0.20
+            and sum by (agent) (increase(verdict_agent_calls_total[10m])) >= 5
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Agent {{ $labels.agent }} fails or times out on more than 20% of calls"
+          description: "{{ $value | humanizePercentage }} of {{ $labels.agent }} calls failed over 10 minutes. Its answers go to REVIEW, not ALLOW, but people get more work. Check that role's model server."
+
+      - alert: VerdictAuditWriteFailures
+        expr: increase(verdict_audit_write_failures_total[10m]) > 0
+        labels: {severity: page}
+        annotations:
+          summary: "Audit events could not be written"
+          description: "{{ $value }} audit event(s) were lost in 10 minutes. The actions went ahead; the audit trail has a gap. Check the app database."
+
+      - alert: VerdictDbPoolWaiting
+        expr: max(verdict_db_pool_requests_waiting) > 0
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Requests are waiting for an app-database connection"
+          description: "The PostgreSQL pool is exhausted. Raise VERDICT_APP_DB_POOL_MAX (within the server's max_connections) or add replicas."

@@ -454,7 +454,7 @@ def test_a_timed_out_agent_call_is_cancelled_not_left_running(tiny):
     provider = None
 
     def slow(prompt):
-        event = provider.cancel_events[-1]
+        event = provider.cancel_events[provider.prompts.index(prompt)]   # this call's own event
         if event is not None and event.wait(5):      # returns as soon as the pipeline cancels
             stopped.set()
         return view()

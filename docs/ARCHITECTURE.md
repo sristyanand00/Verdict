@@ -201,16 +201,44 @@ key. Use for regulated customers or when model endpoints must stay in the custom
 ## 8. Operations
 
 `/health` (liveness), `/ready` (database, migrations, models, secrets), `/metrics` (requests,
-latency, trust decisions, agent calls and time per agent, database queries per engine, pool,
-audit failures), `X-Request-ID` on every response and in JSON logs. Migrations: `verdict-migrate`
-as the table owner; the API refuses to start with pending migrations when `VERDICT_APP_DB_MIGRATE=off`.
-The server refuses to start with an inconsistent agent configuration.
+latency up to 300 s, trust decisions, agent calls and time per agent, cancelled asks, database
+queries per engine, pool, audit failures), `X-Request-ID` on every response and in JSON logs.
+Migrations: `verdict-migrate` as the table owner; the API refuses to start with pending migrations
+when `VERDICT_APP_DB_MIGRATE=off`. The server refuses to start with an inconsistent agent
+configuration. Runbook: [OPERATIONS.md](OPERATIONS.md).
 
-**Backup and recovery.** Back up the app database (`pg_dump -Fc verdict`) and, separately and
+**Cancellation.** Each ask has one cancel event (`routes/ask.py`), set when the outer deadline
+(`VERDICT_ASK_TIMEOUT_S`) passes or, on `/api/ask/stream`, when the client disconnects (the stream
+runs the ask in its own thread and polls `request.is_disconnected`; an ASGI server that cancels the
+response task sets it too). `run_trust` passes it to `run_pipeline`, where `_bounded` checks it every
+50 ms next to the call's own deadline: the agent calls in flight have their cancel events set (the
+OpenAI-compatible provider abandons the request and shuts its socket), and no later stage (review,
+SQL run, verifier) starts. A cancelled run raises `Cancelled` before any receipt is written; the ask
+is not charged, cached or saved, and is audited as `ask.cancelled` ("cancelled by client" or
+"deadline passed"). `/api/ask` resolves the roster first (profile, deployment, request) and then
+checks that the models the roster uses are reachable, so a down *requested* model no longer refuses
+an org whose roster does not use it.
+
+**Monitoring.** `docker-compose.monitoring.yml` adds Prometheus (scraping `/metrics`, probing
+`/ready` through a blackbox exporter), alert rules (`docker/monitoring/rules/verdict.yml`: 5xx rate,
+p95 ask latency against the budget, REVIEW-rate spike against the 7-day baseline, `/ready` failing,
+`/metrics` down, agent error rate per role, audit write failures, pool waits) and a Grafana
+dashboard (`docker/monitoring/grafana/dashboards/verdict-overview.json`). `tests/test_monitoring.py`
+fails if a rule or panel names a metric that does not exist.
+
+**Backup and recovery.** Back up the app database (`pg_dump -Fc`, as the superuser or a `BYPASSRLS`
+backup role: forced row-level security stops even the table owner from dumping) and, separately and
 securely, `VERDICT_SECRET_KEY` (and old keys): without the key, stored connection settings cannot be
 decrypted and connections must be re-entered. Restore: `pg_restore` into an empty database as the
 owner, run `verdict-migrate`, start the API. Receipts and audit events restore as written (their
-triggers prevent edits). Test a restore before a pilot.
+triggers prevent edits). `scripts/restore_check.sh` restores a dump into a scratch database and
+checks row counts against the source, receipt hashes, that every connection decrypts with the
+configured key, and `/ready`; run on 2026-12-09 against PostgreSQL 16 + pgvector (passed; see
+OPERATIONS.md section 5).
+
+**Regression gate.** Every pull request runs the DemoShop exam offline with the scripted agents and
+the mutation suite (`python -m verdict.eval.regression_gate`, CI job `regression-gate`); any false
+ALLOW, any security violation, or mutation detection below 100% fails it.
 
 ## 9. Testing and evaluation
 
@@ -251,6 +279,7 @@ tuned on `dev` only. Rules and the review checklist: `verdict/eval/questions/REA
 | Three agents, independent contexts, concurrent | done | `agents/pipeline.py` |
 | Per-agent model/vendor, no silent same-model default | done (configurable; recorded; enforceable) | `agents/roster.py` |
 | Timeouts, retries, cancellation, structured errors | done | `pipeline._bounded`, `provider.RetryingProvider`, `structured` |
+| An abandoned stream or a passed ask deadline stops every agent call (not charged, not cached, audited) | done, tested with scripted slow agents and a raw ASGI disconnect (ASGI 2.3 and 2.4) and a fake model server; **not yet run against a live model server** | `routes/ask.py` `ask_stream`, `_stream_ask`, `pipeline._bounded`, `provider._fetch`, `tests/test_cancellation.py` |
 | Agents call models without the SQL engine's system prompt, at temperature 0, with per-role token limits and JSON mode | done, tested against a local fake OpenAI-compatible server; **not yet run against a live model** | `provider.ChatProvider`, `roster.agent_provider` |
 | Ask time budget by stage, unused time flowing to later stages | done | `agents/budget.py` |
 | Credits charged only for an answer (plan with SQL, not a clarification, query ran or policy-blocked); unanswered responses not cached | done (`/api/ask`, `/api/ask/stream`) | `routes/ask.py` `run_answered`, `_finalize_ask` |
@@ -269,6 +298,10 @@ tuned on `dev` only. Rules and the review checklist: `verdict/eval/questions/REA
 | SSO / OIDC | done: code flow + PKCE, ID-token verification, sub-based linking, invites, DNS-verified domains with auto-join, "require SSO"; tested against a mock IdP; **Google and Entra not yet run live**; no SCIM or SAML | `api/sso.py`, `routes/sso.py`, migration 0004, §11 |
 | Encryption at rest of the whole database | infrastructure (disk/volume encryption); credentials encrypted in-app | §5 |
 | Docker, migrations, readiness, metrics, config validation | done | `docker-compose.postgres.yml`, `migrate.py`, `readiness.py` |
+| Monitoring: Prometheus scrape config, alert rules, Grafana dashboard | done; started locally with `docker-compose.monitoring.yml` and shown with live metrics; no Alertmanager included; not yet on a managed service | `docker/monitoring/`, `docker-compose.monitoring.yml`, `tests/test_monitoring.py` |
+| Backup and restore runbook with a tested restore | done; restore tested on PostgreSQL 16 + pgvector in Docker (2026-12-09); not yet on a managed service or a large database | `docs/OPERATIONS.md`, `scripts/restore_check.sh`, `scripts/restore_reads.py` |
+| Deployment guide for managed containers (ECS + RDS + Secrets Manager + TLS at the load balancer, with Azure and GCP equivalents) | written as parameters; **not yet deployed** | `docs/DEPLOYMENT.md` |
+| CI regression gate: scripted exam (0 false ALLOW, 0 security violations) and mutation suite (100% detection) on every PR | done; passes locally (105 items, 31 mutants); not yet run on GitHub Actions (no push) | `eval/regression_gate.py`, `.github/workflows/ci.yml` |
 | Web UI: Ask, Trust Center, Contracts, Agents, Profiles, Connections, Audit Log, Performance, Organization | done (`frontend/tests/` unit/UI tests + `e2e_browser_check.py`) | `frontend/` |
 | Evidence that independence improves accuracy | **not measured yet**; the exam's ablation reports it once run live | §9 |
 | A fixed question set with an answer key, and a runner through the whole pipeline (Agent 1 included) with honest metrics | done, tested offline with scripted agents (scripted test split: 0 false ALLOW, 95.9% accuracy); **not yet run live**; questions not yet human-reviewed | `eval/questions/`, `eval/pipeline_eval.py`, `scripts/build_answer_key.py`, `results/pipeline_eval/` |
@@ -334,6 +367,17 @@ tuned on `dev` only. Rules and the review checklist: `verdict/eval/questions/REA
   reported as a tautology (t12). A live `/api/evaluations/run` of the whole split runs inside the HTTP
   request (no background job), and the run's receipts live in a temporary store: the CLI copies the
   worst cases' receipts next to its report, the API does not keep them.
+- **Cancellation limits**: the non-streaming `/api/ask` stops on its deadline only (a plain HTTP
+  client that disconnects is not detected; use `/api/ask/stream`). A SQL query already running when
+  the cancel arrives runs to its own query timeout. Model writers other than the agents'
+  OpenAI-compatible provider (Gemini, the legacy SQL writers) stop at their next check, not
+  mid-request. If the client leaves after the trust engine decided but before the answer is saved,
+  the receipt exists without an ask. On Windows the abandoned request's thread ends at its socket
+  timeout (the agent itself returns at once); on Linux and macOS at once.
+- **Operations limits**: Alertmanager and alert routing are not included; the ask-budget recording
+  rule (180 s) must be kept equal to `VERDICT_ASK_TIMEOUT_S` by hand; rate limits and credit holds
+  are per API process, so with several replicas they apply per replica (DEPLOYMENT.md, managed
+  containers). There is no bulk re-encryption command for a `VERDICT_SECRET_KEY` rotation.
 - **Python SDK** (`clients/python/`): installed from the repository only (not on PyPI). The server
   sends no `Retry-After` on 429 (rate limit) or on the 503 "busy" of `/v1/verify` and `/api/ask`,
   so the client falls back to short backoff (1 s, 2 s) that rarely outlasts a per-minute limit.
@@ -341,10 +385,6 @@ tuned on `dev` only. Rules and the review checklist: `verdict/eval/questions/REA
 - **Tenant fine-tuning pipeline** (data export with consent, training, evaluation, serving) is
   outside this codebase; profiles only reference authorized adapters.
 - **From the security review, not yet done** (each bounded, none a tenant-isolation hole):
-  - An abandoned SSE stream or an outer ask timeout does not cancel running agent threads (each
-    still stops at its own deadline); thread a cancel event from `/api/ask` into `run_pipeline`.
-  - `/api/ask` checks that the requested model can build a writer before resolving the profile's
-    roster, so an unavailable requested model can 503 an org whose profile uses other models.
   - The audit retention floor (`audit_retention.min_days`) on SQLite is in the same file the app
     writes, so it guards against mistakes, not against someone with the file; on PostgreSQL only
     the table owner can change it.

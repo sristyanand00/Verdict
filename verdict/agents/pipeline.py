@@ -26,6 +26,13 @@ at REVIEW, never lift it to ALLOW alone. Each agent call has a deadline and a
 cancel event: on timeout the call is cancelled, not left running. A failing
 agent is recorded and the pipeline goes on as far as it can.
 
+Cancellation: ``run_pipeline(..., cancel=event)`` takes the ask's own cancel
+event (set when the client goes away or the ask's outer deadline passes). Every
+agent call in flight sees it within ``CANCEL_POLL_S`` (its own cancel event is
+set, so the provider stops waiting), no later stage starts, and the result is
+marked ``cancelled``. A cancelled run is not a verdict: callers must not charge,
+cache or receipt it (verdict/api/trustflow.py raises ``Cancelled``).
+
 Time: with a ``Budget`` (verdict/agents/budget.py) each stage (1: analyst and
 challenger view, 2: review, 4: verifier) gets its share of the time still left,
 so a fast stage leaves more for the later ones. Without one, every call gets
@@ -81,6 +88,10 @@ T = TypeVar("T", bound=BaseModel)
 Executor = Callable[[str], ExecutionResult]
 
 DEFAULT_AGENT_TIMEOUT_S = 120.0
+#: How often an agent call in flight checks the ask's cancel event, in seconds.
+CANCEL_POLL_S = 0.05
+#: The error of an agent call stopped because the whole ask was cancelled.
+CANCELLED = "cancelled"
 #: Extra tries per agent call after a transient provider failure (VERDICT_AGENT_RETRIES).
 TRANSIENT_RETRIES = int(os.environ.get("VERDICT_AGENT_RETRIES", "1"))
 
@@ -133,6 +144,8 @@ class PipelineResult:
     calls: list[AgentCall] = field(default_factory=list)
     decision: TrustDecision | None = None
     dropped_contracts: list[str] = field(default_factory=list)
+    #: the ask's cancel event was set: later stages did not run, and this is not a verdict
+    cancelled: bool = False
 
     @property
     def execution(self) -> ExecutionResult | None:
@@ -214,16 +227,41 @@ def run_challenger_view(ctx: AgentContext, provider: Provider, deadline: float |
     return _ask(challenger_view_prompt(ctx), provider, ChallengerView, deadline, cancel)
 
 
-async def _bounded(fn: Callable, timeout_s: float, role: str, provider: Provider, *args: Any):
-    """Run an agent call in a thread with a deadline; on timeout, cancel it."""
+class Cancelled(Exception):
+    """The ask was cancelled (client gone, outer deadline passed) before a verdict.
+    ``calls``: the agent calls made up to then, for metrics and the audit record."""
+
+    def __init__(self, calls: Sequence[AgentCall] = ()):
+        super().__init__("the ask was cancelled")
+        self.calls = list(calls)
+
+
+async def _bounded(fn: Callable, timeout_s: float, role: str, provider: Provider, *args: Any,
+                   stop: threading.Event | None = None):
+    """Run an agent call in a thread with a deadline; on timeout, or when ``stop`` (the
+    whole ask's cancel event) is set, cancel it: its own cancel event is set, so the
+    provider stops waiting instead of running on, and the pipeline does not wait for it."""
     cancel = threading.Event()
-    deadline = time.monotonic() + timeout_s
-    try:
-        return await asyncio.wait_for(asyncio.to_thread(fn, *args, deadline, cancel), timeout_s)
-    except TimeoutError:
-        cancel.set()          # the provider stops at its next check instead of running on
-        now = time.monotonic()
-        return None, AgentCall(role, "", provider.name, "", 0, False, f"timed out after {timeout_s:g}s", now, now)
+    started = time.monotonic()
+    if stop is not None and stop.is_set():
+        return None, AgentCall(role, "", provider.name, "", 0, False, CANCELLED, started, started)
+    deadline = started + timeout_s
+    task = asyncio.ensure_future(asyncio.to_thread(fn, *args, deadline, cancel))
+    stopped = False
+    while not task.done():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        await asyncio.wait({task}, timeout=min(left, CANCEL_POLL_S) if stop is not None else left)
+        if stop is not None and stop.is_set() and not task.done():
+            stopped = True
+            break
+    if task.done():
+        return task.result()
+    cancel.set()          # the provider stops at its next check instead of running on
+    now = time.monotonic()
+    error = CANCELLED if stopped else f"timed out after {timeout_s:g}s"
+    return None, AgentCall(role, "", provider.name, "", 0, False, error, now, now)
 
 
 # -- agent evidence as checks --------------------------------------------------------------
@@ -297,6 +335,7 @@ async def run_pipeline(
     agent_timeout_s: float = DEFAULT_AGENT_TIMEOUT_S, budget: Budget | None = None,
     result_checks: Callable[[ExecutionResult, str], list[Check]] | None = None,
     extra_checks: Sequence[Check] = (),
+    cancel: threading.Event | None = None,
 ) -> PipelineResult:
     """``candidate``: verify this plan instead of asking Agent 1 (Agent 2 still reads
     the question independently, and never sees the candidate before its own
@@ -305,7 +344,8 @@ async def run_pipeline(
     ``result_checks(result, sql)``: more checks on a successful result, run before Agent 3.
     ``extra_checks``: checks decided before the run (e.g. agent independence), counted in the decision.
     ``budget``: time per stage (see verdict/agents/budget.py); without it every agent call
-    gets ``agent_timeout_s``."""
+    gets ``agent_timeout_s``.
+    ``cancel``: the ask's cancel event (see the module docstring)."""
     if ctx.trust is None:
         raise ValueError("the context has no trust inputs; build it with build_context")
     if providers is None and (use_agents or candidate is None):
@@ -318,10 +358,12 @@ async def run_pipeline(
     # 1. Agent 1 (or the candidate) and Agent 2's independent reading, at the same time.
     # (providers is set whenever candidate is None or use_agents: checked above)
     stage1_s = timeout("stage1")
-    first = (_bounded(run_analyst, stage1_s, "primary_analyst", providers.analyst, ctx, providers.analyst)
+    first = (_bounded(run_analyst, stage1_s, "primary_analyst", providers.analyst, ctx, providers.analyst,
+                      stop=cancel)
              if candidate is None and providers is not None else _no_agent())
     second = (_bounded(run_challenger_view, stage1_s, "independent_challenger", providers.challenger,
-                       ctx, providers.challenger) if use_agents and providers is not None else _no_agent())
+                       ctx, providers.challenger, stop=cancel)
+              if use_agents and providers is not None else _no_agent())
     (plan, a_call), (view, v_call) = await asyncio.gather(first, second)
     if candidate is not None:
         now = time.monotonic()
@@ -331,19 +373,23 @@ async def run_pipeline(
     res.plan, res.challenger_view = plan, view
     res.calls += [c for c in (a_call, v_call) if c is not None]
 
+    def cancelled() -> bool:
+        res.cancelled = res.cancelled or (cancel is not None and cancel.is_set())
+        return res.cancelled
+
     # 2. Freeze Agent 2's reading, then compare.
     if view is not None:
         res.challenger_view_sha256 = hashlib.sha256(view.model_dump_json().encode()).hexdigest()
-    if view is not None and plan is not None and providers is not None:
+    if view is not None and plan is not None and providers is not None and not cancelled():
         prompt = challenger_review_prompt(ctx, view, plan)
         res.challenger_review, r_call = await _bounded(
             _ask, timeout("review"), prompt.role, providers.challenger, prompt, providers.challenger,
-            ChallengerReview)
+            ChallengerReview, stop=cancel)
         res.calls.append(r_call)
 
     # 3. The trust engine: policy and semantics, then (if nothing blocked) the run and invariants.
     engine_checks: list[Check] = []
-    if plan is not None and not plan.needs_clarification:
+    if plan is not None and not plan.needs_clarification and not cancelled():
         ev = assess(plan.sql, ctx.trust, plan.metric_ids)
         try:
             ev = await asyncio.to_thread(run_assessed, ev, ctx.trust, execute)
@@ -356,16 +402,19 @@ async def run_pipeline(
 
     # 4-5. Agent 3 on the evidence, then code checks on Agent 3.
     evidence_checks: list[Check] = []
-    if use_agents and providers is not None and plan is not None and res.execution is not None:
+    if use_agents and providers is not None and plan is not None and res.execution is not None \
+            and not cancelled():
         prompt = verifier_prompt(ctx, plan, res.challenger_review, [c.as_dict() for c in engine_checks],
                                  evidence(res.execution))
         res.verifier, f_call = await _bounded(
-            _ask, timeout("verifier"), prompt.role, providers.verifier, prompt, providers.verifier, VerifierReport)
+            _ask, timeout("verifier"), prompt.role, providers.verifier, prompt, providers.verifier, VerifierReport,
+            stop=cancel)
         res.calls.append(f_call)
         if res.verifier is not None:
             evidence_checks = verifier_checks(ctx, res.verifier, res.execution, engine_checks)
 
-    # 6. The decision over every check.
+    cancelled()
+    # 6. The decision over every check (a cancelled run fails closed: its missing checks hold it at REVIEW).
     res.checks = engine_checks + agent_checks(ctx, res) + evidence_checks + list(extra_checks)
     uses_metrics = bool(res.evaluation and res.evaluation.uses_metrics)
     required = AGENT_REQUIRED if use_agents else ("analyst_plan", "approved_metrics")
