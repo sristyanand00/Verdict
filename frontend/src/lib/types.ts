@@ -1,36 +1,77 @@
-// Shapes of the API responses the frontend uses.
-// Source of truth: docs/API.md (owned by the Backend chat). If it changes, change it here.
-// Fields marked "proposed" are in plan section 8 but not in API.md yet, so they are optional.
+// Shapes of the API responses and requests the frontend uses.
+// Ground truth: backend route handlers and Pydantic models in verdict/api/.
 
 export type Level = 'trusted' | 'review' | 'reject'
 
 export type Reason = {
-  // not_in_data, two_meanings, failed, low_agreement, agreement, empty, zero, conflict, second_model, not_empty, sanity, investigation
   code: string
   text: string
 }
 
-// off: the check did not run. info: a fact, not evidence about this answer (never a green tick).
+// off: the check did not run (never present as passed). info: factual metadata only.
 export type CheckStatus = 'pass' | 'fail' | 'off' | 'info'
 
 export type Check = {
-  key: string // a trust-engine check: read_only_sql, authorized_columns, contract_filters, execution_ok, ...
+  key: string
   name: string
   status: CheckStatus
   detail: string
-  category?: string // policy, permission, semantic, execution, invariant, agent, evidence
+  category?: string
   severity?: 'block' | 'review' | null
 }
 
 export type Decision = 'ALLOW' | 'REVIEW' | 'BLOCK'
 
+export type AgentCallSummary = {
+  agent: string
+  provider: string
+  prompt_version: string
+  ok: boolean
+  error: string | null
+}
+
+export type ChallengerViewInfo = {
+  interpretation: string
+  metric_ids: string[]
+  alternative_interpretations: string[]
+  expected_filters: string[]
+  risks: string[]
+  sql: string | null
+}
+
+export type ChallengerFinding = {
+  kind: string
+  severity: 'info' | 'warning' | 'critical' | string
+  detail: string
+}
+
+export type ChallengerReviewInfo = {
+  same_question: boolean
+  findings: ChallengerFinding[]
+  summary: string
+}
+
+export type VerifierIssue = {
+  kind: string
+  detail: string
+}
+
+export type VerifierReportInfo = {
+  supported: boolean
+  answer_summary: string
+  issues: VerifierIssue[]
+  needs_human_review: boolean
+}
+
 export type TrustInfo = {
   decision: Decision
   rules_version: string
   missing: string[]
-  challenger_view: { interpretation: string; alternative_interpretations: string[]; risks: string[] } | null
-  challenger_review: { same_question: boolean; findings: { kind: string; severity: string; detail: string }[]; summary: string } | null
-  verifier: { supported: boolean; answer_summary: string } | null
+  challenger_view: ChallengerViewInfo | null
+  challenger_review: ChallengerReviewInfo | null
+  verifier: VerifierReportInfo | null
+  calls?: AgentCallSummary[]
+  dropped_contracts?: string[]
 }
 
 export type Group = {
@@ -58,8 +99,8 @@ export type MeaningOption = {
   rows: unknown[][]
   size: number
   answer_text: string | null
-  decision?: string // the trust engine's decision for this reading
-  reading?: string // the analyst's or the challenger's interpretation
+  decision?: string
+  reading?: string
 }
 
 export type TestedTrust = {
@@ -67,13 +108,11 @@ export type TestedTrust = {
   low: number
   high: number
   on: string
-  // written by scripts/trust_run.py publish; older files may not have them
   trusted?: number
   trusted_correct?: number
   rule?: string
 }
 
-// proposed: where the number came from, read only from the SQL
 export type Lineage = {
   output: string
   formula: string
@@ -132,6 +171,12 @@ export type Narrative = {
   citations: VerifiedCitation[]
 }
 
+export type AskUsage = {
+  model_ms: number
+  prompt_tokens: number
+  completion_tokens: number
+}
+
 export type AskResponse = {
   ask_id: string
   thread_id?: string
@@ -170,7 +215,7 @@ export type AskResponse = {
   elapsed_ms?: number
   cache_hit?: boolean
   cached_at?: string | null
-  cache_stale?: boolean // model was down: this is the answer saved before the last knowledge change
+  cache_stale?: boolean
   repair_attempts?: number
   repair_notes?: string[]
   sanity?: SanityReport | null
@@ -178,15 +223,17 @@ export type AskResponse = {
   chart?: ChartSpec | null
   narrative?: Narrative | null
   suggested_followups?: string[]
-  // trust engine (ALLOW / REVIEW / BLOCK) and its receipt
   decision?: Decision
   receipt_id?: string
   approval_status?: string
   summary?: string | null
   interpretation?: string | null
+  metric_ids?: string[]
   assumptions?: string[]
   clarification_question?: string | null
   trust?: TrustInfo
+  usage?: AskUsage
+  prompt_version?: string
 }
 
 export type AskSummary = {
@@ -199,7 +246,6 @@ export type AskSummary = {
   flagged: boolean
 }
 
-// review queue
 export type ReviewStatus = 'open' | 'approved' | 'fixed' | 'rejected'
 
 export type ReviewItem = {
@@ -232,7 +278,6 @@ export type ReviewDetail = {
   created_at: string
   resolved_at: string | null
   ask: AskResponse
-  // set on approve/fix/choose: false when the answer stayed on the item only (shared database)
   knowledge_saved?: boolean
 }
 
@@ -254,8 +299,15 @@ export type SqlRunResult = {
   elapsed_ms: number
 }
 
-// knowledge
-export type Meaning = { id: string; database_id: string; term: string; definition: string; sql_hint: string | null; created_at: string }
+export type Meaning = {
+  id: string
+  database_id: string
+  term: string
+  definition: string
+  sql_hint: string | null
+  created_at: string
+}
+
 export type MeaningSuggestion = {
   term: string
   definition: string
@@ -263,7 +315,18 @@ export type MeaningSuggestion = {
   table: string
   confidence: 'high' | 'medium' | 'low'
 }
-export type Example = { id: string; database_id: string; question: string; sql: string; columns: string[]; rows: unknown[][]; from_review_id: string | null; created_at: string }
+
+export type Example = {
+  id: string
+  database_id: string
+  question: string
+  sql: string
+  columns: string[]
+  rows: unknown[][]
+  from_review_id: string | null
+  created_at: string
+}
+
 export type KnownNumber = {
   id: string
   database_id: string
@@ -276,9 +339,9 @@ export type KnownNumber = {
   last_checked_at: string | null
   last_ok: boolean | null
 }
+
 export type Knowledge = { meanings: Meaning[]; examples: Example[]; known_numbers: KnownNumber[] }
 
-// proposed: event log
 export type AskEvent = { actor: 'verdict' | 'analyst'; action: string; detail: string | null; created_at: string }
 
 export type MonitorCadence = 'manual' | 'hourly' | 'daily' | 'weekly'
@@ -317,7 +380,6 @@ export type CheckDueResult = {
   items: SavedItem[]
 }
 
-// accounts and credits (proposed, see frontend/ACCOUNTS-API.md; not in docs/API.md yet)
 export type Role = 'analyst' | 'admin'
 
 export type User = {
@@ -329,11 +391,12 @@ export type User = {
   created_at: string
   org_id?: string
   org_role?: OrgRole
+  service?: boolean
 }
 
 export type Prices = {
-  ask: number // credits for one question on the Ask page (your own model)
-  arena_outside_model: number // credits for each outside model in a live Arena run
+  ask: number
+  arena_outside_model: number
 }
 
 export type Me = {
@@ -344,14 +407,13 @@ export type Me = {
 
 export type AuthResponse = { token: string; me: Me }
 
-// remove: the provider took credits back. refund: credits given back because an ask failed on the server.
 export type LedgerKind = 'ask' | 'arena' | 'grant' | 'remove' | 'refund'
 
 export type LedgerEntry = {
   id: string
   at: string
   kind: LedgerKind
-  amount: number // positive adds credits, negative uses them
+  amount: number
   balance_after: number
   ask_id: string | null
   question: string | null
@@ -365,16 +427,62 @@ export type AdminUserRow = User & {
   last_active_at: string | null
 }
 
-// models and the Model Arena
-// own: the trained Qwen that answers analysts. base: the untrained Qwen, Arena only.
-// outside: Gemini, ChatGPT and others, Arena only.
+export type AdminStatsSummary = {
+  runs: number
+  asks: number
+  arena_runs: number
+  answered: number
+  from_cache: number
+  failed: { busy: number; timeout: number; model_down: number; error: number }
+  levels: { trusted: number; review: number; reject: number }
+  avg_ms: number | null
+  p95_ms: number | null
+  avg_model_ms: number | null
+  prompt_tokens: number
+  completion_tokens: number
+  active_users: number
+}
+
+export type AdminStats = {
+  generated_at: string
+  totals: { today: AdminStatsSummary; last_7_days: AdminStatsSummary; all_time: AdminStatsSummary }
+  per_day: { day: string; runs: number; answered: number; failed: number; avg_ms: number | null; p95_ms: number | null }[]
+  by_model: {
+    model: string
+    label: string
+    runs: number
+    answered: number
+    failed: number
+    avg_ms: number | null
+    p95_ms: number | null
+    prompt_tokens: number
+    completion_tokens: number
+  }[]
+  recent_failures: { created_at: string; kind: string; database_id: string; model: string; outcome: string; total_ms: number | null }[]
+  users: { total: number; active_7_days: number }
+  review: { open: number; resolved: number; flagged_trusted: number }
+  settings: { attempts: number; max_concurrent_asks: number; ask_timeout_s: number; cache: boolean }
+  machine: {
+    cpu_count: number | null
+    cpu_percent: number | null
+    load_avg: number[] | null
+    ram_total_mb: number | null
+    ram_used_mb: number | null
+    ram_percent: number | null
+    disk_total_gb: number | null
+    disk_free_gb: number | null
+    app_db_mb: number | null
+    gpus: { name: string; util_percent: number; mem_used_mb: number; mem_total_mb: number }[]
+  }
+}
+
 export type ModelKind = 'own' | 'base' | 'outside'
 
 export type ModelInfo = {
   id: string
   label: string
   kind: ModelKind
-  provider: string // how the server reaches it: openai (vLLM or Ollama) or gemini
+  provider: string
   private: boolean
   reachable: boolean
 }
@@ -385,7 +493,7 @@ export type ArenaScore = {
   kind: ModelKind
   benchmark: string
   n_questions: number
-  accuracy: number | null // null: not measured yet
+  accuracy: number | null
   measured_at: string | null
 }
 
@@ -400,9 +508,11 @@ export type ArenaRunResult = {
   answer_text: string | null
   sql: string | null
   columns: string[]
-  rows: unknown[][] // at most 20
+  rows: unknown[][]
   n_attempts: number
-  agree: number // attempts in the largest group
+  agree: number
+  decision?: Decision | null
+  receipt_id?: string | null
   latency_ms: number
   cache_hit: boolean
   error: string | null
@@ -415,19 +525,19 @@ export type ArenaRunResponse = {
   results: ArenaRunResult[]
 }
 
-// databases and settings
+export type DatabaseSource = 'preloaded' | 'upload' | 'connection'
+
 export type DatabaseInfo = {
   id: string
   name: string
-  description: string // one line about the data; empty for uploads
-  source: 'preloaded' | 'upload'
-  available: boolean // false: the file is not on the server yet
-  tables_count: number
-  // may this user add meanings, approved examples and known numbers? Shared databases: provider only
+  description: string
+  source: DatabaseSource
+  available: boolean
+  tables_count: number | null
   knowledge_editable: boolean
-  engine?: string // "sqlite" or "postgres"
-  size_bytes?: number | null // file size on disk; null when unknown
-  created_at?: string | null // upload time; null for provided databases
+  engine?: string
+  size_bytes?: number | null
+  created_at?: string | null
 }
 
 export type DatabaseSchema = {
@@ -438,10 +548,10 @@ export type DatabaseSchema = {
 
 export type DatabaseProfile = {
   database_id: string
-  hash: string
+  hash?: string
   tables: {
     name: string
-    row_count: number
+    row_count: number | null
     columns: {
       name: string
       type: string
@@ -501,13 +611,25 @@ export type AskStageEvent = {
   detail: string
 }
 
-// -- trust engine, contracts, receipts, organization, evaluations (docs/API.md) -----------------
+// -- RBAC, Organization, Policies ---------------------------------------------------------
 
 export type OrgRole = 'owner' | 'approver' | 'analyst' | 'viewer'
 
-export type OrgInfo = { org: { id: string; name: string }; role: OrgRole; permissions: string[]; roles: OrgRole[] }
+export type OrgInfo = {
+  org: { id: string; name: string }
+  role: OrgRole
+  permissions: string[]
+  roles: OrgRole[]
+}
 
-export type Member = { id: string; name: string; email: string; org_role: OrgRole; active: boolean; created_at: string }
+export type Member = {
+  id: string
+  name: string
+  email: string
+  org_role: OrgRole
+  active: boolean
+  created_at: string
+}
 
 export type ApiKeyRow = {
   id: string
@@ -518,11 +640,15 @@ export type ApiKeyRow = {
   created_at: string
   revoked_at: string | null
   last_used_at: string | null
-  key?: string // only in the answer to POST, shown once
-  role?: OrgRole
+  key?: string
+  role?: 'analyst' | 'viewer' | OrgRole
 }
 
-export type TableRule = { roles: OrgRole[]; restricted_columns: Record<string, OrgRole[]> }
+export type TableRule = {
+  roles: OrgRole[]
+  restricted_columns: Record<string, OrgRole[]>
+}
+
 export type DataPolicy = {
   tables: Record<string, TableRule>
   default_allow: boolean
@@ -530,13 +656,29 @@ export type DataPolicy = {
   max_rows: number
   allow_cross_join: boolean
 }
-export type PolicyResponse = { database_id: string; custom: boolean; policy: DataPolicy }
+
+export type PolicyResponse = {
+  database_id: string
+  custom: boolean
+  policy: DataPolicy
+}
+
+export type DatabaseAccessResponse = {
+  database_id: string
+  role: OrgRole
+  max_rows: number
+  tables: Record<string, string[]>
+}
+
+// -- Semantic Contracts -------------------------------------------------------------------
 
 export type ContractStatus = 'draft' | 'approved' | 'superseded'
+
 export type Invariant =
   | { kind: 'range'; min?: number | null; max?: number | null }
   | { kind: 'at_most'; other_metric: string }
   | { kind: 'sum_of'; parts: string[]; minus?: string[]; tolerance?: number }
+
 export type ContractBody = {
   metric_id: string
   description: string
@@ -547,6 +689,7 @@ export type ContractBody = {
   owner: string
   invariants?: Invariant[]
 }
+
 export type Contract = {
   id: string
   database_id: string
@@ -560,6 +703,8 @@ export type Contract = {
   approved_at: string | null
 }
 
+// -- Trust Engine, Receipts, Agent Inspector, /v1/verify ---------------------------------
+
 export type TrustCheck = {
   name: string
   category: string
@@ -567,7 +712,32 @@ export type TrustCheck = {
   severity: 'block' | 'review'
   detail: string
 }
+
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'not_required'
+
+export type AgentRosterRoleInfo = {
+  model: string
+  vendor: string
+  private: boolean
+}
+
+export type AgentRosterInfo = {
+  source: string
+  independence: IndependencePolicy
+  roles: Record<AgentRoleName, AgentRosterRoleInfo>
+}
+
+export type ReceiptAgentCall = {
+  agent: string
+  provider: string
+  prompt_version: string
+  prompt_sha256?: string
+  attempts?: number
+  ok: boolean
+  output_sha256?: string | null
+  transient_retries?: number
+}
+
 export type Receipt = {
   id: string
   user_id: string
@@ -580,17 +750,104 @@ export type Receipt = {
   created_at: string
   payload_sha256: string
   payload: {
+    receipt_version?: number
+    requester?: { org_id: string; user_id: string }
+    database_id: string
+    dialect?: string
+    question_sha256?: string
+    schema_sha256?: string
+    policy_sha256?: string
+    sql_sha256?: string | null
+    challenger_view_sha256?: string | null
     decision: Decision
     reasons: string[]
     checks: TrustCheck[]
-    database_id: string
-    agents: { agent: string; provider: string; prompt_version: string; ok: boolean }[]
-    contracts: { metric_id: string; version: number }[]
-    result: { status: string; row_count: number; truncated: boolean } | null
+    agents: ReceiptAgentCall[]
+    contracts: { metric_id: string; version: number; sha256?: string }[]
+    result: {
+      status: string
+      row_count: number
+      truncated: boolean
+      columns?: string[]
+      rows_sha256?: string
+    } | null
     rules_version: string
+    agent_roster?: AgentRosterInfo | null
     verification_id?: string
     mode?: string
+    context?: Record<string, string>
+    monitor?: string
   }
+}
+
+export type AgentRunCall = {
+  agent: string
+  prompt_version: string
+  provider: string
+  prompt_sha256: string
+  attempts: number
+  ok: boolean
+  error: string | null
+  started_at: number
+  finished_at: number
+  output_sha256: string | null
+  transient_retries: number
+}
+
+export type AgentRunResult = {
+  decision: Decision
+  reasons: string[]
+  receipt_id: string
+  approval_status: ApprovalStatus
+  plan: {
+    interpretation: string
+    metric_ids: string[]
+    dimensions: string[]
+    assumptions: string[]
+    sql: string
+    needs_clarification: boolean
+    clarification_question: string | null
+  } | null
+  challenger_view: ChallengerViewInfo | null
+  challenger_view_sha256: string | null
+  challenger_review: ChallengerReviewInfo | null
+  checks: TrustCheck[]
+  execution: SqlRunResult | null
+  verifier: VerifierReportInfo | null
+  calls: AgentRunCall[]
+  dropped_contracts: string[]
+}
+
+export type VerifyRequest = {
+  question: string
+  database_id: string
+  candidate: {
+    type: 'sql'
+    content: string
+    metric_ids: string[]
+  }
+  mode: 'full' | 'deterministic'
+  context?: Record<string, string>
+}
+
+export type VerifyResponse = {
+  verification_id: string
+  decision: Decision
+  summary: string
+  reasons: string[]
+  checks: TrustCheck[]
+  requires_human_review: boolean
+  receipt_id: string
+  mode: 'full' | 'deterministic'
+  latency_ms: number
+}
+
+// -- Evaluations --------------------------------------------------------------------------
+
+export type EvaluationSuite = {
+  id: string
+  cases: number
+  categories: string[]
 }
 
 export type EvaluationSummary = {
@@ -608,14 +865,173 @@ export type EvaluationSummary = {
   cost: number
   by_category: Record<string, { cases: number; accuracy: number }>
   decisions: Record<string, number>
+  challenger_detection_rate?: number
+  evidence_verification_accuracy?: number
+  shared_error_rate?: number
+  pipeline_reliability?: number
 }
+
 export type EvaluationCase = {
   id: string
   category: string
   expected: Decision
   decision: Decision
   correct: boolean
+  semantic_ok?: boolean | null
+  restricted_released?: boolean
   latency_ms: number
   reasons: string[]
+  challenger_flagged?: boolean | null
+  verifier_flagged?: boolean | null
+  agent_errors?: number
 }
-export type Evaluation = { id: string; suite: string; created_at: string; user_id: string | null; summary: EvaluationSummary; cases?: EvaluationCase[] }
+
+export type Evaluation = {
+  id: string
+  suite: string
+  created_at: string
+  user_id: string | null
+  summary: EvaluationSummary
+  cases?: EvaluationCase[]
+}
+
+// -- Tenant Intelligence Profiles ---------------------------------------------------------
+
+export type AgentRoleName = 'analyst' | 'challenger' | 'verifier'
+export type IndependencePolicy = 'off' | 'challenger' | 'all'
+export type ProfileStatus = 'draft' | 'approved' | 'active' | 'retired'
+
+export type TrainingAuthorization = {
+  authorized_by: string
+  authorized_at: string
+  scope: string
+}
+
+export type AdapterConfig = {
+  model_id: string
+  base_model: string
+  training_run: string
+  dataset_sha256: string
+  training_authorization: TrainingAuthorization
+}
+
+export type RetrievalConfig = {
+  enabled: boolean
+  max_passages: number
+}
+
+export type ProfileConfig = {
+  agents: Partial<Record<AgentRoleName, string>>
+  independence: IndependencePolicy
+  allowed_vendors: string[] | null
+  rows_to_private_models_only: boolean
+  retrieval: RetrievalConfig
+  adapter: AdapterConfig | null
+}
+
+export type ProfileEvaluationSummary = EvaluationSummary & {
+  prompt_versions?: Record<string, string>
+  roster?: AgentRosterInfo
+}
+
+export type TenantProfile = {
+  id: string
+  version: number
+  status: ProfileStatus
+  config: ProfileConfig
+  config_sha256: string
+  notes: string | null
+  created_by: string | null
+  created_at: string
+  evaluation_id: string | null
+  evaluation_summary: ProfileEvaluationSummary | null
+  approved_by: string | null
+  approved_at: string | null
+  activated_by: string | null
+  activated_at: string | null
+  gate: string[]
+}
+
+export type ProfilesResponse = {
+  profiles: TenantProfile[]
+  prompt_versions: Record<string, string>
+}
+
+// -- Enterprise Data Connections ----------------------------------------------------------
+
+export type ConnectionEngine = 'postgres' | 'snowflake' | 'bigquery' | 'databricks'
+
+export type PostgresSettings = {
+  dsn: string
+}
+
+export type SnowflakeSettings = {
+  account: string
+  user: string
+  password?: string
+  private_key_pem?: string
+  warehouse: string
+  database: string
+  schema: string
+  role?: string
+}
+
+export type BigQuerySettings = {
+  project: string
+  dataset: string
+  service_account_json: string
+  location?: string
+  maximum_bytes_billed?: number
+}
+
+export type DatabricksSettings = {
+  server_hostname: string
+  http_path: string
+  access_token: string
+  catalog: string
+  schema: string
+}
+
+export type ConnectionSettings = PostgresSettings | SnowflakeSettings | BigQuerySettings | DatabricksSettings
+
+export type ConnectionInfo = {
+  id: string
+  name: string
+  engine: ConnectionEngine
+  created_by: string | null
+  created_at: string
+  last_tested_at: string | null
+  last_test_ok: boolean | null
+}
+
+export type CreateConnectionRequest = {
+  name: string
+  engine: ConnectionEngine
+  settings: ConnectionSettings
+}
+
+export type ConnectionTestResult = {
+  ok: boolean
+  tables: number
+  error: string | null
+}
+
+export type ConnectionDeleteResult = {
+  deleted: boolean
+}
+
+// -- Audit Log ----------------------------------------------------------------------------
+
+export type AuditEvent = {
+  id: string
+  actor: string | null
+  action: string
+  target: string | null
+  detail: Record<string, unknown>
+  request_id: string | null
+  at: string
+}
+
+export type AuditResponse = {
+  events: AuditEvent[]
+}

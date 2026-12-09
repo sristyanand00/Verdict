@@ -1,9 +1,11 @@
 import { createContext, useContext } from 'react'
-import type { Me } from './types'
+import type { Me, OrgInfo } from './types'
 
 export type Session = {
   me: Me | null
+  org: OrgInfo | null
   loading: boolean
+  can: (permission: string) => boolean
   login: (email: string, password: string) => Promise<void>
   signup: (name: string, email: string, password: string) => Promise<void>
   logout: () => Promise<void>

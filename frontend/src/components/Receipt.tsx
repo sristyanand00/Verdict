@@ -1,27 +1,19 @@
-// The Trust Receipt: why Verdict gave this level and where the number came from.
-// SQL, result, the 8 attempts, the checks that ran, answer lineage, definitions used,
-// tested trust, export and save, and the event log.
+// The Trust Receipt: why Verdict gave this decision and where the number came from.
+// Shows three-agent reasoning, deterministic checks, SQL, lineage, and the event log.
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../lib/api'
+import { describeError } from '../lib/errors'
 import { copyReceipt, download } from '../lib/export'
 import { formatCell, formatDate, percent, seconds, timeAgo } from '../lib/format'
 import { GROUP_COLORS, groupLetter } from '../lib/groups'
-import type { AskEvent, AskResponse, CheckStatus } from '../lib/types'
+import { normalizeAskChecks } from '../lib/trustChecks'
+import type { ApprovalStatus, AskEvent, AskResponse } from '../lib/types'
 import { LevelBadge } from './LevelBadge'
 import { ResultTable, SqlBlock } from './ResultTable'
-
-
-const STATUS_STYLE: Record<CheckStatus, string> = {
-  pass: 'bg-lv-green-tint text-lv-green',
-  fail: 'bg-lv-red-tint text-lv-red',
-  off: 'bg-lv-slate-tint text-lv-slate',
-  info: 'border border-line text-muted',
-}
-
-// "off" must never read as passed, so it says plainly that the check did not run.
-const STATUS_LABEL: Record<CheckStatus, string> = { pass: 'PASS', fail: 'FAIL', off: 'NOT RUN', info: 'INFO' }
+import { ApprovalBadge, DecisionBadge } from './StatusBadge'
+import { TrustCheckList } from './TrustCheckList'
 
 export function AttemptDots({ ask }: { ask: AskResponse }) {
   return (
@@ -76,7 +68,7 @@ export function Receipt({ ask, onClose }: { ask: AskResponse; onClose: () => voi
         setEvents(ev)
         setEventsError(null)
       })
-      .catch((e) => setEventsError(e instanceof Error ? e.message : 'Could not load the event log'))
+      .catch((e) => setEventsError(describeError(e, 'Could not load the event log').text))
   }, [ask.ask_id])
 
   useEffect(loadEvents, [loadEvents])
@@ -95,12 +87,17 @@ export function Receipt({ ask, onClose }: { ask: AskResponse; onClose: () => voi
       setSaveOpen(false)
       loadEvents()
     } catch (e) {
-      setSaveError(e instanceof Error ? e.message : 'Could not save it')
+      setSaveError(describeError(e, 'Could not save it').text)
     }
   }
 
-  const hasAnswer = ask.sql !== null && ask.columns.length > 0
+  const blocked = ask.decision === 'BLOCK' || ask.level === 'reject'
+  const hasAnswer = !blocked && ask.sql !== null && ask.columns.length > 0
   const meaningsUsed = ask.knowledge_used.filter((k) => !k.startsWith('Approved example'))
+  const trust = ask.trust
+  const normalizedChecks = normalizeAskChecks(ask.checks)
+  const decision = ask.decision ?? (ask.level === 'trusted' ? 'ALLOW' : ask.level === 'review' ? 'REVIEW' : 'BLOCK')
+  const approvalStatus = (ask.approval_status as ApprovalStatus | undefined) ?? 'not_required'
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label="Receipt">
@@ -111,11 +108,27 @@ export function Receipt({ ask, onClose }: { ask: AskResponse; onClose: () => voi
             <div className="mb-2 text-xs font-extrabold uppercase tracking-[0.14em] text-muted">Receipt</div>
             <h2 className="text-xl font-bold">"{ask.question}"</h2>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <DecisionBadge decision={decision} />
+            <ApprovalBadge status={approvalStatus} />
             <LevelBadge level={ask.level} />
             <button onClick={onClose} className="rounded-full border border-line px-3 py-1 text-sm text-muted hover:text-ink">Close</button>
           </div>
         </div>
+        {ask.receipt_id && (
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface-2 px-4 py-2.5 text-xs">
+            <span className="font-mono text-ink">Receipt {ask.receipt_id}</span>
+            <Link to={`/trust?receipt=${encodeURIComponent(ask.receipt_id)}`} onClick={onClose} className="font-semibold text-brand-text hover:underline">
+              Open in Trust Center &rarr;
+            </Link>
+          </div>
+        )}
+        {blocked && (
+          <div className="mb-6 rounded-xl border border-lv-red/40 bg-lv-red-tint p-4 text-sm text-ink">
+            <div className="font-bold text-lv-red">Blocked by trust engine</div>
+            <p className="mt-1 text-xs text-ink/90">Query results and protected rows are withheld. Inspect the checks and three-agent record below.</p>
+          </div>
+        )}
 
         {/* actions first, so they are easy to find */}
         {hasAnswer && (
@@ -170,38 +183,97 @@ export function Receipt({ ask, onClose }: { ask: AskResponse; onClose: () => voi
           </Section>
         )}
 
-        {/* attempts */}
-        <Section title={`${ask.n_attempts} attempts`}>
-          <div className="mb-4"><AttemptDots ask={ask} /></div>
-          <div className="space-y-2">
-            {ask.groups.map((g, gi) => (
-              <div key={gi} className="rounded-xl border border-line bg-surface-2">
-                <button onClick={() => setOpenGroup(openGroup === gi ? null : gi)} className="flex w-full items-center gap-3 px-4 py-3 text-left">
-                  <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: GROUP_COLORS[gi % GROUP_COLORS.length] }} />
-                  <span className="text-sm font-semibold">Group {groupLetter(gi)}</span>
-                  <span className="text-sm text-muted">{g.size} {g.size === 1 ? 'attempt' : 'attempts'}</span>
-                  <span className="ml-auto font-mono text-sm font-bold">{g.empty || !g.preview.length ? 'empty' : g.preview[0].map(formatCell).join(', ')}</span>
-                  <span className="text-xs text-muted">{openGroup === gi ? 'Hide SQL' : 'Show SQL'}</span>
-                </button>
-                {openGroup === gi && <div className="px-4 pb-4"><SqlBlock sql={g.sql} /></div>}
-              </div>
-            ))}
-            {ask.n_cannot_answer > 0 && <p className="text-sm text-muted">{ask.n_cannot_answer} of {ask.n_attempts} attempts said this cannot be answered from the data.</p>}
-            {ask.n_failed > 0 && <p className="text-sm text-muted">{ask.n_failed} of {ask.n_attempts} attempts failed to run.</p>}
-          </div>
-        </Section>
+        {/* three-agent pipeline or legacy attempts */}
+        {trust ? (
+          <Section title="Three-Agent Pipeline">
+            <div className="space-y-3 text-sm">
+              {(ask.interpretation || (ask.metric_ids?.length ?? 0) > 0) && (
+                <div className="rounded-xl border border-line bg-surface-2 p-4">
+                  <div className="mb-1 text-xs font-extrabold uppercase tracking-[0.12em] text-muted">1. Analyst interpretation &amp; plan</div>
+                  {ask.interpretation && <p className="text-ink">{ask.interpretation}</p>}
+                  {(ask.metric_ids?.length ?? 0) > 0 && (
+                    <p className="mt-1 font-mono text-xs text-brand-text">Contracts: {ask.metric_ids?.join(', ')}</p>
+                  )}
+                </div>
+              )}
+              {trust.challenger_view && (
+                <div className="rounded-xl border border-line bg-surface-2 p-4">
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold uppercase tracking-[0.12em] text-muted">2. Independent Challenger</span>
+                    {trust.challenger_review && (
+                      <span className={`rounded-full px-2 py-0.5 text-[0.65rem] font-bold uppercase ${trust.challenger_review.same_question ? 'bg-lv-green-tint text-lv-green' : 'bg-lv-yellow-tint text-lv-yellow'}`}>
+                        {trust.challenger_review.same_question ? 'Aligned' : 'Diverged'}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-ink">{trust.challenger_view.interpretation}</p>
+                  {trust.challenger_review?.summary && (
+                    <p className="mt-1 text-xs text-muted">{trust.challenger_review.summary}</p>
+                  )}
+                  {(trust.challenger_review?.findings?.length ?? 0) > 0 && (
+                    <ul className="mt-2 list-disc pl-5 text-xs text-muted">
+                      {trust.challenger_review?.findings.map((f, idx) => (
+                        <li key={`${f.kind}-${idx}`}>
+                          <span className="font-mono text-ink">{f.kind}</span>: {f.detail}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+              {trust.verifier && (
+                <div className="rounded-xl border border-line bg-surface-2 p-4">
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold uppercase tracking-[0.12em] text-muted">3. Evidence Verifier</span>
+                    <span className={`rounded-full px-2 py-0.5 text-[0.65rem] font-bold uppercase ${trust.verifier.supported ? 'bg-lv-green-tint text-lv-green' : 'bg-lv-yellow-tint text-lv-yellow'}`}>
+                      {trust.verifier.supported ? 'Supported' : 'Needs check'}
+                    </span>
+                  </div>
+                  <p className="text-ink">{trust.verifier.answer_summary}</p>
+                  {(trust.verifier.issues?.length ?? 0) > 0 && (
+                    <ul className="mt-2 list-disc pl-5 text-xs text-lv-yellow">
+                      {trust.verifier.issues.map((issue, idx) => (
+                        <li key={`${issue.kind}-${idx}`}>
+                          <span className="font-mono">{issue.kind}</span>: {issue.detail}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+              {trust.calls && trust.calls.length > 0 && (
+                <div className="rounded-xl border border-line bg-surface-2 px-4 py-3 text-xs text-muted">
+                  Agent calls ({trust.calls.length}):{' '}
+                  {trust.calls.map((c) => `${c.agent}:${c.provider}/${c.prompt_version} (${c.ok ? 'ok' : c.error ?? 'error'})`).join(' · ')}
+                </div>
+              )}
+            </div>
+          </Section>
+        ) : ask.groups.length > 0 ? (
+          <Section title={`Legacy SQL attempts (${ask.n_attempts})`}>
+            <div className="mb-4"><AttemptDots ask={ask} /></div>
+            <div className="space-y-2">
+              {ask.groups.map((g, gi) => (
+                <div key={gi} className="rounded-xl border border-line bg-surface-2">
+                  <button onClick={() => setOpenGroup(openGroup === gi ? null : gi)} className="flex w-full items-center gap-3 px-4 py-3 text-left">
+                    <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: GROUP_COLORS[gi % GROUP_COLORS.length] }} />
+                    <span className="text-sm font-semibold">Group {groupLetter(gi)}</span>
+                    <span className="text-sm text-muted">{g.size} {g.size === 1 ? 'attempt' : 'attempts'}</span>
+                    <span className="ml-auto font-mono text-sm font-bold">{g.empty || !g.preview.length ? 'empty' : g.preview[0].map(formatCell).join(', ')}</span>
+                    <span className="text-xs text-muted">{openGroup === gi ? 'Hide SQL' : 'Show SQL'}</span>
+                  </button>
+                  {openGroup === gi && <div className="px-4 pb-4"><SqlBlock sql={g.sql} /></div>}
+                </div>
+              ))}
+              {ask.n_cannot_answer > 0 && <p className="text-sm text-muted">{ask.n_cannot_answer} of {ask.n_attempts} attempts said this cannot be answered from the data.</p>}
+              {ask.n_failed > 0 && <p className="text-sm text-muted">{ask.n_failed} of {ask.n_attempts} attempts failed to run.</p>}
+            </div>
+          </Section>
+        ) : null}
 
         {/* checks */}
         <Section title="Checks">
-          <ul className="divide-y divide-line rounded-xl border border-line">
-            {ask.checks.map((c) => (
-              <li key={c.key} className="flex items-center gap-3 px-4 py-2.5 text-sm">
-                <span className={`w-16 shrink-0 rounded px-1.5 py-0.5 text-center text-[0.65rem] font-black tracking-wider ${STATUS_STYLE[c.status]}`}>{STATUS_LABEL[c.status]}</span>
-                <span className="font-semibold">{c.name}</span>
-                <span className="text-muted">{c.detail}</span>
-              </li>
-            ))}
-          </ul>
+          <TrustCheckList checks={normalizedChecks} compact />
         </Section>
 
         {/* knowledge */}
@@ -233,7 +305,7 @@ export function Receipt({ ask, onClose }: { ask: AskResponse; onClose: () => voi
               .<span className="text-muted"> Check numbers that matter before you use them.</span>
             </p>
           ) : (
-            <p className="text-sm text-muted">Not measured yet. The Trusted rule (enough of the 8 attempts agree) is a hand-picked threshold that has not been tested on this model.</p>
+            <p className="text-sm text-muted">Not measured on a benchmark suite for this model yet.</p>
           )}
         </Section>
 
