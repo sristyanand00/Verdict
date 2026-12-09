@@ -53,7 +53,7 @@ NO_CREDITS = "You have no credits left. Ask the provider for more."
 
 
 def cache_key(s, db_id: str, question: str, model_id: str, second_id: str, version: int | None = None,
-              role: str = "") -> str:
+              role: str = "", user_id: str = "") -> str:
     """Same org, database, question (case and spacing ignored), model and
     setup, same knowledge version: same key. The org is part of the key because
     an answer depends on the org's own knowledge and contracts, and one org's
@@ -66,6 +66,10 @@ def cache_key(s, db_id: str, question: str, model_id: str, second_id: str, versi
     parts = [ENGINE, current_org_id(), role, db_id, normalize(question), model_id, second_id, str(v)]
     parts += prompt_key_part(s, model_id)
     parts += roster_key_part(s)
+    # The org's documents this asker may read (verdict/engine/documents.py); nothing without documents.
+    from verdict.engine.documents import document_cache_part
+
+    parts += document_cache_part(s, current_org_id(), role, user_id)
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
 
 
@@ -151,7 +155,8 @@ def _prepare_ask(
                     ctx_lines.append(f"  Answer: {p['answer_text']}")
             conversation_context = "\n".join(ctx_lines)
 
-    key = cache_key(s, db.id, question, model.id, m2.id if m2 else "", role=org_role(user))
+    key = cache_key(s, db.id, question, model.id, m2.id if m2 else "", role=org_role(user),
+                    user_id=user["id"])
     s.ask_limiter.check(user["id"])
 
     price = 0 if is_admin(user) else s.price_ask
@@ -194,7 +199,8 @@ def _stale_fallback(s, user, db, model, m2, question: str, e: HTTPException, sta
     if not (allowed and s.cache_enabled and outcome_of(e) in ("model_down", "timeout")):
         return None
     return earlier_cached(
-        s, db.id, lambda v: cache_key(s, db.id, question, model.id, m2.id if m2 else "", v, role=org_role(user)))
+        s, db.id, lambda v: cache_key(s, db.id, question, model.id, m2.id if m2 else "", v, role=org_role(user),
+                                      user_id=user["id"]))
 
 
 def _finalize_ask(
