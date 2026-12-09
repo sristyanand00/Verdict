@@ -887,8 +887,8 @@ def render_markdown(report: PipelineEvalReport, receipts_dir: str = "receipts") 
         lines += [
             f"### {c.id} ({c.category}): {tag}", "",
             f"- Question: {c.question}",
-            f"- Expected {'/'.join(c.expected)}, got **{c.outcome}**; rows: "
-            f"{ {True: 'right', False: 'wrong', None: 'no key'}[c.correct]} ({c.compare})",
+            (f"- Expected {'/'.join(c.expected)}, got **{c.outcome}**; rows: "
+            f"{ {True: 'right', False: 'wrong', None: 'no key'}[c.correct]} ({c.compare})"),
             f"- SQL: `{(c.sql or '-').replace('`', '')[:400]}`",
             f"- Reasons: {'; '.join(c.reasons[:3]) or '-'}",
             f"- Receipt: {link}", "",
