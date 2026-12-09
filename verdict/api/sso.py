@@ -69,6 +69,8 @@ COOKIE_PATH = "/api/auth/sso"
 
 _ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 _LABELS = {"google": "Google", "entra": "Microsoft", "microsoft": "Microsoft", "okta": "Okta"}
+#: Google documents that its ID tokens carry iss "https://accounts.google.com" or "accounts.google.com".
+_ISSUER_ALIASES = {"https://accounts.google.com": ("accounts.google.com",)}
 _DOMAIN = re.compile(r"^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 
 
@@ -115,6 +117,8 @@ class Provider:
     client_secret: str = field(repr=False)
     email_verified_claim: str = "email_verified"
     scopes: str = "openid email profile"
+    #: Other spellings of the issuer the IdP documents for its ID tokens.
+    issuer_aliases: tuple[str, ...] = ()
 
 
 @dataclass
@@ -161,6 +165,7 @@ class SsoConfig:
                 id=pid, label=(env(key + "LABEL") or "").strip() or _LABELS.get(pid, pid),
                 issuer=issuer, client_id=client_id, client_secret=secret,
                 email_verified_claim=(env(key + "EMAIL_VERIFIED_CLAIM") or "").strip() or "email_verified",
+                issuer_aliases=_ISSUER_ALIASES.get(issuer, ()),
             )
         for p in cfg.problems:
             log.warning("%s", p)
@@ -300,7 +305,7 @@ class SsoConfig:
 
         claims = dict(token.claims)
         t = int(now if now is not None else time.time())
-        if claims.get("iss") != p.issuer and str(claims.get("iss", "")).rstrip("/") != p.issuer:
+        if claims.get("iss") not in (p.issuer, *p.issuer_aliases):
             raise SsoError("invalid_token", "wrong_iss")
         aud = claims.get("aud")
         auds = aud if isinstance(aud, list) else [aud]

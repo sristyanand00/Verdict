@@ -142,6 +142,90 @@ VERDICT_DB_PASSWORD=... VERDICT_RUNTIME_PASSWORD=... POSTGRES_PASSWORD=... \
 - Give each a database role or service account that can only read the tables Verdict should see; then `POST /api/connections/{id}/test` and set the data policy (`PUT /api/databases/{id}/policy`) before analysts use it.
 - Every response carries `X-Request-ID` (a valid one sent by the caller is kept) and `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`. JSON logs include the request id.
 
+## Single sign-on
+
+Verdict signs people in with OpenID Connect (authorization code flow with PKCE) next to passwords
+and API keys. Code: `verdict/api/sso.py`, `verdict/api/routes/sso.py`; tests: `tests/test_sso.py`
+(a mock IdP with a local signing key). Neither Google nor Entra has been run live yet: try one
+login on a test account before announcing it.
+
+**Settings** (environment only; `.env.example` lists them):
+
+| Setting | What |
+|---|---|
+| `VERDICT_SSO_PROVIDERS` | provider ids to enable, comma-separated (`google,entra`); any lowercase id works |
+| `VERDICT_SSO_REDIRECT_BASE` | the public URL of Verdict (`https://verdict.example.com`). The only place the IdP sends people back to; SSO is off without it |
+| `VERDICT_SSO_<ID>_ISSUER` | the issuer URL; endpoints and keys come from `<issuer>/.well-known/openid-configuration` |
+| `VERDICT_SSO_<ID>_CLIENT_ID`, `VERDICT_SSO_<ID>_CLIENT_SECRET` | the client registered with the IdP. The secret is read from the environment and never stored in the database or logged |
+| `VERDICT_SSO_<ID>_EMAIL_VERIFIED_CLAIM` | the claim that must be `true` (default `email_verified`) |
+| `VERDICT_SSO_<ID>_LABEL` | the button text (default Google / Microsoft / Okta for those ids) |
+
+A listed provider with a missing setting, an `http://` issuer, or an `http://` redirect base
+(other than localhost) stops the server from starting.
+
+**Register this redirect URI with the IdP:** `<VERDICT_SSO_REDIRECT_BASE>/api/auth/sso/<id>/callback`,
+for example `https://verdict.example.com/api/auth/sso/google/callback`. Behind Cloudflare Tunnel or
+another proxy the base is the public https URL; the API must receive `/api/auth/sso/...`
+unchanged and the browser must keep the `verdict_sso` cookie (HttpOnly, SameSite=Lax, Secure on
+https, path `/api/auth/sso`, 10 minutes).
+
+**Google (worked example).** Google Cloud console > APIs & Services > Credentials > Create OAuth
+client ID > Web application. Authorised redirect URI: the callback above. Then:
+
+```bash
+VERDICT_SSO_PROVIDERS=google
+VERDICT_SSO_REDIRECT_BASE=https://verdict.example.com
+VERDICT_SSO_GOOGLE_ISSUER=https://accounts.google.com
+VERDICT_SSO_GOOGLE_CLIENT_ID=1234-abc.apps.googleusercontent.com
+VERDICT_SSO_GOOGLE_CLIENT_SECRET=...
+```
+
+Google sends `email_verified`; Verdict also accepts its documented `iss` spelling
+`accounts.google.com` (for this issuer only).
+
+**Microsoft Entra ID (worked example).** Entra admin center > App registrations > New registration,
+"Accounts in this organizational directory only", redirect URI (Web): the callback above. Under
+Certificates & secrets add a client secret. Under Token configuration > Add optional claim > ID,
+add `email` and `xms_edov` (email domain owner verified): Entra does not send `email_verified`,
+and without a verified-email claim every login is refused. Then:
+
+```bash
+VERDICT_SSO_PROVIDERS=entra
+VERDICT_SSO_REDIRECT_BASE=https://verdict.example.com
+VERDICT_SSO_ENTRA_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0
+VERDICT_SSO_ENTRA_CLIENT_ID=<application (client) id>
+VERDICT_SSO_ENTRA_CLIENT_SECRET=...
+VERDICT_SSO_ENTRA_EMAIL_VERIFIED_CLAIM=xms_edov
+```
+
+Use the tenant-specific issuer: the multi-tenant `common` endpoint's issuer does not match the
+tokens, so it is refused.
+
+**Who gets in** (an org owner sets this under Organization > Members > Single sign-on):
+
+1. Someone whose IdP identity (provider + `sub`) is linked signs in to that account, whatever
+   email the IdP now sends.
+2. Otherwise an account with the same verified email is linked on first SSO login (not the
+   provider's own admin account, and not an account already linked to another `sub` at that IdP).
+3. Otherwise an open invite for the email (`POST /api/org/invites`, 7 days) creates the account
+   in the inviting org with the invited role.
+4. Otherwise, if an org has **verified** the email's domain and turned auto-join on, the account
+   is created there as `viewer` (default) or `analyst`; never `owner` or `approver`. Verifying a
+   domain means publishing a DNS TXT record `_verdict-challenge.<domain>` =
+   `verdict-domain-verification=<value shown>`; a domain is verified for one org only.
+5. Anyone else is refused ("ask your organization's owner to invite you"), never placed in a
+   default org.
+
+**Require SSO.** An owner can require SSO for the org: members can then no longer log in with a
+password. Owners keep their password as a break-glass login unless the owner turns that off too
+(allowed only after that owner has signed in with SSO once). The provider's admin account always
+keeps its password. Existing sessions are not ended when SSO becomes required.
+
+**Audit and logs.** `sso.login`, `sso.link`, `sso.join`, `sso.refused` (with a reason),
+`sso.password.refused`, `sso.settings`, `sso.domain.*`, `sso.invite.*` are audit events with ids,
+the provider and a reason only. The callback's `code` and `state` are removed from log lines; the
+session hand-off code travels in the URL fragment, which never reaches a server.
+
 ## 1. While building
 
 - **Backend** runs on the laptop: `uvicorn verdict.api.main:app --reload --port 8000`

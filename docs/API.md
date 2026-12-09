@@ -45,6 +45,26 @@ The frontend builds against this file. Only the backend changes it. If something
   - Cached answers are kept per org: one org's answer is never served to another.
   - Settings (`/api/settings`) are shared by everyone, so only the provider can change them (`PUT` is admin only).
 
+### Single sign-on (OIDC)
+
+Configured by environment (docs/DEPLOYMENT.md, "Single sign-on"). Code: `verdict/api/routes/sso.py`.
+
+| Method and path | Who | Body | Returns |
+|---|---|---|---|
+| `GET /api/auth/sso/providers` | anyone | | `{providers: [{id, label}]}`; empty when SSO is off |
+| `GET /api/auth/sso/{provider}/start` | anyone (browser) | | 302 to the IdP with `state`, `nonce`, PKCE `S256`; sets the `verdict_sso` cookie. 404 for an unknown provider |
+| `GET /api/auth/sso/{provider}/callback` | the IdP's redirect | `?code&state` | 302 to `<base>/login/sso#code=<one-time code>`, or to `<base>/login?sso_error=<code>` |
+| `POST /api/auth/sso/exchange` | anyone | `{code}` | `{token, me}` as for login. The code works once, for 60 seconds; 401 otherwise |
+
+`sso_error` codes: `no_org` (no account, invite or verified domain), `email_unverified`,
+`invalid_state` (unknown, used, expired, or another browser's), `invalid_token` (signature, `iss`,
+`aud`/`azp`, `exp`, `iat`, `nonce` or `sub`), `token_exchange_failed`, `idp_unavailable`,
+`cancelled`, `inactive`, `identity_conflict` (the email belongs to an account linked to another
+identity at this IdP), `password_only` (the provider's admin account).
+
+When the org requires SSO, `POST /api/auth/login` answers 403 for its members (owners keep a
+password unless the org turned that off).
+
 ## Levels, decisions and reasons
 
 Every answer is decided by the trust engine (see [Trust decisions](#trust-decisions-allow-review-block)) and shown as one of three levels:
@@ -488,6 +508,19 @@ The response never holds the query's rows: failed invariant and execution detail
 | `PUT /api/databases/{id}/policy` | owner | a policy | the saved policy; 422 `{message, problems}` for an unknown table, column, role or join |
 | `GET /api/databases/{id}/access` | anyone | | `{database_id, role, max_rows, tables: {table: [columns]}}`: what the caller may read |
 
+Single sign-on settings (owner; see docs/DEPLOYMENT.md, "Single sign-on"):
+
+| Method and path | Who | Body | Returns |
+|---|---|---|---|
+| `GET /api/org/sso` | owner | | `{settings: {auto_join_role, require_sso, owner_password_fallback}, domains: [...], providers: [...]}` |
+| `PUT /api/org/sso` | owner | `{auto_join_role: null \| "viewer" \| "analyst", require_sso, owner_password_fallback}` | the settings. 422 for any other role; 409 to require SSO when no provider is configured, or to turn off the owners' password before you have signed in with SSO |
+| `POST /api/org/sso/domains` | owner | `{domain}` | `{id, domain, verified, verified_at, txt_name, txt_value, ...}`: publish the TXT record, then verify. 409 if the org added it already |
+| `POST /api/org/sso/domains/{id}/verify` | owner | | the domain, verified. 409 if the TXT record is missing or another org verified the domain |
+| `DELETE /api/org/sso/domains/{id}` | owner | | `{ok: true}` |
+| `GET /api/org/invites` | owner | | `[{id, email, org_role, created_at, expires_at, accepted_at, accepted_by, revoked_at}]` |
+| `POST /api/org/invites` | owner | `{email, role}` | the invite (7 days; a new one replaces an open one for the same email). 409 if the email has an account |
+| `DELETE /api/org/invites/{id}` | owner | | `{ok: true}`; 404 if unknown, used or revoked |
+
 A data policy (`verdict/trust/policy.py`):
 
 ```json
@@ -540,7 +573,9 @@ read-only through its connector in its own dialect. Another org gets 404.
 `GET /api/audit?limit=100&action=profile.` (approvers and owners; the org's own events, newest first):
 `{events: [{id, actor, action, target, detail, request_id, at}]}`. Actions: `trust.run` (decision,
 database, rows, elapsed, model per role), `profile.*`, `connection.*`, `contract.draft|import|approve`,
-`receipt.approve|reject`, `member.add|change`, `apikey.create|revoke`, `policy.update`. `detail` holds
+`receipt.approve|reject`, `member.add|change`, `apikey.create|revoke`, `policy.update`,
+`sso.login|link|join|refused|settings`, `sso.password.refused`, `sso.domain.add|verify|remove`,
+`sso.invite.create|revoke` (refusals with no account behind them are platform events). `detail` holds
 ids, counts and outcomes only. `action` must be letters and dots (422 otherwise).
 
 ## Evaluations (Model Performance)

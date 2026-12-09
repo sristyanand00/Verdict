@@ -211,6 +211,25 @@ def test_config_from_env_fails_closed():
     assert not cfg.enabled                                         # plain http only for localhost
 
 
+def test_google_issuer_alias_only_for_google():
+    google = SsoConfig.from_env({"VERDICT_SSO_PROVIDERS": "google", "VERDICT_SSO_REDIRECT_BASE": BASE,
+                                 "VERDICT_SSO_GOOGLE_ISSUER": "https://accounts.google.com",
+                                 "VERDICT_SSO_GOOGLE_CLIENT_ID": "id",
+                                 "VERDICT_SSO_GOOGLE_CLIENT_SECRET": "secret"}.get).providers["google"]
+    assert google.issuer_aliases == ("accounts.google.com",)
+    other = SsoConfig.from_env({"VERDICT_SSO_PROVIDERS": "okta", "VERDICT_SSO_REDIRECT_BASE": BASE,
+                                "VERDICT_SSO_OKTA_ISSUER": "https://acme.okta.com",
+                                "VERDICT_SSO_OKTA_CLIENT_ID": "id",
+                                "VERDICT_SSO_OKTA_CLIENT_SECRET": "secret"}.get).providers["okta"]
+    assert other.issuer_aliases == ()
+
+
+def test_issuer_without_scheme_is_refused_for_other_providers(env, idp):
+    client, _, _ = env
+    idp.overrides = {"iss": "idp.test"}
+    assert sso(client, idp) == ("error", "invalid_token")
+
+
 def test_app_refuses_to_start_with_broken_sso_config(monkeypatch):
     from verdict.api.main import create_app
 

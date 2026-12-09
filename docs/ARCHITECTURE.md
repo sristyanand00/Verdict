@@ -144,6 +144,7 @@ keyed by org (answer cache, schema cache); vector search filters by org and ACL.
 | Audit | `audit_events`: configuration, approvals, members, keys, policies, connections, and one event per trust run (decision, database, rows, model per role); append-only on SQLite and PostgreSQL (triggers refuse updates, and deletes outside the retention purge); retention `VERDICT_AUDIT_RETENTION_DAYS`, never below `audit_retention.min_days` (default 30). On PostgreSQL the purge is `audit_purge()`, a SECURITY DEFINER function owned by the table owner: the DML-only runtime role can call it but cannot open the delete guard or change the floor itself (migration 0003) |
 | Receipts | immutable (trigger), hashes instead of content |
 | Authentication | passwords (bcrypt), sessions, API keys (hashed); RBAC owner ⊃ approver ⊃ analyst ⊃ viewer; people-only permissions for approvals |
+| Single sign-on | OIDC code flow with PKCE (`api/sso.py`): state single-use, hashed, bound to the browser by a cookie; ID token signature from the issuer's JWKS (asymmetric algorithms only), `iss`, `aud`/`azp`, `exp`, `iat`, `nonce`, `sub`; verified email required. Accounts linked by (provider, `sub`); new accounts only by invite or a DNS-verified org domain with auto-join (viewer/analyst). Org option "require SSO" (owners keep a break-glass password unless turned off). Session handed over by a one-time code in the URL fragment. Client secrets from the environment only (migration 0004, docs/DEPLOYMENT.md) |
 
 ## 6. Contracts and governance
 
@@ -218,7 +219,7 @@ Meaningful agent numbers need a live run with the customer's profile.
 | Grain validation (join fan-out against the metric's grain) | done: `grain` check (semantic, review) on primary keys / unique constraints from SQLite and PostgreSQL; **skipped with a reason** where keys are unknown (warehouses, views, tables that declare no key) | `trust/grain.py`, `trust/keys.py`, §11 |
 | Contracts and approved joins in the database's SQL dialect | done (tested: PostgreSQL `::`, BigQuery backticks) | `engine/contracts.py`, `trust/policy.py` |
 | RLS, RBAC, audit log, retention, prompt-injection guards | done; audit deletes only through the purge on SQLite and PostgreSQL, purge as the table owner on PostgreSQL (tested on PostgreSQL 16) | `store/`, `rbac.py`, `audit_log.py`, migration 0003 |
-| SSO / OIDC | **not done** | §11 |
+| SSO / OIDC | done: code flow + PKCE, ID-token verification, sub-based linking, invites, DNS-verified domains with auto-join, "require SSO"; tested against a mock IdP; **Google and Entra not yet run live**; no SCIM or SAML | `api/sso.py`, `routes/sso.py`, migration 0004, §11 |
 | Encryption at rest of the whole database | infrastructure (disk/volume encryption); credentials encrypted in-app | §5 |
 | Docker, migrations, readiness, metrics, config validation | done | `docker-compose.postgres.yml`, `migrate.py`, `readiness.py` |
 | Web UI: Ask, Trust Center, Contracts, Agents, Profiles, Connections, Audit Log, Performance, Organization | done (`frontend/tests/` unit/UI tests + `e2e_browser_check.py`) | `frontend/` |
@@ -228,8 +229,14 @@ Meaningful agent numbers need a live run with the customer's profile.
 
 ## 11. Remaining gaps
 
-- **SSO/OIDC**: needs an identity-provider integration (OIDC code flow, org mapping, JIT
-  provisioning); not started.
+- **SSO limits**: tested against a mock IdP only; Google and Microsoft Entra are configured
+  from documentation and need one live login each (Entra needs the `xms_edov` optional claim).
+  No SCIM provisioning or deprovisioning: removing someone at the IdP does not turn off their
+  Verdict account or end its sessions (an owner turns the member off). No SAML. No single
+  logout. Requiring SSO does not end password sessions already open. A member's Verdict
+  email is not updated when the IdP's email changes (the link is by `sub`). Accounts made by SSO start with 0
+  credits, like members an owner adds. Domain verification is checked once (removing the TXT
+  record later does not unverify the domain).
 - **Live warehouse validation**: Snowflake, BigQuery and Databricks need a run against real
   read-only accounts (the connection test endpoint does this) and dialect-specific tuning of the
   trust policy's function allowlist, which today may refuse some warehouse functions (fail-closed: REVIEW/BLOCK).
