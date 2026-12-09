@@ -27,6 +27,7 @@ import os
 import threading
 import time
 import urllib.parse
+from collections.abc import Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
 from pathlib import Path
@@ -430,3 +431,74 @@ class FixedWriter:
     def write(self, prompt: str, n: int) -> list[str]:
         self.prompts.append(prompt)
         return [self.replies[i % len(self.replies)] for i in range(n)]
+
+
+class EmbeddingError(RuntimeError):
+    """The embedding server could not embed the texts (unreachable, refused, or a bad reply)."""
+
+
+class OpenAICompatEmbedder:
+    """Texts to vectors with any server that speaks the OpenAI ``/embeddings`` API
+    (OpenAI, Ollama, vLLM, LiteLLM). The ``Embedder`` of verdict/store/vectors.py.
+
+        OpenAICompatEmbedder("http://127.0.0.1:11434/v1", "nomic-embed-text")
+        OpenAICompatEmbedder("https://api.openai.com/v1", "text-embedding-3-small", api_key=...)
+
+    ``dim`` is learnt from the first reply (or given). Standard library only.
+    Raises EmbeddingError instead of returning a partial result.
+    """
+
+    def __init__(self, base_url: str, model: str, *, api_key: str | None = None, dim: int | None = None,
+                 timeout_s: float = 60.0, batch_size: int = 64):
+        self.base_url = base_url.rstrip("/")
+        self._url_ok = urllib.parse.urlsplit(self.base_url).scheme in ("http", "https")
+        self.model = model
+        self.api_key = api_key
+        self._dim = dim
+        self.timeout_s = timeout_s
+        self.batch_size = max(1, batch_size)
+
+    @property
+    def dim(self) -> int:
+        if self._dim is None:
+            self._dim = len(self.embed(["dimension probe"])[0])
+        return self._dim
+
+    def _headers(self) -> dict[str, str]:
+        h = {"Content-Type": "application/json", "User-Agent": "verdict/1.0"}
+        if self.api_key:
+            h["Authorization"] = f"Bearer {self.api_key}"
+        return h
+
+    def _batch(self, texts: list[str]) -> list[list[float]]:
+        import urllib.error
+        import urllib.request
+
+        if not self._url_ok:
+            raise EmbeddingError(f"embedding server URL must be http or https: {self.base_url!r}")
+        body = json.dumps({"model": self.model, "input": texts}).encode("utf-8")
+        req = urllib.request.Request(  # noqa: S310  (http/https only: checked just above)
+            f"{self.base_url}/embeddings", data=body, headers=self._headers(), method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:  # noqa: S310  (http/https only)
+                data = json.loads(resp.read().decode("utf-8"))
+            items = sorted(data["data"], key=lambda d: d.get("index", 0))
+            vectors = [[float(x) for x in d["embedding"]] for d in items]
+        except urllib.error.HTTPError as e:
+            raise EmbeddingError(f"HTTP {e.code} from the embedding server") from None
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException) as e:
+            raise EmbeddingError(f"{type(e).__name__} from the embedding server") from None
+        if len(vectors) != len(texts) or not vectors or any(len(v) != len(vectors[0]) for v in vectors):
+            raise EmbeddingError("the embedding server returned the wrong number or size of vectors")
+        if self._dim is not None and len(vectors[0]) != self._dim:
+            raise EmbeddingError(f"expected {self._dim}-dimensional vectors, got {len(vectors[0])}")
+        return vectors
+
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        out: list[list[float]] = []
+        items = list(texts)
+        for i in range(0, len(items), self.batch_size):
+            out += self._batch(items[i:i + self.batch_size])
+        if out and self._dim is None:
+            self._dim = len(out[0])
+        return out

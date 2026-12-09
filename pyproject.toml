@@ -42,6 +42,7 @@ app = [
     "authlib>=1.3",
     "httpx>=0.27",
     "dnspython>=2.6",
+    "pypdf>=5.0",
 ]
 train = [
     "torch>=2.0.0",
