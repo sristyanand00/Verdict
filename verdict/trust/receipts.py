@@ -65,7 +65,8 @@ def build_receipt(
         "policy_sha256": sha256(dict(policy)),
         "contracts": [{"metric_id": c["metric_id"], "version": c["version"], "sha256": sha256(c["contract"])}
                       for c in contracts],
-        "agents": [{k: c.get(k) for k in ("agent", "provider", "prompt_version", "prompt_sha256", "attempts", "ok")}
+        "agents": [{k: c.get(k) for k in ("agent", "provider", "prompt_version", "prompt_sha256", "attempts", "ok",
+                                          "output_sha256", "transient_retries")}
                    for c in calls],
         "challenger_view_sha256": challenger_view_sha256,
         "sql_sha256": sha256(sql) if sql else None,

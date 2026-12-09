@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
 import threading
 import time
@@ -50,7 +51,7 @@ from verdict.agents.prompts import (
     challenger_view_prompt,
     verifier_prompt,
 )
-from verdict.agents.provider import Provider, StructuredOutputError, structured
+from verdict.agents.provider import Provider, RetryingProvider, StructuredOutputError, structured
 from verdict.agents.schemas import (
     AnalystPlan,
     ChallengerReview,
@@ -74,6 +75,8 @@ T = TypeVar("T", bound=BaseModel)
 Executor = Callable[[str], ExecutionResult]
 
 DEFAULT_AGENT_TIMEOUT_S = 120.0
+#: Extra tries per agent call after a transient provider failure (VERDICT_AGENT_RETRIES).
+TRANSIENT_RETRIES = int(os.environ.get("VERDICT_AGENT_RETRIES", "1"))
 
 #: Agent and evidence checks that must pass, besides the engine's, for ALLOW.
 AGENT_REQUIRED = ("analyst_plan", "approved_metrics", "challenger_view", "challenger_review",
@@ -106,6 +109,10 @@ class AgentCall:
     error: str | None
     started_at: float          # time.monotonic(), for ordering
     finished_at: float
+    #: sha256 of the validated output (JSON), binding the receipt to what the agent said
+    output_sha256: str | None = None
+    #: extra tries after transient provider failures (rate limit, 5xx, dropped connection)
+    transient_retries: int = 0
 
 
 @dataclass
@@ -169,8 +176,9 @@ def _ask(prompt: Prompt, provider: Provider, model: type[T], deadline: float | N
          cancel: threading.Event | None = None) -> tuple[T | None, AgentCall]:
     started = time.monotonic()
     value, attempts, error = None, 0, None
+    retrying = RetryingProvider(provider, retries=TRANSIENT_RETRIES)
     try:
-        out = structured(provider, prompt.text, model, deadline=deadline, cancel_event=cancel)
+        out = structured(retrying, prompt.text, model, deadline=deadline, cancel_event=cancel)
         value, attempts = out.value, out.attempts
     except StructuredOutputError as e:
         attempts, error = 2, redact(f"invalid output: {'; '.join(e.problems[:3])}")[:300]
@@ -179,7 +187,9 @@ def _ask(prompt: Prompt, provider: Provider, model: type[T], deadline: float | N
         error = redact(f"{e.__class__.__name__}: {e}")[:300]
     call = AgentCall(prompt.role, prompt.version, provider.name,
                      hashlib.sha256(prompt.text.encode()).hexdigest(), attempts, value is not None, error,
-                     started, time.monotonic())
+                     started, time.monotonic(),
+                     output_sha256=hashlib.sha256(value.model_dump_json().encode()).hexdigest() if value else None,
+                     transient_retries=retrying.retries)
     return value, call
 
 
@@ -276,12 +286,14 @@ async def run_pipeline(
     candidate: AnalystPlan | None = None, use_agents: bool = True,
     agent_timeout_s: float = DEFAULT_AGENT_TIMEOUT_S,
     result_checks: Callable[[ExecutionResult, str], list[Check]] | None = None,
+    extra_checks: Sequence[Check] = (),
 ) -> PipelineResult:
     """``candidate``: verify this plan instead of asking Agent 1 (Agent 2 still reads
     the question independently, and never sees the candidate before its own
     reading). ``use_agents=False``: deterministic checks only, no model calls;
     the agent checks are then not required, and the receipt says so.
-    ``result_checks(result, sql)``: more checks on a successful result, run before Agent 3."""
+    ``result_checks(result, sql)``: more checks on a successful result, run before Agent 3.
+    ``extra_checks``: checks decided before the run (e.g. agent independence), counted in the decision."""
     if ctx.trust is None:
         raise ValueError("the context has no trust inputs; build it with build_context")
     if providers is None and (use_agents or candidate is None):
@@ -337,7 +349,7 @@ async def run_pipeline(
             evidence_checks = verifier_checks(ctx, res.verifier, res.execution, engine_checks)
 
     # 6. The decision over every check.
-    res.checks = engine_checks + agent_checks(ctx, res) + evidence_checks
+    res.checks = engine_checks + agent_checks(ctx, res) + evidence_checks + list(extra_checks)
     uses_metrics = bool(res.evaluation and res.evaluation.uses_metrics)
     required = AGENT_REQUIRED if use_agents else ("analyst_plan", "approved_metrics")
     res.decision = decide(res.checks, required_checks(uses_metrics, required))
