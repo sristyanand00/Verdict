@@ -14,10 +14,23 @@ export type Reason = {
 export type CheckStatus = 'pass' | 'fail' | 'off' | 'info'
 
 export type Check = {
-  key: string // safe, ran, agreement, not_empty, no_split, known_numbers, second_model, sanity
+  key: string // a trust-engine check: read_only_sql, authorized_columns, contract_filters, execution_ok, ...
   name: string
   status: CheckStatus
   detail: string
+  category?: string // policy, permission, semantic, execution, invariant, agent, evidence
+  severity?: 'block' | 'review' | null
+}
+
+export type Decision = 'ALLOW' | 'REVIEW' | 'BLOCK'
+
+export type TrustInfo = {
+  decision: Decision
+  rules_version: string
+  missing: string[]
+  challenger_view: { interpretation: string; alternative_interpretations: string[]; risks: string[] } | null
+  challenger_review: { same_question: boolean; findings: { kind: string; severity: string; detail: string }[]; summary: string } | null
+  verifier: { supported: boolean; answer_summary: string } | null
 }
 
 export type Group = {
@@ -45,6 +58,8 @@ export type MeaningOption = {
   rows: unknown[][]
   size: number
   answer_text: string | null
+  decision?: string // the trust engine's decision for this reading
+  reading?: string // the analyst's or the challenger's interpretation
 }
 
 export type TestedTrust = {
@@ -163,6 +178,15 @@ export type AskResponse = {
   chart?: ChartSpec | null
   narrative?: Narrative | null
   suggested_followups?: string[]
+  // trust engine (ALLOW / REVIEW / BLOCK) and its receipt
+  decision?: Decision
+  receipt_id?: string
+  approval_status?: string
+  summary?: string | null
+  interpretation?: string | null
+  assumptions?: string[]
+  clarification_question?: string | null
+  trust?: TrustInfo
 }
 
 export type AskSummary = {
@@ -303,6 +327,8 @@ export type User = {
   role: Role
   active: boolean
   created_at: string
+  org_id?: string
+  org_role?: OrgRole
 }
 
 export type Prices = {
@@ -463,10 +489,10 @@ export type AdminCacheEntry = {
 export type HealthStatus = {
   ok: boolean
   app_db: boolean
+  app_db_engine?: 'sqlite' | 'postgresql'
   databases: Record<string, boolean>
   models: Record<string, boolean>
-  attempts: number
-  thresholds_placeholder: boolean
+  trust_rules?: string
   results_ready: boolean
 }
 
@@ -474,3 +500,122 @@ export type AskStageEvent = {
   stage: string
   detail: string
 }
+
+// -- trust engine, contracts, receipts, organization, evaluations (docs/API.md) -----------------
+
+export type OrgRole = 'owner' | 'approver' | 'analyst' | 'viewer'
+
+export type OrgInfo = { org: { id: string; name: string }; role: OrgRole; permissions: string[]; roles: OrgRole[] }
+
+export type Member = { id: string; name: string; email: string; org_role: OrgRole; active: boolean; created_at: string }
+
+export type ApiKeyRow = {
+  id: string
+  name: string
+  prefix: string
+  user_id: string
+  created_by: string
+  created_at: string
+  revoked_at: string | null
+  last_used_at: string | null
+  key?: string // only in the answer to POST, shown once
+  role?: OrgRole
+}
+
+export type TableRule = { roles: OrgRole[]; restricted_columns: Record<string, OrgRole[]> }
+export type DataPolicy = {
+  tables: Record<string, TableRule>
+  default_allow: boolean
+  approved_joins: string[]
+  max_rows: number
+  allow_cross_join: boolean
+}
+export type PolicyResponse = { database_id: string; custom: boolean; policy: DataPolicy }
+
+export type ContractStatus = 'draft' | 'approved' | 'superseded'
+export type Invariant =
+  | { kind: 'range'; min?: number | null; max?: number | null }
+  | { kind: 'at_most'; other_metric: string }
+  | { kind: 'sum_of'; parts: string[]; minus?: string[]; tolerance?: number }
+export type ContractBody = {
+  metric_id: string
+  description: string
+  expression: string
+  required_filters: string[]
+  dimensions: string[]
+  grain: string
+  owner: string
+  invariants?: Invariant[]
+}
+export type Contract = {
+  id: string
+  database_id: string
+  metric_id: string
+  version: number
+  status: ContractStatus
+  contract: ContractBody
+  created_by: string
+  created_at: string
+  approved_by: string | null
+  approved_at: string | null
+}
+
+export type TrustCheck = {
+  name: string
+  category: string
+  status: 'passed' | 'failed' | 'skipped'
+  severity: 'block' | 'review'
+  detail: string
+}
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'not_required'
+export type Receipt = {
+  id: string
+  user_id: string
+  ask_id: string | null
+  decision: Decision
+  approval_status: ApprovalStatus
+  approved_by: string | null
+  approved_at: string | null
+  approval_note: string | null
+  created_at: string
+  payload_sha256: string
+  payload: {
+    decision: Decision
+    reasons: string[]
+    checks: TrustCheck[]
+    database_id: string
+    agents: { agent: string; provider: string; prompt_version: string; ok: boolean }[]
+    contracts: { metric_id: string; version: number }[]
+    result: { status: string; row_count: number; truncated: boolean } | null
+    rules_version: string
+    verification_id?: string
+    mode?: string
+  }
+}
+
+export type EvaluationSummary = {
+  agents: string
+  cases: number
+  accuracy: number
+  false_allow_rate: number
+  false_block_rate: number
+  review_rate: number
+  semantic_accuracy: number
+  security_violations: number
+  latency_ms_mean: number
+  latency_ms_p95: number
+  tokens: number
+  cost: number
+  by_category: Record<string, { cases: number; accuracy: number }>
+  decisions: Record<string, number>
+}
+export type EvaluationCase = {
+  id: string
+  category: string
+  expected: Decision
+  decision: Decision
+  correct: boolean
+  latency_ms: number
+  reasons: string[]
+}
+export type Evaluation = { id: string; suite: string; created_at: string; user_id: string | null; summary: EvaluationSummary; cases?: EvaluationCase[] }

@@ -9,14 +9,18 @@ import Account from './screens/Account'
 import Admin from './screens/Admin'
 import Arena from './screens/Arena'
 import Ask from './screens/Ask'
+import Contracts from './screens/Contracts'
 import Data from './screens/Data'
 import History from './screens/History'
 import Knowledge from './screens/Knowledge'
 import Landing from './screens/Landing'
 import Login from './screens/Login'
+import OrgSettings from './screens/OrgSettings'
+import Performance from './screens/Performance'
 import Review from './screens/Review'
 import ReviewDetail from './screens/ReviewDetail'
 import Saved from './screens/Saved'
+import TrustCenter from './screens/TrustCenter'
 
 // The working pages need a logged-in user; send everyone else to the login page.
 function RequireLogin({ children }: { children: ReactNode }) {
@@ -61,6 +65,10 @@ export default function App() {
             <Route path="/review" element={<Review />} />
             <Route path="/review/:id" element={<ReviewDetail />} />
             <Route path="/knowledge" element={<Knowledge key="learned" mode="learned" />} />
+            <Route path="/contracts" element={<Contracts />} />
+            <Route path="/trust" element={<TrustCenter />} />
+            <Route path="/performance" element={<Performance />} />
+            <Route path="/organization" element={<OrgSettings />} />
             <Route
               path="/arena"
               element={

@@ -49,7 +49,6 @@ function prefersReducedMotion() {
 export function FlowStory() {
   const [phase, setPhase] = useState(() => (prefersReducedMotion() ? PHASES.length - 1 : 0))
   const [playing, setPlaying] = useState(() => !prefersReducedMotion())
-  const [typed, setTyped] = useState(0)
 
   // advance through the phases
   useEffect(() => {
@@ -57,17 +56,6 @@ export function FlowStory() {
     const t = setTimeout(() => setPhase((p) => (p + 1) % PHASES.length), PHASES[phase].ms)
     return () => clearTimeout(t)
   }, [phase, playing])
-
-  // type the question out during the first phase
-  useEffect(() => {
-    if (phase !== 0) {
-      setTyped(QUESTION.length)
-      return
-    }
-    setTyped(0)
-    const t = setInterval(() => setTyped((n) => (n >= QUESTION.length ? n : n + 1)), 38)
-    return () => clearInterval(t)
-  }, [phase])
 
   const cur = PHASES[phase]
   const done = phase === PHASES.length - 1
@@ -133,7 +121,7 @@ export function FlowStory() {
 
           {/* work area */}
           <div className="flex min-w-0 flex-col items-center justify-center">
-            <Work phase={phase} typed={typed} />
+            <Work phase={phase} />
           </div>
 
           {/* Verdict */}
@@ -174,14 +162,30 @@ export function FlowStory() {
   )
 }
 
-function Work({ phase, typed }: { phase: number; typed: number }) {
+// Types the question out while `animate` is on. The parent remounts it (a new key)
+// each time the first phase starts, so it begins again from the first letter.
+function TypedQuestion({ animate }: { animate: boolean }) {
+  const [typed, setTyped] = useState(animate ? 0 : QUESTION.length)
+  useEffect(() => {
+    if (!animate) return
+    const t = setInterval(() => setTyped((n) => (n >= QUESTION.length ? n : n + 1)), 38)
+    return () => clearInterval(t)
+  }, [animate])
+  return (
+    <>
+      {QUESTION.slice(0, typed)}
+      {typed < QUESTION.length && <span className="ml-0.5 inline-block h-5 w-2 translate-y-1 animate-pulse bg-accent" />}
+    </>
+  )
+}
+
+function Work({ phase }: { phase: number }) {
   if (phase <= 1) {
     return (
       <div className="w-full max-w-[34rem] rounded-2xl border border-line bg-surface p-5">
         <div className="mb-2 text-[0.7rem] font-extrabold uppercase tracking-[0.14em] text-muted">Question</div>
         <div className="font-mono text-lg">
-          {QUESTION.slice(0, typed)}
-          {typed < QUESTION.length && <span className="ml-0.5 inline-block h-5 w-2 translate-y-1 animate-pulse bg-accent" />}
+          <TypedQuestion key={phase === 0 ? 'typing' : 'shown'} animate={phase === 0} />
         </div>
       </div>
     )
