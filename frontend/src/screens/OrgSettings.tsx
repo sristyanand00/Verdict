@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { SsoSettings } from '../components/SsoSettings'
 import { api, notifyChanged } from '../lib/api'
 import { describeError } from '../lib/errors'
 import { formatDate } from '../lib/format'
@@ -79,7 +80,10 @@ export default function OrgSettings({ section = 'overview' }: { section?: OrgSec
       {section === 'overview' && <OverviewSection onError={setError} />}
       {section === 'members' &&
         (canMembers ? (
-          <Members myId={me?.user.id ?? ''} />
+          <>
+            <Members myId={me?.user.id ?? ''} />
+            <SsoSettings />
+          </>
         ) : (
           <PermissionGateMessage title="Members and roles" message="Only organization owners can manage members and roles." />
         ))}

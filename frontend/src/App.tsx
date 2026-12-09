@@ -18,7 +18,7 @@ import Data from './screens/Data'
 import History from './screens/History'
 import Knowledge from './screens/Knowledge'
 import Landing from './screens/Landing'
-import Login from './screens/Login'
+import Login, { SsoComplete } from './screens/Login'
 import OrgSettings from './screens/OrgSettings'
 import Performance from './screens/Performance'
 import Profiles from './screens/Profiles'
@@ -72,6 +72,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<Landing />} />
           <Route path="/login" element={<Login mode="login" />} />
+          <Route path="/login/sso" element={<SsoComplete />} />
           <Route path="/signup" element={<Login mode="signup" />} />
           <Route
             element={

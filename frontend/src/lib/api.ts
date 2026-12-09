@@ -40,7 +40,11 @@ import type {
   Member,
   ModelInfo,
   MonitorCadence,
+  OrgDomain,
   OrgInfo,
+  OrgInvite,
+  OrgSsoInfo,
+  OrgSsoSettings,
   OrgRole,
   PolicyResponse,
   ProfileConfig,
@@ -52,6 +56,7 @@ import type {
   SavedItem,
   Settings,
   SqlRunResult,
+  SsoProvider,
   TenantProfile,
   TestedTrust,
   ThreadSummary,
@@ -167,6 +172,12 @@ export const api = {
     setToken(null)
   },
   me: (signal?: AbortSignal) => get<Me>('/me', signal),
+
+  // single sign-on: the browser goes to ssoStartUrl (a full page load, not fetch); the
+  // callback comes back to /login/sso#code=..., and that one-time code becomes a session
+  ssoProviders: (signal?: AbortSignal) => get<{ providers: SsoProvider[] }>('/auth/sso/providers', signal),
+  ssoStartUrl: (providerId: string) => `${BASE}/api/auth/sso/${q(providerId)}/start`,
+  ssoExchange: (code: string) => post<AuthResponse>('/auth/sso/exchange', { code }),
   myUsage: (signal?: AbortSignal) => get<LedgerEntry[]>('/me/usage', signal),
 
   // provider (admin only)
@@ -412,6 +423,14 @@ export const api = {
   changeMember: (id: string, change: { role?: OrgRole; active?: boolean }) =>
     put<Member>(`/org/members/${q(id)}`, change),
   apiKeys: (signal?: AbortSignal) => get<ApiKeyRow[]>('/org/api-keys', signal),
+  orgSso: (signal?: AbortSignal) => get<OrgSsoInfo>('/org/sso', signal),
+  putOrgSso: (settings: OrgSsoSettings) => put<OrgSsoSettings>('/org/sso', settings),
+  addSsoDomain: (domain: string) => post<OrgDomain>('/org/sso/domains', { domain }),
+  verifySsoDomain: (id: string) => post<OrgDomain>(`/org/sso/domains/${q(id)}/verify`),
+  deleteSsoDomain: (id: string) => del<{ ok: true }>(`/org/sso/domains/${q(id)}`),
+  invites: (signal?: AbortSignal) => get<OrgInvite[]>('/org/invites', signal),
+  createInvite: (email: string, role: OrgRole) => post<OrgInvite>('/org/invites', { email, role }),
+  revokeInvite: (id: string) => del<{ ok: true }>(`/org/invites/${q(id)}`),
   createApiKey: (name: string, role: 'analyst' | 'viewer' | OrgRole) =>
     post<ApiKeyRow>('/org/api-keys', { name, role }),
   revokeApiKey: (id: string) => del<ApiKeyRow>(`/org/api-keys/${q(id)}`),

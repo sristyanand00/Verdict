@@ -1035,3 +1035,37 @@ export type AuditEvent = {
 export type AuditResponse = {
   events: AuditEvent[]
 }
+
+// -- single sign-on (OIDC) ----------------------------------------------------------
+
+export type SsoProvider = { id: string; label: string }
+
+export type OrgSsoSettings = {
+  auto_join_role: 'analyst' | 'viewer' | null
+  require_sso: boolean
+  owner_password_fallback: boolean
+}
+
+export type OrgDomain = {
+  id: string
+  domain: string
+  verified: boolean
+  verified_at: string | null
+  created_at: string
+  txt_name: string
+  txt_value: string
+}
+
+export type OrgSsoInfo = { settings: OrgSsoSettings; domains: OrgDomain[]; providers: SsoProvider[] }
+
+export type OrgInvite = {
+  id: string
+  email: string
+  org_role: OrgRole
+  created_by: string | null
+  created_at: string
+  expires_at: string
+  accepted_at: string | null
+  accepted_by: string | null
+  revoked_at: string | null
+}
