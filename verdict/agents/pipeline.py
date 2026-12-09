@@ -25,6 +25,11 @@ Agent outputs become checks like any other evidence; they can hold a decision
 at REVIEW, never lift it to ALLOW alone. Each agent call has a deadline and a
 cancel event: on timeout the call is cancelled, not left running. A failing
 agent is recorded and the pipeline goes on as far as it can.
+
+Time: with a ``Budget`` (verdict/agents/budget.py) each stage (1: analyst and
+challenger view, 2: review, 4: verifier) gets its share of the time still left,
+so a fast stage leaves more for the later ones. Without one, every call gets
+``agent_timeout_s``.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
+from verdict.agents.budget import Budget, Stage
 from verdict.agents.context import AgentContext
 from verdict.agents.prompts import (
     EVIDENCE_ROWS,
@@ -185,6 +191,10 @@ def _ask(prompt: Prompt, provider: Provider, model: type[T], deadline: float | N
     except Exception as e:  # noqa: BLE001  (a failing agent is recorded; the pipeline goes on)
         # The error reaches the answer and the receipt: never an endpoint key or password.
         error = redact(f"{e.__class__.__name__}: {e}")[:300]
+        if deadline is not None and time.monotonic() >= deadline:
+            # The provider gave up because the stage ran out of time (a socket timeout racing
+            # the stage's own): a timeout, not an unreachable model.
+            error = redact(f"timed out ({e.__class__.__name__}: {e})")[:300]
     call = AgentCall(prompt.role, prompt.version, provider.name,
                      hashlib.sha256(prompt.text.encode()).hexdigest(), attempts, value is not None, error,
                      started, time.monotonic(),
@@ -284,7 +294,7 @@ async def _no_agent(*_: Any) -> tuple[None, None]:
 async def run_pipeline(
     ctx: AgentContext, providers: Providers | None, execute: Executor, *,
     candidate: AnalystPlan | None = None, use_agents: bool = True,
-    agent_timeout_s: float = DEFAULT_AGENT_TIMEOUT_S,
+    agent_timeout_s: float = DEFAULT_AGENT_TIMEOUT_S, budget: Budget | None = None,
     result_checks: Callable[[ExecutionResult, str], list[Check]] | None = None,
     extra_checks: Sequence[Check] = (),
 ) -> PipelineResult:
@@ -293,18 +303,24 @@ async def run_pipeline(
     reading). ``use_agents=False``: deterministic checks only, no model calls;
     the agent checks are then not required, and the receipt says so.
     ``result_checks(result, sql)``: more checks on a successful result, run before Agent 3.
-    ``extra_checks``: checks decided before the run (e.g. agent independence), counted in the decision."""
+    ``extra_checks``: checks decided before the run (e.g. agent independence), counted in the decision.
+    ``budget``: time per stage (see verdict/agents/budget.py); without it every agent call
+    gets ``agent_timeout_s``."""
     if ctx.trust is None:
         raise ValueError("the context has no trust inputs; build it with build_context")
     if providers is None and (use_agents or candidate is None):
         raise ValueError("providers are needed when agents are used or there is no candidate")
     res = PipelineResult(dropped_contracts=list(ctx.dropped_contracts))
 
+    def timeout(stage: Stage) -> float:
+        return budget.stage(stage) if budget is not None else agent_timeout_s
+
     # 1. Agent 1 (or the candidate) and Agent 2's independent reading, at the same time.
     # (providers is set whenever candidate is None or use_agents: checked above)
-    first = (_bounded(run_analyst, agent_timeout_s, "primary_analyst", providers.analyst, ctx, providers.analyst)
+    stage1_s = timeout("stage1")
+    first = (_bounded(run_analyst, stage1_s, "primary_analyst", providers.analyst, ctx, providers.analyst)
              if candidate is None and providers is not None else _no_agent())
-    second = (_bounded(run_challenger_view, agent_timeout_s, "independent_challenger", providers.challenger,
+    second = (_bounded(run_challenger_view, stage1_s, "independent_challenger", providers.challenger,
                        ctx, providers.challenger) if use_agents and providers is not None else _no_agent())
     (plan, a_call), (view, v_call) = await asyncio.gather(first, second)
     if candidate is not None:
@@ -321,7 +337,8 @@ async def run_pipeline(
     if view is not None and plan is not None and providers is not None:
         prompt = challenger_review_prompt(ctx, view, plan)
         res.challenger_review, r_call = await _bounded(
-            _ask, agent_timeout_s, prompt.role, providers.challenger, prompt, providers.challenger, ChallengerReview)
+            _ask, timeout("review"), prompt.role, providers.challenger, prompt, providers.challenger,
+            ChallengerReview)
         res.calls.append(r_call)
 
     # 3. The trust engine: policy and semantics, then (if nothing blocked) the run and invariants.
@@ -343,7 +360,7 @@ async def run_pipeline(
         prompt = verifier_prompt(ctx, plan, res.challenger_review, [c.as_dict() for c in engine_checks],
                                  evidence(res.execution))
         res.verifier, f_call = await _bounded(
-            _ask, agent_timeout_s, prompt.role, providers.verifier, prompt, providers.verifier, VerifierReport)
+            _ask, timeout("verifier"), prompt.role, providers.verifier, prompt, providers.verifier, VerifierReport)
         res.calls.append(f_call)
         if res.verifier is not None:
             evidence_checks = verifier_checks(ctx, res.verifier, res.execution, engine_checks)
