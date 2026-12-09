@@ -18,6 +18,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from verdict.api.audit_log import audit
 from verdict.api.auth import current_user
 from verdict.api.deps import state
 from verdict.rbac import RESOLVE_REVIEW, can
@@ -87,4 +88,6 @@ def resolve(receipt_id: str, body: ResolveRequest, request: Request, user: Curre
         raise HTTPException(409, str(e)) from None
     if done is None:
         raise HTTPException(404, f"Unknown receipt: {receipt_id}")
+    audit(s.store, user, "receipt.approve" if body.approve else "receipt.reject", receipt_id,
+          {"receipt_id": receipt_id, "decision": done.get("decision")})
     return _view(done)

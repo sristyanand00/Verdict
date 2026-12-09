@@ -22,6 +22,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 
+from verdict.api.audit_log import audit
 from verdict.api.auth import current_user, require
 from verdict.api.deps import get_database, state
 from verdict.api.routes.data import database_tables
@@ -91,7 +92,10 @@ def create_contract(body: ContractCreate, request: Request, user: Drafter) -> di
         c = validate_contract(body.contract, _tables(db))
     except ContractError as e:
         raise _invalid(e) from None
-    return _view(s.store.add_contract(user["id"], db.id, c.model_dump()))
+    row = s.store.add_contract(user["id"], db.id, c.model_dump())
+    audit(s.store, user, "contract.draft", row["id"], {"metric_id": row["metric_id"], "version": row["version"],
+                                                       "database_id": db.id})
+    return _view(row)
 
 
 @router.post("/contracts/import")
@@ -105,6 +109,7 @@ def import_contracts(body: ContractImport, request: Request, user: Drafter) -> l
     except ContractError as e:
         raise _invalid(e) from None
     rows = s.store.add_contracts(user["id"], db.id, [c.model_dump() for c in contracts])
+    audit(s.store, user, "contract.import", db.id, {"database_id": db.id, "count": len(rows)})
     return [_view(r) for r in rows]
 
 
@@ -149,4 +154,6 @@ def approve(contract_id: str, request: Request, user: CurrentUser) -> dict:
         raise HTTPException(409, str(e)) from None
     if done is None:
         raise HTTPException(404, f"Unknown contract: {contract_id}")
+    audit(s.store, user, "contract.approve", contract_id, {"metric_id": done["metric_id"],
+                                                           "version": done["version"], "database_id": db.id})
     return _view(done)

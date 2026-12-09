@@ -27,18 +27,22 @@ from verdict.api.deps import tested_trust
 from verdict.api.limits import BodyLimitMiddleware
 from verdict.api.logs import install_logging
 from verdict.api.observability import METRICS, ObservabilityMiddleware, cors_origins
+from verdict.api.readiness import purge_audit_events, readiness, startup_problems
 from verdict.api.routes import (
     accounts,
     admin_stats,
     agents,
     arena_run,
     ask,
+    audit,
+    connections,
     contracts,
     data,
     evaluations,
     knowledge,
     models,
     org,
+    profiles,
     receipts,
     results,
     review,
@@ -73,6 +77,11 @@ FRONTEND_DIST = _resolve_frontend_dist()
 def create_app(app_state: AppState | None = None, frontend_dist: Path | None = FRONTEND_DIST) -> FastAPI:
     install_logging()                          # credentials never reach the logs
     state_obj = app_state or AppState.from_env()
+    if app_state is None:                      # configured from the environment: refuse a broken setup
+        problems = startup_problems(state_obj)
+        if problems:
+            state_obj.store.close()
+            raise RuntimeError("Verdict will not start: " + "; ".join(problems))
     stop_event = threading.Event()
     monitor_thread: threading.Thread | None = None
 
@@ -115,13 +124,14 @@ def create_app(app_state: AppState | None = None, frontend_dist: Path | None = F
     # including CORS preflights and body-size refusals.
     app.add_middleware(ObservabilityMiddleware)
     _pool_timeout_handler(app)
+    _roster_error_handler(app)
 
     # Login, signup and the account pages check the login themselves. Every
     # other /api route needs a logged-in, active account. /api/health and the
     # website files are open.
     app.include_router(accounts.router, prefix="/api")
     for r in (ask, review, knowledge, contracts, agents, receipts, org, evaluations, data, models, results, saved,
-              arena_run, admin_stats):
+              arena_run, admin_stats, profiles, audit, connections):
         app.include_router(r.router, prefix="/api", dependencies=[Depends(current_user)])
     # The external verification API: versioned, outside /api, same credentials (login or API key).
     app.include_router(verify.router, dependencies=[Depends(current_user)])
@@ -151,7 +161,14 @@ def create_app(app_state: AppState | None = None, frontend_dist: Path | None = F
         return JSONResponse({"status": "ok" if db_ok else "degraded", "database": "ok" if db_ok else "down",
                              "trust_rules": DECISION_RULES_VERSION}, status_code=200 if db_ok else 503)
 
-    metrics_on = os.environ.get("VERDICT_METRICS", "on").strip().lower() not in ("0", "off", "false", "no")
+    @app.get("/ready")
+    def ready(request: Request) -> JSONResponse:
+        """For orchestrators: ready to take traffic (database up, migrations applied, a model
+        configured, connection secrets readable). Booleans only, no login."""
+        ok, checks = readiness(request.app.state.verdict)
+        return JSONResponse({"ready": ok, "checks": checks}, status_code=200 if ok else 503)
+
+    metrics_on =os.environ.get("VERDICT_METRICS", "on").strip().lower() not in ("0", "off", "false", "no")
     metrics_token = os.environ.get("VERDICT_METRICS_TOKEN", "").strip()
 
     @app.get("/metrics", include_in_schema=False)
@@ -178,6 +195,16 @@ def create_app(app_state: AppState | None = None, frontend_dist: Path | None = F
     return app
 
 
+def _roster_error_handler(app: FastAPI) -> None:
+    """An agent configuration that breaks the org's policy: 409 with the reason, never a weaker setup."""
+    from verdict.agents.roster import RosterError
+
+    @app.exception_handler(RosterError)
+    async def _roster(_request: Request, exc: RosterError) -> JSONResponse:
+        return JSONResponse({"detail": f"Agent configuration refused: {exc}. You were not charged."},
+                            status_code=409)
+
+
 def _pool_timeout_handler(app: FastAPI) -> None:
     """No free app-database connection in time: 503 with Retry-After, not 500."""
     try:
@@ -199,8 +226,9 @@ def _monitor_loop(
     ev = stop_event or threading.Event()
     while not ev.wait(interval_s):
         try:
-            with use_scope(SYSTEM):   # every org's due monitors
+            with use_scope(SYSTEM):   # every org's due monitors, then audit retention
                 saved.run_due_monitors(s)
+                purge_audit_events(s.store)
         except Exception as e:  # noqa: BLE001  (the scheduler thread must outlive any one sweep)
             # the type only: a driver message can quote row values
             log.warning("monitor sweep failed: %s", type(e).__name__)

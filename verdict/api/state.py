@@ -54,11 +54,15 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC
 from pathlib import Path
+from typing import Any
 
+from verdict.agents.roster import ROLES, RosterPolicy, parse_vendors
 from verdict.config import REPO_ROOT, data_root, db_path, results_root
+from verdict.connectors.registry import SchemaCache
 from verdict.engine.llm import FixedWriter, GeminiWriter, OpenAICompatWriter, SQLWriter
 from verdict.engine.prompts import get_version
 from verdict.engine.serving import PRODUCTION_DECODING, qwen_prompt_version
+from verdict.secretbox import SecretBox, secretbox_from_env
 from verdict.store.db import Store, open_store
 from verdict.store.scope import SYSTEM, use_scope
 from verdict.verifier.safety import read_only_uri
@@ -106,6 +110,10 @@ class Database:
     created_at: str = ""
     #: the org (tenant) an upload belongs to; None for preloaded databases
     org_id: str | None = None
+    #: tenant connections (source "connection"): builds the read-only connector, decrypting
+    #: the settings just in time, and reads the cached schema profile
+    connector_factory: Callable[[], Any] | None = field(default=None, repr=False, compare=False)
+    profile_loader: Callable[[], dict] | None = field(default=None, repr=False, compare=False)
 
     def visible_to(self, user: dict | None) -> bool:
         """Preloaded SQLite databases are for everyone; an upload for the
@@ -113,7 +121,13 @@ class Database:
         (Postgres) only for the provider: it has no SQLite authorizer, so its
         safety rests on the filter and the database role. ``user`` None means
         a trusted internal caller."""
-        if user is None or user.get("role") == "admin":
+        if user is None:
+            return True
+        if self.source == "connection":
+            # An org's own data source, with its credentials: its members only. Not even the
+            # platform admin uses another org's connection.
+            return self.org_id is not None and user.get("org_id") == self.org_id
+        if user.get("role") == "admin":
             return True
         if self.engine != "sqlite":
             return False
@@ -145,6 +159,8 @@ class Database:
 
     @property
     def available(self) -> bool:
+        if self.source == "connection":            # reachable or not shows on first use / the connection test
+            return True
         if self.engine == "postgres":
             return bool(self.dsn)
         return self.path.is_file()
@@ -229,6 +245,8 @@ class ModelEntry:
     arena_only: bool = False
     #: name of the environment variable holding this model's API key, if any
     api_key_env: str = ""
+    #: who runs it ("openai", "google", "self-hosted", ...); empty: read from kind and base_url
+    vendor: str = ""
     #: max concurrent requests sent to this model (1-2 for local Ollama, higher for vLLM/cloud)
     max_parallel: int | None = None
     #: prompt version from verdict.engine.prompts ("qwen_v1", "standard_v1")
@@ -415,6 +433,17 @@ class AppState:
     monitor_loop_enabled: bool = False
     # inspect-plan-repair loop after a failed or empty answer (extra model calls)
     auto_repair: bool = False
+    #: deployment default model per agent role ({"analyst": id, ...}); an org's active
+    #: profile overrides it, and a role left out uses the model the request asked for
+    agent_models: dict[str, str] = field(default_factory=dict)
+    #: deployment default agent policy (independence, vendors, row privacy)
+    agent_policy: RosterPolicy = field(default_factory=RosterPolicy)
+    #: encrypts tenant connection settings (VERDICT_SECRET_KEY); None: connections cannot be stored
+    secretbox: SecretBox | None = None
+    #: tenant connections' schema profiles, per (org, connection), a few minutes
+    schema_cache: SchemaCache = field(default_factory=SchemaCache)
+    #: per-query limit on tenant connections (warehouses), seconds
+    connection_query_timeout_s: float = 30.0
 
     def __post_init__(self) -> None:
         from concurrent.futures import ThreadPoolExecutor
@@ -468,6 +497,11 @@ class AppState:
             # which costs model calls. "Check due" in Saved runs them on demand.
             monitor_loop_enabled=_on(env("VERDICT_MONITOR_LOOP", "off")),
             auto_repair=_on(env("VERDICT_AUTO_REPAIR", "off")),
+            agent_models={r: env(f"VERDICT_AGENT_{r.upper()}_MODEL", "").strip() for r in ROLES
+                          if env(f"VERDICT_AGENT_{r.upper()}_MODEL", "").strip()},
+            agent_policy=_agent_policy(env),
+            secretbox=secretbox_from_env(env),
+            connection_query_timeout_s=float(env("VERDICT_CONNECTION_QUERY_TIMEOUT_S", "30")),
         )
 
     def prices(self) -> dict[str, int]:
@@ -506,14 +540,45 @@ class AppState:
     # databases
 
     def databases(self, user: dict | None = None) -> list[Database]:
-        """Preloaded databases plus the uploads ``user`` may see."""
+        """Preloaded databases, the uploads ``user`` may see, and their org's connections."""
         self.remove_old_uploads()
         ups = [
             Database(d["id"], d["name"], Path(d["path"]), d["source"], d.get("user_id"),
                      created_at=d.get("created_at") or "", org_id=d.get("org_id"))
             for d in self.store.list_databases()
         ]
-        return [d for d in self.preloaded + ups if d.visible_to(user)]
+        if user is None:                      # trusted internal caller (monitors): every org's
+            with use_scope(SYSTEM):
+                conn_rows = self.store.all_connections()
+        else:                                 # anyone else, the admin included: their own org's only
+            conn_rows = self.store.list_connections(user["org_id"]) if user.get("org_id") else []
+        conns = [self._connection_database(r) for r in conn_rows]
+        return [d for d in self.preloaded + ups + conns if d.visible_to(user)]
+
+    def _connection_database(self, row: dict) -> Database:
+        org, cid, engine = row["org_id"], row["id"], row["engine"]
+
+        def connector() -> Any:
+            return self.connector_for(org, cid, engine)
+
+        def profile() -> dict:
+            return self.schema_cache.get(org, cid, lambda: connector().profile())
+
+        return Database(cid, row["name"], Path(""), "connection", None, description=f"{engine} connection",
+                        engine=engine, created_at=row.get("created_at") or "", org_id=org,
+                        connector_factory=connector, profile_loader=profile)
+
+    def connector_for(self, org_id: str, connection_id: str, engine: str) -> Any:
+        """The read-only connector for a tenant connection; settings decrypted just now."""
+        from verdict.connectors.registry import build_connector
+        from verdict.secretbox import SecretBoxError
+
+        if self.secretbox is None:
+            raise SecretBoxError("VERDICT_SECRET_KEY is not set, so stored connection settings cannot be read")
+        secret = self.store.connection_secret(connection_id, org_id)
+        if secret is None:
+            raise LookupError("unknown connection")
+        return build_connector(engine, self.secretbox.decrypt(secret[0]))
 
     def database(self, db_id: str, user: dict | None = None) -> Database | None:
         return next((d for d in self.databases(user) if d.id == db_id), None)
@@ -558,3 +623,14 @@ class AppState:
         if not p.is_file():
             return None
         return json.loads(p.read_text(encoding="utf-8"))
+
+
+def _agent_policy(env) -> RosterPolicy:
+    """VERDICT_AGENT_INDEPENDENCE (off | challenger | all), VERDICT_AGENT_ALLOWED_VENDORS
+    (comma-separated; empty allows any), VERDICT_AGENT_ROWS_PRIVATE_ONLY (on | off)."""
+    mode = env("VERDICT_AGENT_INDEPENDENCE", "off").strip().lower()
+    if mode not in ("off", "challenger", "all"):
+        raise ValueError(f"VERDICT_AGENT_INDEPENDENCE must be off, challenger or all, not {mode!r}")
+    return RosterPolicy(independence=mode, allowed_vendors=parse_vendors(env("VERDICT_AGENT_ALLOWED_VENDORS", "")),
+                        rows_to_private_only=_on(env("VERDICT_AGENT_ROWS_PRIVATE_ONLY", "off")))
+

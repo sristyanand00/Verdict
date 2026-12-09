@@ -48,7 +48,12 @@ def _db_json(d, user: dict | None) -> dict:
             out["size_bytes"] = Path(d.path).stat().st_size
     if d.available:
         try:
-            if d.engine != "sqlite":
+            if d.profile_loader is not None:         # a tenant connection (cached discovery)
+                prof = d.profile_loader()
+                if prof.get("error"):
+                    raise ConnectionError("schema discovery failed")
+                out["tables_count"] = len(prof.get("tables", []))
+            elif d.engine != "sqlite":
                 from verdict.connectors import get_connector
 
                 prof = get_connector(d.dsn or d.path, engine=d.engine).profile()
@@ -73,10 +78,13 @@ def database_tables(db) -> list[dict]:
 
     from verdict.verifier.safety import read_only_uri
 
-    if db.engine != "sqlite":
-        from verdict.connectors import get_connector
+    if db.profile_loader is not None or db.engine != "sqlite":
+        if db.profile_loader is not None:             # a tenant connection (cached discovery)
+            prof = db.profile_loader()
+        else:
+            from verdict.connectors import get_connector
 
-        prof = get_connector(db.dsn or db.path, engine=db.engine).profile()
+            prof = get_connector(db.dsn or db.path, engine=db.engine).profile()
         return [
             {
                 "name": t["name"],
@@ -118,7 +126,9 @@ def profile(db_id: str, request: Request, user: dict = Depends(current_user)) ->
 
     s = state(request)
     db = get_database(s, db_id, user)
-    if db.engine != "sqlite":
+    if db.profile_loader is not None:                 # a tenant connection (cached discovery)
+        prof = {**db.profile_loader(), "database_id": db.id}
+    elif db.engine != "sqlite":
         from verdict.connectors import get_connector
 
         prof = get_connector(db.dsn or db.path, engine=db.engine).profile()

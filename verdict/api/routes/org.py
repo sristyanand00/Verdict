@@ -25,6 +25,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, ValidationError
 
+from verdict.api.audit_log import audit
 from verdict.api.auth import (
     MIN_PASSWORD,
     current_user,
@@ -110,6 +111,7 @@ def add_member(body: NewMember, request: Request, user: MemberAdmin) -> dict:
                                                org_id=_org(user), org_role=body.role)
     except EmailTaken:
         raise HTTPException(409, "An account with this email already exists.") from None
+    audit(state(request).store, user, "member.add", new["id"], {"member_id": new["id"], "role": body.role})
     return _member(new)
 
 
@@ -133,6 +135,9 @@ def change_member(user_id: str, body: MemberChange, request: Request, user: Memb
     member = s.store.get_user(user_id)
     if member is None:
         raise HTTPException(404, "Unknown member.")
+    audit(s.store, user, "member.change", user_id, {"member_id": user_id, "role": body.role,
+                                                    "status": None if body.active is None else
+                                                    ("active" if body.active else "inactive")})
     return _member(member)
 
 
@@ -147,6 +152,8 @@ def create_api_key(body: NewApiKey, request: Request, user: KeyAdmin) -> dict:
     key = new_api_key()
     row = state(request).store.create_api_key(_org(user), user["id"], body.name, body.role,
                                               token_hash(key), key[:10])
+    audit(state(request).store, user, "apikey.create", row["id"], {"key_id": row["id"], "role": body.role,
+                                                                     "name": body.name})
     return {**row, "key": key, "role": body.role}
 
 
@@ -155,6 +162,7 @@ def revoke_api_key(key_id: str, request: Request, user: KeyAdmin) -> dict:
     row = state(request).store.revoke_api_key(key_id, _org(user))
     if row is None:
         raise HTTPException(404, f"Unknown API key: {key_id}")
+    audit(state(request).store, user, "apikey.revoke", key_id, {"key_id": key_id})
     return row
 
 
@@ -201,6 +209,7 @@ def put_policy(db_id: str, body: dict, request: Request, user: PolicyAdmin) -> d
     if problems:
         raise HTTPException(422, {"message": "The policy cannot be used.", "problems": problems})
     s.store.put_data_policy(user["id"], db.id, policy.model_dump())
+    audit(s.store, user, "policy.update", db.id, {"database_id": db.id, "count": len(policy.tables)})
     return {"database_id": db.id, "custom": True, "policy": policy.model_dump()}
 
 
