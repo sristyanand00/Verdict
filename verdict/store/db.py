@@ -19,16 +19,21 @@ threads, and SQLite connections must not be shared between threads.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import sqlite3
 import uuid
 from contextlib import closing, contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar, overload
 
 from verdict.config import REPO_ROOT
+from verdict.rbac import APPROVER_ROLES
+from verdict.rbac import ORG_ROLES as RBAC_ROLES
+from verdict.store.scope import system
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS databases (
@@ -65,6 +70,35 @@ CREATE TABLE IF NOT EXISTS known_numbers (
     last_checked_at TEXT, last_ok INTEGER
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS orgs (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS contracts (
+    id TEXT PRIMARY KEY, org_id TEXT NOT NULL, database_id TEXT NOT NULL, metric_id TEXT NOT NULL,
+    version INTEGER NOT NULL, status TEXT NOT NULL, contract TEXT NOT NULL,
+    created_by TEXT, created_at TEXT NOT NULL, approved_by TEXT, approved_at TEXT,
+    UNIQUE (org_id, database_id, metric_id, version)
+);
+CREATE TABLE IF NOT EXISTS receipts (
+    id TEXT PRIMARY KEY, org_id TEXT NOT NULL, user_id TEXT, ask_id TEXT,
+    decision TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS receipts_org ON receipts(org_id, created_at);
+CREATE TABLE IF NOT EXISTS data_policies (
+    org_id TEXT NOT NULL, database_id TEXT NOT NULL, data_policy TEXT NOT NULL,
+    updated_by TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (org_id, database_id)
+);
+CREATE TABLE IF NOT EXISTS api_keys (
+    id TEXT PRIMARY KEY, org_id TEXT NOT NULL, user_id TEXT NOT NULL, name TEXT NOT NULL,
+    key_hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL, revoked_at TEXT, last_used_at TEXT
+);
+CREATE TABLE IF NOT EXISTS evaluations (
+    id TEXT PRIMARY KEY, org_id TEXT NOT NULL, user_id TEXT, suite TEXT NOT NULL,
+    summary TEXT NOT NULL, cases TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS contracts_one_approved
+    ON contracts(org_id, database_id, metric_id) WHERE status = 'approved';
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE UNIQUE,
     password_hash TEXT NOT NULL, role TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
@@ -110,9 +144,25 @@ CREATE INDEX IF NOT EXISTS ask_log_created ON ask_log(created_at);
 
 #: Columns added after the first release. Old app.db files get them on open.
 _ADDED_COLUMNS = {
-    "asks": [("user_id", "TEXT"), ("thread_id", "TEXT"), ("parent_ask_id", "TEXT")],
-    "review_items": [("user_id", "TEXT")],
-    "databases": [("user_id", "TEXT")],
+    "asks": [("user_id", "TEXT"), ("thread_id", "TEXT"), ("parent_ask_id", "TEXT"), ("org_id", "TEXT")],
+    "review_items": [("user_id", "TEXT"), ("org_id", "TEXT")],
+    "databases": [("user_id", "TEXT"), ("org_id", "TEXT")],
+    "users": [("org_id", "TEXT"), ("org_role", "TEXT NOT NULL DEFAULT 'owner'"),
+              ("service", "INTEGER NOT NULL DEFAULT 0")],
+    "meanings": [("org_id", "TEXT")],
+    "examples": [("org_id", "TEXT")],
+    "known_numbers": [("org_id", "TEXT")],
+    "ask_log": [("org_id", "TEXT")],
+    "ask_events": [("org_id", "TEXT")],
+    "credit_ledger": [("org_id", "TEXT")],
+    "ask_cache": [("org_id", "TEXT")],
+    "receipts": [
+        ("payload_sha256", "TEXT"),
+        ("approval_status", "TEXT NOT NULL DEFAULT 'not_required'"),
+        ("approved_by", "TEXT"),
+        ("approved_at", "TEXT"),
+        ("approval_note", "TEXT"),
+    ],
     "saved": [
         ("database_id", "TEXT"),
         ("question", "TEXT"),
@@ -124,8 +174,53 @@ _ADDED_COLUMNS = {
         ("history", "TEXT"),
         ("anomaly_detected", "INTEGER NOT NULL DEFAULT 0"),
         ("anomaly_detail", "TEXT"),
+        ("org_id", "TEXT"),
     ],
 }
+
+#: Tenant indexes, created after the org_id columns exist.
+_TENANT_INDEXES = """
+CREATE INDEX IF NOT EXISTS users_org ON users(org_id);
+CREATE INDEX IF NOT EXISTS databases_org ON databases(org_id);
+CREATE INDEX IF NOT EXISTS asks_org ON asks(org_id, created_at);
+CREATE INDEX IF NOT EXISTS review_org ON review_items(org_id, status);
+CREATE INDEX IF NOT EXISTS saved_org ON saved(org_id);
+CREATE INDEX IF NOT EXISTS receipts_pending ON receipts(org_id, approval_status);
+-- Receipts are an audit record: never deleted; content, decision, requester
+-- and org never change; the approval fields change once, from 'pending'.
+CREATE TRIGGER IF NOT EXISTS receipts_no_delete BEFORE DELETE ON receipts
+BEGIN SELECT RAISE(ABORT, 'receipts cannot be deleted'); END;
+DROP TRIGGER IF EXISTS receipts_immutable;
+CREATE TRIGGER receipts_immutable BEFORE UPDATE ON receipts
+WHEN NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.user_id IS NOT OLD.user_id
+  OR NEW.ask_id IS NOT OLD.ask_id OR NEW.decision IS NOT OLD.decision OR NEW.payload IS NOT OLD.payload
+  OR NEW.payload_sha256 IS NOT OLD.payload_sha256 OR NEW.created_at IS NOT OLD.created_at
+  OR OLD.approval_status != 'pending' OR NEW.approval_status NOT IN ('approved', 'rejected')
+  OR NEW.approved_by IS NULL
+BEGIN SELECT RAISE(ABORT, 'receipts are immutable'); END;
+"""
+
+#: Account roles: "admin" is the provider (every org), "analyst" everyone else.
+USER_ROLES = ("analyst", "admin")
+
+#: Org roles (verdict/rbac.py says what each may do). An org's owner may change
+#: the knowledge of any of its uploads; others only of the uploads they made.
+ORG_ROLES = RBAC_ROLES
+
+#: The org of a user, as a subquery that takes the user id. Rows are stamped
+#: with the org of whoever made them, inside the same INSERT, so a caller
+#: cannot pass the wrong org.
+_ORG_OF_USER = "(SELECT org_id FROM users WHERE id = ?)"
+_ORG_OF_DATABASE = "(SELECT org_id FROM databases WHERE id = ?)"
+_ORG_OF_ASK = "(SELECT org_id FROM asks WHERE id = ?)"
+
+#: Contract lifecycle. Only ``approved`` contracts reach live queries; approving
+#: a version supersedes the one approved before it.
+CONTRACT_STATUSES = ("draft", "approved", "superseded")
+DECISIONS = ("ALLOW", "REVIEW", "BLOCK")
+#: A REVIEW receipt starts "pending"; a person approves or rejects it once.
+#: ALLOW and BLOCK need no approval (a BLOCK is final).
+APPROVAL_STATUSES = ("pending", "approved", "rejected", "not_required")
 
 #: Ledger kinds. "ask" and "arena" spend credits; the rest are the provider's
 #: changes and refunds.
@@ -140,6 +235,17 @@ class NotEnoughCredits(Exception):
     pass
 
 
+def _must(row: dict | None, what: str = "row") -> dict:
+    """A row that must exist: one just written, or an aggregate that always returns one."""
+    if row is None:
+        raise LookupError(f"{what} not found")
+    return row
+
+
+@overload
+def _public_user(row: None) -> None: ...
+@overload
+def _public_user(row: dict) -> dict: ...
 def _public_user(row: dict | None) -> dict | None:
     """A user as the API shows it: never the password hash."""
     if row is None:
@@ -147,10 +253,13 @@ def _public_user(row: dict | None) -> dict | None:
     return {
         "id": row["id"], "name": row["name"], "email": row["email"], "role": row["role"],
         "active": bool(row["active"]), "created_at": row["created_at"],
+        "org_id": row.get("org_id"), "org_role": row.get("org_role") or "owner",
+        "service": bool(row.get("service")),
     }
 
 #: Columns stored as JSON text, decoded on the way out.
-_JSON_COLS = {"response", "final_columns", "final_rows", "columns", "rows", "value", "history"}
+_JSON_COLS = {"response", "final_columns", "final_rows", "columns", "rows", "value", "history",
+              "contract", "payload", "data_policy", "summary", "cases"}
 
 
 def default_path() -> Path:
@@ -159,7 +268,7 @@ def default_path() -> Path:
 
 
 def now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def new_id(prefix: str) -> str:
@@ -172,18 +281,72 @@ def _dump(v: Any) -> str:
 
 
 class Store:
+    """The app database. This class is the SQLite backend and the contract:
+    every method's SQL is written to run unchanged on PostgreSQL, where
+    ``PostgresStore`` (verdict/store/postgres.py) only replaces the plumbing
+    (connections, transactions, schema, row-level security).
+
+    Portable-SQL rules for methods here: ``?`` placeholders, no ``PRAGMA`` or
+    SQLite functions, ``rowid`` only for ordering ties (PostgreSQL tables have
+    a ``rowid`` identity column for this), rows read by column name or index,
+    and transactions through ``_tx``/``_write``.
+    """
+
+    #: Errors the backend raises for a unique-constraint clash / any DB error.
+    integrity_errors: tuple[type[Exception], ...] = (sqlite3.IntegrityError,)
+    db_errors: tuple[type[Exception], ...] = (sqlite3.Error,)
+
+    def close(self) -> None:
+        """Release backend resources (the PostgreSQL pool). SQLite: nothing to do."""
+
+    def pool_stats(self) -> dict[str, int]:
+        """Connection-pool figures for /metrics; empty for SQLite."""
+        return {}
+
     def __init__(self, path: str | Path | None = None):
         self.path = Path(path) if path else default_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        from verdict.store.migrate import migrate_sqlite
+
         with closing(self._connect()) as con, con:
             con.execute("PRAGMA journal_mode = WAL")
-            con.executescript(SCHEMA)
-            for table, cols in _ADDED_COLUMNS.items():
-                have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
-                for name, typ in cols:
-                    if name not in have:
-                        con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
+            # Schema changes are migrations (verdict/store/migrate.py): edit SCHEMA,
+            # _ADDED_COLUMNS or _TENANT_INDEXES only together with a new migration.
+            migrate_sqlite(con)
         self.cleanup_expired_sessions()
+
+    @staticmethod
+    def _backfill_orgs(con: sqlite3.Connection) -> None:
+        """Give every account made before orgs existed an org of its own.
+
+        One org per old account, not one shared default org: before orgs, an
+        upload was visible only to its uploader, and a shared org would show
+        every old account the others' uploads. Rows they made take their org.
+        Knowledge on a preloaded database keeps org_id NULL: it belongs to the
+        provider and is read by every org.
+        """
+        for (uid, name, created) in con.execute(
+            "SELECT id, name, created_at FROM users WHERE org_id IS NULL"
+        ).fetchall():
+            oid = new_id("org")
+            con.execute("INSERT INTO orgs (id, name, created_at) VALUES (?, ?, ?)",
+                        (oid, f"{name}'s workspace", created))
+            con.execute("UPDATE users SET org_id = ?, org_role = 'owner' WHERE id = ?", (oid, uid))
+        con.execute("UPDATE users SET org_role = 'analyst' WHERE org_role = 'member'")   # old role name
+        for table in ("databases", "asks", "review_items", "saved", "ask_log"):
+            con.execute(
+                f"UPDATE {table} SET org_id = (SELECT org_id FROM users u WHERE u.id = {table}.user_id)"
+                " WHERE org_id IS NULL AND user_id IS NOT NULL"
+            )
+        for table in ("meanings", "examples", "known_numbers", "ask_cache"):
+            con.execute(
+                f"UPDATE {table} SET org_id = (SELECT org_id FROM databases d WHERE d.id = {table}.database_id)"
+                " WHERE org_id IS NULL"
+            )
+        con.execute("UPDATE credit_ledger SET org_id = (SELECT org_id FROM users u WHERE u.id = credit_ledger.user_id)"
+                    " WHERE org_id IS NULL")
+        con.execute("UPDATE ask_events SET org_id = (SELECT org_id FROM asks a WHERE a.id = ask_events.ask_id)"
+                    " WHERE org_id IS NULL")
 
     # -- plumbing ----------------------------------------------------------
 
@@ -214,6 +377,12 @@ class Store:
         con.execute("PRAGMA foreign_keys = ON")
         return con
 
+    @overload
+    @staticmethod
+    def _row(r: None) -> None: ...
+    @overload
+    @staticmethod
+    def _row(r: sqlite3.Row) -> dict: ...
     @staticmethod
     def _row(r: sqlite3.Row | None) -> dict | None:
         if r is None:
@@ -224,24 +393,40 @@ class Store:
                 d[k] = json.loads(d[k])
         return d
 
-    def _all(self, sql: str, args: tuple = ()) -> list[dict]:
+    @contextmanager
+    def _read(self):
+        """A connection for reads. Nothing is committed."""
         with closing(self._connect()) as con:
+            yield con
+
+    @contextmanager
+    def _write(self):
+        """A connection whose statements commit together at the end."""
+        with closing(self._connect()) as con, con:
+            yield con
+
+    def _all(self, sql: str, args: tuple = ()) -> list[dict]:
+        with self._read() as con:
             return [self._row(r) for r in con.execute(sql, args)]
 
     def _one(self, sql: str, args: tuple = ()) -> dict | None:
-        with closing(self._connect()) as con:
+        with self._read() as con:
             return self._row(con.execute(sql, args).fetchone())
 
     def _run(self, sql: str, args: tuple = ()) -> int:
-        with closing(self._connect()) as con, con:
+        with self._write() as con:
             return con.execute(sql, args).rowcount
 
     def ok(self) -> bool:
         try:
             self._one("SELECT 1 AS x")
             return True
-        except sqlite3.Error:
+        except self.db_errors:
             return False
+
+    def size_bytes(self) -> int:
+        """How much space the app database takes (the provider's statistics)."""
+        return self.path.stat().st_size
 
     # -- databases (uploads) -------------------------------------------------
 
@@ -250,11 +435,11 @@ class Store:
     ) -> dict:
         db_id = new_id("up")
         self._run(
-            "INSERT INTO databases (id, name, path, source, tables_count, created_at, user_id)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (db_id, name, path, source, tables_count, now(), user_id),
+            "INSERT INTO databases (id, name, path, source, tables_count, created_at, user_id, org_id)"
+            f" VALUES (?, ?, ?, ?, ?, ?, ?, {_ORG_OF_USER})",
+            (db_id, name, path, source, tables_count, now(), user_id, user_id),
         )
-        return self.get_database(db_id)
+        return _must(self.get_database(db_id))
 
     def get_database(self, db_id: str) -> dict | None:
         return self._one("SELECT * FROM databases WHERE id = ?", (db_id,))
@@ -305,21 +490,24 @@ class Store:
     # -- asks ----------------------------------------------------------------
 
     @staticmethod
-    def _insert_ask(con: sqlite3.Connection, response: dict, user_id: str | None) -> None:
+    def _insert_ask(con: Any, response: dict, user_id: str | None) -> None:
         con.execute(
             "INSERT INTO asks (id, database_id, question, model, level, answer_text, response,"
-            " latency_ms, created_at, user_id, thread_id, parent_ask_id)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " latency_ms, created_at, user_id, thread_id, parent_ask_id, org_id)"
+            f" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, {_ORG_OF_USER})",
             (
                 response["ask_id"], response["database_id"], response["question"],
                 response["model"], response["level"], response.get("answer_text"),
                 _dump(response), int(response.get("latency_ms", 0)), response["created_at"],
                 user_id, response.get("thread_id") or response["ask_id"], response.get("parent_ask_id"),
+                user_id,
             ),
         )
         con.execute(
-            "INSERT INTO ask_events (ask_id, actor, action, detail, created_at) VALUES (?, ?, ?, ?, ?)",
-            (response["ask_id"], "verdict", "asked", f"Level: {response['level']}", response["created_at"]),
+            "INSERT INTO ask_events (ask_id, actor, action, detail, created_at, org_id)"
+            f" VALUES (?, ?, ?, ?, ?, {_ORG_OF_ASK})",
+            (response["ask_id"], "verdict", "asked", f"Level: {response['level']}", response["created_at"],
+             response["ask_id"]),
         )
 
     def save_ask(self, response: dict, user_id: str | None = None) -> None:
@@ -374,10 +562,9 @@ class Store:
         resp["flag_note"] = row["flag_note"]
         return self._attach_review_meta(resp)
 
-    def ask_owner(self, ask_id: str) -> tuple[bool, str | None]:
-        """(exists, user_id) for one ask."""
-        row = self._one("SELECT user_id FROM asks WHERE id = ?", (ask_id,))
-        return (row is not None, row["user_id"] if row else None)
+    def ask_scope(self, ask_id: str) -> dict | None:
+        """``{"user_id", "org_id"}`` of one ask, or None if there is no such ask."""
+        return self._one("SELECT user_id, org_id FROM asks WHERE id = ?", (ask_id,))
 
     def list_asks(
         self, limit: int = 20, database_id: str | None = None, user_id: str | None = None
@@ -505,8 +692,9 @@ class Store:
 
     def add_event(self, ask_id: str, actor: str, action: str, detail: str | None = None) -> None:
         self._run(
-            "INSERT INTO ask_events (ask_id, actor, action, detail, created_at) VALUES (?, ?, ?, ?, ?)",
-            (ask_id, actor, action, detail, now()),
+            "INSERT INTO ask_events (ask_id, actor, action, detail, created_at, org_id)"
+            f" VALUES (?, ?, ?, ?, ?, {_ORG_OF_ASK})",
+            (ask_id, actor, action, detail, now(), ask_id),
         )
 
     def list_events(self, ask_id: str) -> list[dict]:
@@ -520,11 +708,11 @@ class Store:
     def add_review_item(self, ask_id: str, source: str = "auto") -> dict:
         item_id = new_id("r")
         self._run(
-            "INSERT INTO review_items (id, ask_id, source, status, created_at, user_id)"
-            " SELECT ?, ?, ?, 'open', ?, user_id FROM asks WHERE id = ?",
+            "INSERT INTO review_items (id, ask_id, source, status, created_at, user_id, org_id)"
+            " SELECT ?, ?, ?, 'open', ?, user_id, org_id FROM asks WHERE id = ?",
             (item_id, ask_id, source, now(), ask_id),
         )
-        return self.get_review_item(item_id)
+        return _must(self.get_review_item(item_id))
 
     def get_review_item(self, item_id: str) -> dict | None:
         return self._one("SELECT * FROM review_items WHERE id = ?", (item_id,))
@@ -569,8 +757,8 @@ class Store:
 
     def review_counts(self, user_id: str | None = None) -> dict[str, int]:
         sql, args = (
-            "SELECT a.level, COUNT(*) AS n FROM review_items r JOIN asks a ON a.id = r.ask_id"
-            " WHERE r.status = 'open'", [],
+            ("SELECT a.level, COUNT(*) AS n FROM review_items r JOIN asks a ON a.id = r.ask_id"
+            " WHERE r.status = 'open'"), [],
         )
         if user_id:
             sql += " AND r.user_id = ?"
@@ -587,11 +775,12 @@ class Store:
     def add_meaning(self, database_id: str, term: str, definition: str, sql_hint: str | None = None) -> dict:
         mid = new_id("m")
         self._run(
-            "INSERT INTO meanings VALUES (?, ?, ?, ?, ?, ?)",
-            (mid, database_id, term.strip(), definition.strip(), sql_hint, now()),
+            "INSERT INTO meanings (id, database_id, term, definition, sql_hint, created_at, org_id)"
+            f" VALUES (?, ?, ?, ?, ?, ?, {_ORG_OF_DATABASE})",
+            (mid, database_id, term.strip(), definition.strip(), sql_hint, now(), database_id),
         )
         self._bump_knowledge(database_id)
-        return self._one("SELECT * FROM meanings WHERE id = ?", (mid,))
+        return _must(self._one("SELECT * FROM meanings WHERE id = ?", (mid,)))
 
     def add_example(
         self, database_id: str, question: str, sql: str, columns: list, rows: list,
@@ -599,11 +788,13 @@ class Store:
     ) -> dict:
         eid = new_id("e")
         self._run(
-            "INSERT INTO examples VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (eid, database_id, question.strip(), sql, _dump(columns), _dump(rows), from_review_id, now()),
+            "INSERT INTO examples (id, database_id, question, sql, columns, rows, from_review_id,"
+            f" created_at, org_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, {_ORG_OF_DATABASE})",
+            (eid, database_id, question.strip(), sql, _dump(columns), _dump(rows), from_review_id, now(),
+             database_id),
         )
         self._bump_knowledge(database_id)
-        return self._one("SELECT * FROM examples WHERE id = ?", (eid,))
+        return _must(self._one("SELECT * FROM examples WHERE id = ?", (eid,)))
 
     def add_known_number(
         self, database_id: str, name: str, question: str, sql: str, columns: list, value: list
@@ -611,11 +802,13 @@ class Store:
         kid = new_id("k")
         self._run(
             "INSERT INTO known_numbers (id, database_id, name, question, sql, columns, value,"
-            " created_at, last_checked_at, last_ok) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
-            (kid, database_id, name.strip(), question.strip(), sql, _dump(columns), _dump(value), now(), now()),
+            " created_at, last_checked_at, last_ok, org_id)"
+            f" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, {_ORG_OF_DATABASE})",
+            (kid, database_id, name.strip(), question.strip(), sql, _dump(columns), _dump(value), now(), now(),
+             database_id),
         )
         self._bump_knowledge(database_id)
-        return self.get_known_number(kid)
+        return _must(self.get_known_number(kid))
 
     def get_known_number(self, kid: str) -> dict | None:
         return self._one("SELECT * FROM known_numbers WHERE id = ?", (kid,))
@@ -634,7 +827,7 @@ class Store:
             "known_numbers": self._all(q.format("known_numbers"), (database_id,)),
         }
 
-    _KINDS = {"meanings": "meanings", "examples": "examples", "known": "known_numbers"}
+    _KINDS: ClassVar[dict[str, str]] = {"meanings": "meanings", "examples": "examples", "known": "known_numbers"}
 
     def delete_knowledge(self, kind: str, item_id: str) -> bool:
         table = self._KINDS.get(kind)
@@ -657,7 +850,7 @@ class Store:
         """
         self._run(
             "INSERT INTO knowledge_versions VALUES (?, 1) ON CONFLICT(database_id)"
-            " DO UPDATE SET version = version + 1",
+            " DO UPDATE SET version = knowledge_versions.version + 1",
             (database_id,),
         )
 
@@ -671,11 +864,15 @@ class Store:
             return None
         return {"response": row["response"], "created_at": row["created_at"]}
 
-    def cache_put(self, key: str, database_id: str, question: str, response: dict) -> None:
+    def cache_put(
+        self, key: str, database_id: str, question: str, response: dict, org_id: str | None = None,
+    ) -> None:
+        """``org_id``: the org whose answer this is (the key should include it too)."""
         self._run(
-            "INSERT INTO ask_cache (key, database_id, question, response, created_at) VALUES (?, ?, ?, ?, ?)"
+            "INSERT INTO ask_cache (key, database_id, question, response, created_at, org_id)"
+            " VALUES (?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(key) DO UPDATE SET response = excluded.response, created_at = excluded.created_at",
-            (key, database_id, question, _dump(response), now()),
+            (key, database_id, question, _dump(response), now(), org_id),
         )
 
     def cache_clear(self, database_id: str | None = None) -> int:
@@ -697,10 +894,10 @@ class Store:
         """One row per question run: asks and Arena runs, answered, cached or failed."""
         row = {k: fields.get(k) for k in self.LOG_FIELDS}
         row["cache_hit"] = int(bool(row["cache_hit"]))
-        cols = ", ".join(("created_at", *self.LOG_FIELDS))
+        cols = ", ".join(("created_at", *self.LOG_FIELDS, "org_id"))
         marks = ", ".join("?" * (len(self.LOG_FIELDS) + 1))
-        self._run(f"INSERT INTO ask_log ({cols}) VALUES ({marks})",
-                  (fields.get("created_at") or now(), *row.values()))
+        self._run(f"INSERT INTO ask_log ({cols}) VALUES ({marks}, {_ORG_OF_USER})",
+                  (fields.get("created_at") or now(), *row.values(), row["user_id"]))
 
     def run_log(self, since: str | None = None) -> list[dict]:
         if since:
@@ -708,7 +905,7 @@ class Store:
         return self._all("SELECT * FROM ask_log ORDER BY id")
 
     def stats_counts(self) -> dict[str, int]:
-        one = lambda sql: int(self._one(sql)["n"])  # noqa: E731
+        one = lambda sql: int(_must(self._one(sql))["n"])  # noqa: E731
         return {
             "users": one("SELECT COUNT(*) AS n FROM users"),
             "review_open": one("SELECT COUNT(*) AS n FROM review_items WHERE status = 'open'"),
@@ -723,7 +920,7 @@ class Store:
         return {r["key"]: r["value"] for r in self._all("SELECT key, value FROM settings")}
 
     def put_settings(self, values: dict[str, Any]) -> dict[str, Any]:
-        with closing(self._connect()) as con, con:
+        with self._write() as con:
             for k, v in values.items():
                 con.execute(
                     "INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -733,34 +930,54 @@ class Store:
 
     # -- users and sessions ----------------------------------------------------
 
+    @system
     def create_user(
         self, name: str, email: str, password_hash: str, role: str = "analyst",
-        start_credits: int = 0,
+        start_credits: int = 0, *, org_id: str | None = None, org_role: str | None = None,
     ) -> dict:
         """Create an account. Starting credits are a 'grant' row, like any other change.
 
-        Raises EmailTaken if the email exists (case ignored).
+        Without ``org_id`` the account gets a new org of its own and owns it.
+        With ``org_id`` it joins that org, as a member unless ``org_role`` says
+        otherwise. Raises EmailTaken if the email exists (case ignored),
+        KeyError if ``org_id`` is unknown, ValueError for an unknown role.
         """
+        if role not in USER_ROLES:
+            raise ValueError(f"unknown role: {role}")
         uid = new_id("u")
         with self._tx() as con:
+            if org_id is None:
+                org_id = new_id("org")
+                org_role = org_role or "owner"
+                con.execute("INSERT INTO orgs (id, name, created_at) VALUES (?, ?, ?)",
+                            (org_id, f"{name.strip()}'s workspace", now()))
+            elif con.execute("SELECT 1 FROM orgs WHERE id = ?", (org_id,)).fetchone() is None:
+                raise KeyError(org_id)
+            org_role = org_role or "analyst"
+            if org_role not in ORG_ROLES:
+                raise ValueError(f"unknown org role: {org_role}")
             try:
                 con.execute(
-                    "INSERT INTO users (id, name, email, password_hash, role, active, balance, created_at)"
-                    " VALUES (?, ?, ?, ?, ?, 1, 0, ?)",
-                    (uid, name.strip(), email.strip(), password_hash, role, now()),
+                    "INSERT INTO users (id, name, email, password_hash, role, active, balance, created_at,"
+                    " org_id, org_role) VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?, ?)",
+                    (uid, name.strip(), email.strip(), password_hash, role, now(), org_id, org_role),
                 )
-            except sqlite3.IntegrityError:
+            except self.integrity_errors:
                 raise EmailTaken(email) from None
             if start_credits > 0:
                 self._ledger_write(con, uid, "grant", start_credits, note="Starting credits")
-        return self.get_user(uid)
+        return _must(self.get_user(uid))
 
     def get_user(self, user_id: str) -> dict | None:
         return _public_user(self._one("SELECT * FROM users WHERE id = ?", (user_id,)))
 
+    def get_org(self, org_id: str) -> dict | None:
+        return self._one("SELECT * FROM orgs WHERE id = ?", (org_id,))
+
+    @system
     def user_login_row(self, email: str) -> dict | None:
         """The full row, with the password hash. Only for checking a login."""
-        return self._one("SELECT * FROM users WHERE email = ?", (email.strip(),))
+        return self._one("SELECT * FROM users WHERE lower(email) = lower(?)", (email.strip(),))
 
     def set_active(self, user_id: str, active: bool) -> None:
         with self._tx() as con:
@@ -768,19 +985,22 @@ class Store:
             if not active:
                 con.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
 
+    @system
     def cleanup_expired_sessions(self) -> int:
         """Delete expired rows from ``sessions``."""
         return self._run("DELETE FROM sessions WHERE expires_at <= ?", (now(),))
 
+    @system
     def create_session(self, user_id: str, token_hash: str, ttl_hours: float) -> None:
-        expires = (datetime.now(timezone.utc) + timedelta(hours=ttl_hours)).isoformat(timespec="seconds")
-        with closing(self._connect()) as con, con:
+        expires = (datetime.now(UTC) + timedelta(hours=ttl_hours)).isoformat(timespec="seconds")
+        with self._write() as con:
             con.execute("DELETE FROM sessions WHERE expires_at <= ?", (now(),))
             con.execute(
                 "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
                 (token_hash, user_id, now(), expires),
             )
 
+    @system
     def session_user(self, token_hash: str) -> dict | None:
         """The user behind a token, or None if the token is unknown or expired."""
         row = self._one(
@@ -790,6 +1010,7 @@ class Store:
         )
         return _public_user(row)
 
+    @system
     def delete_session(self, token_hash: str) -> None:
         self._run("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
 
@@ -797,7 +1018,7 @@ class Store:
 
     @staticmethod
     def _ledger_write(
-        con: sqlite3.Connection, user_id: str, kind: str, amount: int,
+        con: Any, user_id: str, kind: str, amount: int,
         ask_id: str | None = None, question: str | None = None, note: str | None = None,
     ) -> dict:
         """Change a balance and write its ledger row. Must run inside _tx().
@@ -817,9 +1038,9 @@ class Store:
         }
         con.execute("UPDATE users SET balance = ? WHERE id = ?", (after, user_id))
         con.execute(
-            "INSERT INTO credit_ledger (id, user_id, at, kind, amount, balance_after, ask_id, question, note)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (entry["id"], user_id, entry["at"], kind, amount, after, ask_id, question, note),
+            "INSERT INTO credit_ledger (id, user_id, at, kind, amount, balance_after, ask_id, question, note,"
+            f" org_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, {_ORG_OF_USER})",
+            (entry["id"], user_id, entry["at"], kind, amount, after, ask_id, question, note, user_id),
         )
         return entry
 
@@ -836,14 +1057,14 @@ class Store:
         return row["balance"] if row else 0
 
     def credit_summary(self, user_id: str) -> dict:
-        month_start = datetime.now(timezone.utc).strftime("%Y-%m-01")
+        month_start = datetime.now(UTC).strftime("%Y-%m-01")
         kinds = ",".join("?" * len(SPEND_KINDS))
-        row = self._one(
+        row = _must(self._one(   # an aggregate: always one row
             "SELECT COALESCE(-SUM(amount), 0) AS total,"
             " COALESCE(-SUM(CASE WHEN at >= ? THEN amount ELSE 0 END), 0) AS month"
             f" FROM credit_ledger WHERE user_id = ? AND kind IN ({kinds})",
             (month_start, user_id, *SPEND_KINDS),
-        )
+        ))
         return {"balance": self.balance(user_id), "used_total": row["total"], "used_this_month": row["month"]}
 
     def ledger(self, user_id: str, limit: int = 500) -> list[dict]:
@@ -878,13 +1099,19 @@ class Store:
 
     # -- saved answers & scheduled monitors ----------------------------------------
 
+    @overload
+    @staticmethod
+    def _saved_json(r: None) -> None: ...
+    @overload
+    @staticmethod
+    def _saved_json(r: dict) -> dict: ...
     @staticmethod
     def _saved_json(r: dict | None) -> dict | None:
         if r is None:
             return None
         hist = r.get("history") or []
         return {
-            "id": r["id"], "ask_id": r["ask_id"], "name": r["name"], "sql": r["sql"],
+            "id": r["id"], "user_id": r.get("user_id"), "ask_id": r["ask_id"], "name": r["name"], "sql": r["sql"],
             "level": r["level"], "last_value": r["last_value"], "last_run_at": r["last_run_at"],
             "changed": bool(r["changed"]),
             "database_id": r.get("database_id"),
@@ -910,13 +1137,14 @@ class Store:
         self._run(
             "INSERT INTO saved (id, user_id, ask_id, name, sql, level, last_value, last_run_at,"
             " changed, created_at, database_id, question, analysis_mode, cadence, next_run_at,"
-            " baseline_mean, baseline_std, history, anomaly_detected, anomaly_detail)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'manual', NULL, ?, NULL, ?, 0, NULL)",
+            " baseline_mean, baseline_std, history, anomaly_detected, anomaly_detail, org_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'manual', NULL, ?, NULL, ?, 0, NULL,"
+            f" {_ORG_OF_USER})",
             (sid, user_id, ask["ask_id"], name.strip(), ask.get("sql") or "", ask["level"],
              val, ask["created_at"], now(), ask.get("database_id"), ask.get("question"),
-             mode, num, _dump(init_hist)),
+             mode, num, _dump(init_hist), user_id),
         )
-        return self.get_saved(sid)
+        return _must(self.get_saved(sid))
 
     def get_saved(self, saved_id: str, user_id: str | None = None) -> dict | None:
         sql, args = "SELECT * FROM saved WHERE id = ?", [saved_id]
@@ -961,7 +1189,10 @@ class Store:
     def update_saved_run(self, saved_id: str, ask: dict) -> dict | None:
         """Point a saved answer at a fresh run, update history, and flag anomalies."""
         from verdict.engine.monitor import (
-            MAX_HISTORY_POINTS, compute_next_run, evaluate_anomaly, parse_numeric_text,
+            MAX_HISTORY_POINTS,
+            compute_next_run,
+            evaluate_anomaly,
+            parse_numeric_text,
         )
 
         old = self.get_saved(saved_id)
@@ -987,3 +1218,357 @@ class Store:
              int(changed), next_run, mean, std, _dump(history), int(anomaly), detail, saved_id),
         )
         return self.get_saved(saved_id)
+
+    # -- semantic contracts ----------------------------------------------------------
+    #
+    # ``contract`` is a validated SemanticContract (verdict/engine/contracts.py)
+    # as JSON. Every read takes ``org_id``: contracts are one org's business
+    # meaning, even on a preloaded database every org shares.
+
+    def add_contract(self, user_id: str, database_id: str, definition: dict) -> dict:
+        """Save ``definition`` as the next draft version of its metric in the user's org."""
+        return self.add_contracts(user_id, database_id, [definition])[0]
+
+    def add_contracts(self, user_id: str, database_id: str, definitions: list[dict]) -> list[dict]:
+        """Save several drafts in one transaction: all of them, or none."""
+        ids = []
+        with self._tx() as con:
+            org = con.execute("SELECT org_id FROM users WHERE id = ?", (user_id,)).fetchone()
+            if org is None or org[0] is None:
+                raise KeyError(user_id)
+            for definition in definitions:
+                cid = new_id("ct")
+                row = con.execute(
+                    "SELECT COALESCE(MAX(version), 0) FROM contracts"
+                    " WHERE org_id = ? AND database_id = ? AND metric_id = ?",
+                    (org[0], database_id, definition["metric_id"]),
+                ).fetchone()
+                con.execute(
+                    "INSERT INTO contracts (id, org_id, database_id, metric_id, version, status, contract,"
+                    " created_by, created_at) VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?)",
+                    (cid, org[0], database_id, definition["metric_id"], int(row[0]) + 1, _dump(definition),
+                     user_id, now()),
+                )
+                ids.append(cid)
+        return [c for cid in ids if (c := self.get_contract(cid, None)) is not None]
+
+    def get_contract(self, contract_id: str, org_id: str | None) -> dict | None:
+        """``org_id`` None (every org) only for internal callers: say so explicitly."""
+        sql, args = "SELECT * FROM contracts WHERE id = ?", [contract_id]
+        if org_id is not None:
+            sql += " AND org_id = ?"
+            args.append(org_id)
+        return self._one(sql, tuple(args))
+
+    def list_contracts(
+        self, org_id: str, database_id: str, metric_id: str | None = None, status: str | None = None,
+    ) -> list[dict]:
+        sql = "SELECT * FROM contracts WHERE org_id = ? AND database_id = ?"
+        args: list = [org_id, database_id]
+        for col, val in (("metric_id", metric_id), ("status", status)):
+            if val:
+                sql += f" AND {col} = ?"
+                args.append(val)
+        return self._all(sql + " ORDER BY metric_id, version DESC", tuple(args))
+
+    def approve_contract(self, contract_id: str, org_id: str, approver_id: str) -> dict | None:
+        """Approve a draft; the version approved before it becomes ``superseded``.
+
+        Returns None if there is no such contract in ``org_id``. Raises
+        ValueError if it is not a draft, or is older than the version already
+        approved (approving it would silently roll the metric back).
+        """
+        with self._tx() as con:
+            row = con.execute(
+                "SELECT database_id, metric_id, status, version FROM contracts WHERE id = ? AND org_id = ?",
+                (contract_id, org_id),
+            ).fetchone()
+            if row is None:
+                return None
+            if row[2] != "draft":
+                raise ValueError(f"only a draft can be approved; this one is {row[2]}")
+            live = con.execute(
+                "SELECT version FROM contracts WHERE org_id = ? AND database_id = ? AND metric_id = ?"
+                " AND status = 'approved'",
+                (org_id, row[0], row[1]),
+            ).fetchone()
+            if live is not None and live[0] > row[3]:
+                raise ValueError(f"version {row[3]} is older than the approved version {live[0]}; "
+                                 "save it again as a new draft to approve it")
+            con.execute(
+                "UPDATE contracts SET status = 'superseded'"
+                " WHERE org_id = ? AND database_id = ? AND metric_id = ? AND status = 'approved'",
+                (org_id, row[0], row[1]),
+            )
+            con.execute(
+                "UPDATE contracts SET status = 'approved', approved_by = ?, approved_at = ? WHERE id = ?",
+                (approver_id, now(), contract_id),
+            )
+        self._bump_knowledge(row[0])           # answers cached under the old definition are not served
+        return self.get_contract(contract_id, org_id)
+
+    def count_org_owners(self, org_id: str) -> int:
+        row = self._one(
+            "SELECT COUNT(*) AS n FROM users WHERE org_id = ? AND org_role = 'owner' AND active = 1"
+            " AND service = 0", (org_id,)
+        )
+        return int(row["n"]) if row else 0
+
+    def count_org_approvers(self, org_id: str) -> int:
+        """Active people (not API keys) who may approve: owners and approvers."""
+        marks = ",".join("?" * len(APPROVER_ROLES))
+        row = self._one(
+            f"SELECT COUNT(*) AS n FROM users WHERE org_id = ? AND org_role IN ({marks}) AND active = 1"
+            " AND service = 0", (org_id, *APPROVER_ROLES),
+        )
+        return int(row["n"]) if row else 0
+
+    def approved_contracts(self, org_id: str, database_id: str) -> list[dict]:
+        """The approved version of each metric: what live queries may use."""
+        return self.list_contracts(org_id, database_id, status="approved")
+
+    # -- receipts ------------------------------------------------------------------
+    #
+    # The audit record of one decision (verdict/trust/receipts.py builds the
+    # payload: versions, hashes, checks, decision). Immutable: database
+    # triggers refuse deletes and any change except the one approval of a
+    # pending receipt. ``payload_sha256`` lets anyone re-check the content.
+
+    def add_receipt(
+        self, user_id: str, decision: str, payload: dict, ask_id: str | None = None,
+    ) -> dict:
+        if decision not in DECISIONS:
+            raise ValueError(f"decision must be one of {DECISIONS}")
+        if "decision" in payload and payload["decision"] != decision:
+            raise ValueError("the payload's decision does not match the receipt's")
+        rid = new_id("rcpt")
+        # allow_nan=False: NaN / Infinity are not JSON, and would make the hash depend on the reader
+        body = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str, allow_nan=False)
+        self._run(
+            "INSERT INTO receipts (id, org_id, user_id, ask_id, decision, payload, payload_sha256,"
+            f" approval_status, created_at) VALUES (?, {_ORG_OF_USER}, ?, ?, ?, ?, ?, ?, ?)",
+            (rid, user_id, user_id, ask_id, decision, body, hashlib.sha256(body.encode()).hexdigest(),
+             "pending" if decision == "REVIEW" else "not_required", now()),
+        )
+        return _must(self.get_receipt(rid, None))
+
+    def resolve_receipt(
+        self, receipt_id: str, org_id: str, approver_id: str, approve: bool, note: str | None = None,
+    ) -> dict | None:
+        """Record the human decision on a pending REVIEW receipt, once.
+
+        Returns None if there is no such receipt in ``org_id``; raises
+        ValueError if it is not pending.
+        """
+        with self._tx() as con:
+            row = con.execute("SELECT approval_status FROM receipts WHERE id = ? AND org_id = ?",
+                              (receipt_id, org_id)).fetchone()
+            if row is None:
+                return None
+            if row[0] != "pending":
+                raise ValueError(f"this receipt is {row[0]}, not pending")
+            con.execute(
+                "UPDATE receipts SET approval_status = ?, approved_by = ?, approved_at = ?, approval_note = ?"
+                " WHERE id = ?",
+                ("approved" if approve else "rejected", approver_id, now(), note, receipt_id),
+            )
+        return self.get_receipt(receipt_id, org_id)
+
+    def get_receipt(self, receipt_id: str, org_id: str | None) -> dict | None:
+        """``org_id`` None (every org) only for internal callers: say so explicitly."""
+        sql, args = "SELECT * FROM receipts WHERE id = ?", [receipt_id]
+        if org_id is not None:
+            sql += " AND org_id = ?"
+            args.append(org_id)
+        return self._one(sql, tuple(args))
+
+    def list_receipts(
+        self, org_id: str, limit: int = 100, user_id: str | None = None, approval_status: str | None = None,
+    ) -> list[dict]:
+        sql, args = "SELECT * FROM receipts WHERE org_id = ?", [org_id]
+        for col, val in (("user_id", user_id), ("approval_status", approval_status)):
+            if val:
+                sql += f" AND {col} = ?"
+                args.append(val)
+        return self._all(sql + " ORDER BY created_at DESC, id DESC LIMIT ?", (*args, int(limit)))
+
+    # -- data policies -----------------------------------------------------------------
+    #
+    # One per org and database (verdict/trust/policy.py DataPolicy, as JSON).
+    # None means the default policy: every table and column, the default row cap.
+
+    def get_data_policy(self, org_id: str, database_id: str) -> dict | None:
+        row = self._one("SELECT data_policy FROM data_policies WHERE org_id = ? AND database_id = ?",
+                        (org_id, database_id))
+        return row["data_policy"] if row else None
+
+    def put_data_policy(self, user_id: str, database_id: str, policy: dict) -> None:
+        """Save the policy for the user's org (validate it with DataPolicy first)."""
+        self._run(
+            "INSERT INTO data_policies (org_id, database_id, data_policy, updated_by, updated_at)"
+            f" VALUES ({_ORG_OF_USER}, ?, ?, ?, ?) ON CONFLICT (org_id, database_id)"
+            " DO UPDATE SET data_policy = excluded.data_policy, updated_by = excluded.updated_by,"
+            " updated_at = excluded.updated_at",
+            (user_id, database_id, _dump(policy), user_id, now()),
+        )
+        self._bump_knowledge(database_id)      # answers cached under the old policy are not served
+
+
+    # -- org members ---------------------------------------------------------------------
+
+    def list_members(self, org_id: str) -> list[dict]:
+        """People in the org (API-key service accounts excluded)."""
+        rows = self._all("SELECT * FROM users WHERE org_id = ? AND service = 0 ORDER BY created_at, rowid",
+                         (org_id,))
+        return [_public_user(r) for r in rows]
+
+    def set_org_role(self, user_id: str, org_id: str, org_role: str) -> dict | None:
+        """Change a member's role. Raises ValueError for an unknown role, or for
+        taking the last owner's role away. None if no such member in ``org_id``."""
+        if org_role not in ORG_ROLES:
+            raise ValueError(f"unknown org role: {org_role}")
+        with self._tx() as con:
+            row = con.execute("SELECT org_role FROM users WHERE id = ? AND org_id = ? AND service = 0",
+                              (user_id, org_id)).fetchone()
+            if row is None:
+                return None
+            if row[0] == "owner" and org_role != "owner":
+                owners = con.execute("SELECT COUNT(*) FROM users WHERE org_id = ? AND org_role = 'owner'"
+                                     " AND active = 1 AND service = 0", (org_id,)).fetchone()[0]
+                if owners <= 1:
+                    raise ValueError("the org needs at least one owner")
+            con.execute("UPDATE users SET org_role = ? WHERE id = ?", (org_role, user_id))
+        return self.get_user(user_id)
+
+    def deactivate_member(self, user_id: str, org_id: str) -> None:
+        """Turn off a member of ``org_id``. Raises ValueError when it would leave the
+        org without an active owner: checked and written in one transaction, so two
+        owners turning each other off at once cannot both succeed."""
+        with self._tx() as con:
+            row = con.execute("SELECT org_role FROM users WHERE id = ? AND org_id = ? AND service = 0",
+                              (user_id, org_id)).fetchone()
+            if row is None:
+                raise KeyError(user_id)
+            if row[0] == "owner":
+                owners = con.execute("SELECT COUNT(*) FROM users WHERE org_id = ? AND org_role = 'owner'"
+                                     " AND active = 1 AND service = 0", (org_id,)).fetchone()[0]
+                if owners <= 1:
+                    raise ValueError("the org needs at least one active owner")
+            con.execute("UPDATE users SET active = 0 WHERE id = ?", (user_id,))
+            con.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+
+    # -- API keys --------------------------------------------------------------------------
+    #
+    # A key acts as its own service account in the org (users.service = 1, no
+    # password login), with the org role chosen when it was made. So every
+    # org-scoped rule (RLS, receipts, ownership) applies to it unchanged. Only
+    # the key's SHA-256 is stored; the key itself is shown once.
+
+    def create_api_key(self, org_id: str, created_by: str, name: str, org_role: str, key_hash: str,
+                       prefix: str) -> dict:
+        if org_role not in ("analyst", "viewer"):
+            raise ValueError("an API key's role must be analyst or viewer")
+        kid, uid = new_id("key"), new_id("u")
+        with self._tx() as con:
+            con.execute(
+                "INSERT INTO users (id, name, email, password_hash, role, active, balance, created_at,"
+                " org_id, org_role, service) VALUES (?, ?, ?, ?, 'analyst', 1, 0, ?, ?, ?, 1)",
+                (uid, f"API key: {name.strip()}", f"{kid}@api-key.invalid", "!", now(), org_id, org_role),
+            )
+            con.execute(
+                "INSERT INTO api_keys (id, org_id, user_id, name, key_hash, prefix, created_by, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (kid, org_id, uid, name.strip(), key_hash, prefix, created_by, now()),
+            )
+        return _must(self._api_key_view(self._one("SELECT * FROM api_keys WHERE id = ?", (kid,))))
+
+    @overload
+    @staticmethod
+    def _api_key_view(r: None) -> None: ...
+    @overload
+    @staticmethod
+    def _api_key_view(r: dict) -> dict: ...
+    @staticmethod
+    def _api_key_view(r: dict | None) -> dict | None:
+        if r is None:
+            return None
+        keys = ("id", "name", "prefix", "user_id", "created_by", "created_at", "revoked_at", "last_used_at")
+        return {k: r.get(k) for k in keys}
+
+    @system
+    def api_key_user(self, key_hash: str) -> dict | None:
+        """The service account behind a key, or None if unknown, revoked or turned off."""
+        row = self._one(
+            "SELECT u.*, k.id AS key_id FROM api_keys k JOIN users u ON u.id = k.user_id"
+            " WHERE k.key_hash = ? AND k.revoked_at IS NULL AND u.active = 1", (key_hash,),
+        )
+        if row is None:
+            return None
+        self._run("UPDATE api_keys SET last_used_at = ? WHERE id = ?", (now(), row["key_id"]))
+        return _public_user(row)
+
+    def list_api_keys(self, org_id: str) -> list[dict]:
+        rows = self._all("SELECT * FROM api_keys WHERE org_id = ? ORDER BY created_at DESC, id", (org_id,))
+        return [self._api_key_view(r) for r in rows]
+
+    def revoke_api_key(self, key_id: str, org_id: str) -> dict | None:
+        with self._tx() as con:
+            row = con.execute("SELECT user_id FROM api_keys WHERE id = ? AND org_id = ?", (key_id, org_id)).fetchone()
+            if row is None:
+                return None
+            con.execute("UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", (now(), key_id))
+            con.execute("UPDATE users SET active = 0 WHERE id = ?", (row[0],))
+        return self._api_key_view(self._one("SELECT * FROM api_keys WHERE id = ?", (key_id,)))
+
+    # -- evaluations ---------------------------------------------------------------------
+
+    def add_evaluation(self, user_id: str, suite: str, summary: dict, cases: list) -> dict:
+        eid = new_id("ev")
+        self._run(
+            "INSERT INTO evaluations (id, org_id, user_id, suite, summary, cases, created_at)"
+            f" VALUES (?, {_ORG_OF_USER}, ?, ?, ?, ?, ?)",
+            (eid, user_id, user_id, suite, _dump(summary), _dump(cases), now()),
+        )
+        return _must(self.get_evaluation(eid, None))
+
+    def get_evaluation(self, evaluation_id: str, org_id: str | None) -> dict | None:
+        sql, args = "SELECT * FROM evaluations WHERE id = ?", [evaluation_id]
+        if org_id is not None:
+            sql += " AND org_id = ?"
+            args.append(org_id)
+        return self._one(sql, tuple(args))
+
+    def list_evaluations(self, org_id: str, limit: int = 50) -> list[dict]:
+        return self._all(
+            "SELECT id, org_id, user_id, suite, summary, created_at FROM evaluations WHERE org_id = ?"
+            " ORDER BY created_at DESC, id DESC LIMIT ?", (org_id, int(limit)),
+        )
+
+_CONNINFO_KEY = re.compile(r"(?:^|\s)(?:host|hostaddr|dbname|user|port|service)\s*=")
+
+
+def is_postgres_url(url: str) -> bool:
+    """A PostgreSQL URL (postgresql://...) or a libpq key=value string (host=... dbname=...)."""
+    return url.startswith(("postgresql://", "postgres://")) or bool(_CONNINFO_KEY.search(url))
+
+
+def open_store(url: str | None = None) -> Store:
+    """The app database named by ``url`` (default: $VERDICT_APP_DB_URL, else SQLite data/app.db).
+
+    ``postgresql://...`` opens the PostgreSQL backend; a path or
+    ``sqlite:///path`` opens SQLite. VERDICT_APP_DB_MIGRATE=off skips creating
+    the PostgreSQL schema (the app then runs as a role that cannot alter it;
+    see PostgresStore).
+    """
+    url = (url if url is not None else os.environ.get("VERDICT_APP_DB_URL", "")).strip()
+    if is_postgres_url(url):
+        from verdict.store.postgres import PostgresStore
+
+        migrate = os.environ.get("VERDICT_APP_DB_MIGRATE", "on").strip().lower() not in ("0", "off", "false", "no")
+        return PostgresStore(
+            url, migrate=migrate,
+            pool_min=int(os.environ.get("VERDICT_APP_DB_POOL_MIN", "1")),
+            pool_max=int(os.environ.get("VERDICT_APP_DB_POOL_MAX", "10")),
+            pool_timeout=float(os.environ.get("VERDICT_APP_DB_POOL_TIMEOUT", "10")),
+        )
+    return Store(url.removeprefix("sqlite:///") or None)
