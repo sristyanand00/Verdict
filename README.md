@@ -29,7 +29,7 @@ All on BIRD dev with the project's scorer (`compare_results_v1`: rows compared a
 duplicate rows count). BIRD's official scorer compares sets and gives about 3 points more.
 
 **Model accuracy**, one greedy answer per question, all 1,534 dev questions
-([details](docs/TRAINING_STATUS_FOR_BOOK.md)):
+(the training write-up and raw evaluation files are kept in git history):
 
 | Model | Correct |
 |---|---|
@@ -84,8 +84,7 @@ datasets/         BIRD corpora (not committed)
 
 ## Getting started
 
-Requires Python 3.11 or 3.12 (Kaggle's 3.13 works by installing the packages directly; see
-`scripts/kaggle_trust_run.py`).
+Requires Python 3.11 or 3.12.
 
 ```bash
 git clone https://github.com/sristyanand00/verdict.git
@@ -111,8 +110,7 @@ cd frontend && npm install && npm run dev       # web app
 | `VERDICT_RESULTS_ROOT` | Where run outputs are written | `<repo>/results` |
 | `VERDICT_QWEN_URL`, `VERDICT_QWEN_MODEL` | The model server and model name | `http://127.0.0.1:11434/v1`, `verdict-qwen` |
 
-Reproduce the trust run: `python scripts/trust_run.py all` (or `scripts/kaggle_trust_run.py` on a
-Kaggle GPU).
+Reproduce the trust run: `python scripts/trust_run.py all`.
 
 ## Licence
 

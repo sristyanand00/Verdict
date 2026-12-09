@@ -13,8 +13,10 @@ The frontend builds against this file. Only the backend changes it. If something
   - 422: a field is missing or invalid
   - 429: too many login or signup tries from one address, or too many questions from one user in a minute. Wait a minute.
   - 500: the server failed. An ask that fails this way is not charged.
-  - 503: the model is not reachable, or the server is busy with other questions. Not charged. The text never shows server addresses or internal errors.
+  - 503: the model is not reachable, or the server is busy with other questions, or no app-database connection was free in time (then with `Retry-After`). Not charged. The text never shows server addresses or internal errors.
   - 504: the question took longer than the server's time limit and was stopped. Not charged.
+- Every response has an `X-Request-ID` header: the caller's own if it sent a valid one (1-64 of `A-Z a-z 0-9 . _ -`), otherwise a new one. Quote it when reporting a problem; it is in the server logs.
+- Every response also has `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`.
 - Live list of routes while the server runs: `http://localhost:8000/docs`.
 - Code: `verdict/api/`. Tests: `tests/test_api.py`, `tests/test_accounts.py`.
 
@@ -22,33 +24,38 @@ The frontend builds against this file. Only the backend changes it. If something
 
 - Every route needs `Authorization: Bearer <token>`, except `/api/health`, `/api/auth/*` and the website files.
 - A token comes from signup or login and lasts 7 days, or until logout.
-- Roles: `analyst` and `admin` (the provider). Signup always makes an `analyst`. The first `admin` is made on server start from `VERDICT_ADMIN_EMAIL` and `VERDICT_ADMIN_PASSWORD` (docs/DEPLOYMENT.md).
+- Account roles: `analyst` and `admin` (the provider, who runs the platform). Signup always makes an `analyst`. The first `admin` is made on server start from `VERDICT_ADMIN_EMAIL` and `VERDICT_ADMIN_PASSWORD` (docs/DEPLOYMENT.md).
+- Organizations: every account belongs to one organization (org). Signup creates a new org and makes the account its `owner`; an owner adds others (see [Organization](#organization-members-api-keys-data-policies)). `GET /api/me` returns `user.org_id` and `user.org_role`.
+- Org roles (`verdict/rbac.py`); each includes the one before:
+
+  | Role | May |
+  |---|---|
+  | `viewer` | read contracts, receipts and answers that are theirs |
+  | `analyst` | ask, verify, upload, run SQL, draft contracts |
+  | `approver` | approve contracts, approve or reject REVIEW decisions, run evaluations |
+  | `owner` | manage members, roles, API keys and data policies |
+
+  A route the role may not use is 403 `"Your role (viewer) cannot do this."`. Older accounts with the role `member` are `analyst`.
+- API keys: `Authorization: Bearer vk_...` works everywhere a login token does, as the key's own service account in the org, with the role chosen when it was made (`analyst` or `viewer`). A key can never approve, manage the org, or log in with a password.
 - Who sees what:
-  - Asks, review items and saved answers belong to the user who made them. An analyst sees only their own. The provider sees all.
-  - Knowledge (meanings, examples, known numbers) is shared by everyone using the same database, for now. An approval by one analyst helps the next analyst's question.
+  - Asks, review items and saved answers belong to the user who made them. An analyst sees only their own, not even other members of their org. The provider sees all.
+  - An uploaded database belongs to the uploader's org: every member sees it in `/api/databases` and can use it. For anyone outside the org it is 404. Only the uploader (or the provider) deletes it.
+  - Knowledge (meanings, examples, known numbers) on an upload is written by its uploader or an owner of its org. On a preloaded database it belongs to the provider: every org reads it, only the provider writes or deletes it.
+  - Semantic contracts belong to an org, also on a preloaded database every org can see (see [Semantic contracts](#semantic-contracts)).
+  - Cached answers are kept per org: one org's answer is never served to another.
   - Settings (`/api/settings`) are shared by everyone, so only the provider can change them (`PUT` is admin only).
-  - An uploaded database belongs to the user who uploaded it: only they and the provider see it in `/api/databases` or can use it. For anyone else it is 404.
-  - Knowledge can be added by any user of a database, but only the provider deletes it.
 
-## Levels and reasons
+## Levels, decisions and reasons
 
-There are three levels: `trusted`, `review` and `reject`. Every answer carries a list of reasons. The frontend shows the reason text and can switch on the reason code.
+Every answer is decided by the trust engine (see [Trust decisions](#trust-decisions-allow-review-block)) and shown as one of three levels:
 
-| Code | Level | Meaning |
+| `decision` | `level` | Meaning |
 |---|---|---|
-| `not_in_data` | reject | Most attempts said the data cannot answer it. |
-| `two_meanings` | review | Attempts split into two big groups. `options` holds both readings. |
-| `failed` | reject | Most attempts did not produce a working query. |
-| `low_agreement` | reject | Agreement is below the review level. |
-| `agreement` | review / trusted | Review: some agree, but not enough. Trusted: the agreement count. |
-| `empty` | review | The answer is empty or only NULL. |
-| `zero` | review | The whole answer is a single 0. A filter on a value the data does not use ('female' when the column holds 'F') also counts 0 rows, and several attempts easily make the same mistake, so a 0 is never Trusted on agreement alone. The `not_empty` check fails with the same reason. |
-| `conflict` | review | Differs from an approved answer to a near-identical question. |
-| `second_model` | review / trusted | The second model disagrees (review) or agrees (trusted). |
-| `not_empty` | trusted | The answer has values. |
-| `sanity` | review | Deterministic sanity checks flagged an anomaly (join fan-out, range bounds, zero count, or ungrounded output). |
+| `ALLOW` | `trusted` | Every required check ran and passed. |
+| `REVIEW` | `review` | A check failed or did not run; the answer is a draft until a person approves it. |
+| `BLOCK` | `reject` | A hard rule failed (a write, a table or column the role may not read, a cross join). No rows are released. |
 
-Rules are checked in this order: not in data, two meanings, reject, review, trusted.
+`reasons` lists what decided it: `{code, text}`, where `code` is the name of a failed check (`contract_filters`, `authorized_columns`, `challenger_review`, `zero_result`, `known_numbers`, `concept_in_schema`, ...), `two_meanings` when the analyst and the challenger read the question two ways (`options` holds both), or `checks` on an ALLOW.
 
 ## Accounts and credits
 
@@ -145,107 +152,59 @@ Costs `prices.ask` credits:
 
 Request. `database_id` and `model` are optional. If left out, the current values from `/api/settings` are used. `mode` is `"auto"` (default), `"direct"` (single verified SQL query), or `"investigation"` (multi-step SQL + sandboxed Python statistical analysis). Pass `thread_id` and `parent_ask_id` for follow-up questions in a multi-turn thread.
 
-```json
-{ "question": "How many accounts?", "database_id": "financial", "model": "qwen", "mode": "auto" }
-```
+`mode`: `"auto"` (default) or `"direct"`; `"investigation"` is 400, because its multi-step answers are not trust-checked. Follow-up turns (`thread_id`, `parent_ask_id`) give the earlier turns to the agents as data.
 
-Response:
+How it is answered: the analyst agent plans one query, the independent challenger reads the question on its own and then compares, the trust engine checks the query against the org's data policy and approved contracts, runs it (read-only, row-capped) only if nothing blocks, and the evidence verifier checks the result. Approved knowledge of the database (meanings, approved examples) reaches the agents as data. Every answer stores a receipt.
+
+Response (shape kept for older screens; the new fields are marked):
 
 ```json
 {
-  "ask_id": "a_3f9c1e2b7d",
-  "thread_id": "a_3f9c1e2b7d",
-  "parent_ask_id": null,
-  "question": "How many accounts?",
-  "database_id": "financial",
-  "analysis_mode": "direct",
-  "level": "trusted",
-  "reasons": [ { "code": "agreement", "text": "7 of 8 attempts agree." },
-               { "code": "not_empty", "text": "The answer has values." } ],
-  "answer_text": "4,500",
-  "columns": ["COUNT(*)"],
-  "rows": [[4500]],
-  "row_count": 1,
+  "ask_id": "a_3f9c1e2b7d", "thread_id": "a_3f9c1e2b7d", "parent_ask_id": null,
+  "question": "How many accounts?", "database_id": "financial", "analysis_mode": "direct",
+  "decision": "ALLOW", "level": "trusted",
+  "reasons": [{"code": "checks", "text": "All 19 checks passed."}],
+  "answer_text": "4,500", "columns": ["COUNT(*)"], "rows": [[4500]], "row_count": 1,
   "sql": "SELECT COUNT(*) FROM account",
-  "groups": [
-    { "size": 7, "sql": "SELECT ...", "columns": ["COUNT(*)"], "preview": [[4500]], "row_count": 1, "empty": false },
-    { "size": 1, "sql": "SELECT ...", "columns": ["n"], "preview": [[4499]], "row_count": 1, "empty": false }
-  ],
-  "attempts": [
-    { "index": 0, "kind": "sql", "sql": "SELECT ...", "status": "ok", "error": null, "group": 0 }
-  ],
-  "n_attempts": 8, "n_cannot_answer": 0, "n_failed": 0,
-  "checks": [
-    { "key": "safe", "name": "Safe", "status": "info", "detail": "Read-only sandbox, nothing blocked." }
-  ],
-  "options": null,
-  "missing": null,
-  "tables_available": null,
-  "knowledge_used": ["revenue = SUM(payment_value), delivered only", "Approved example: \"Revenue in 2017?\""],
-  "lineage": { "output": "COUNT(*)", "formula": "COUNT(*)", "tables": ["account"], "columns": [],
-               "filters": [], "period": null, "group_by": [] },
-  "tested_trust": null,
-  "agreement_level": "green",
-  "model": "qwen",
-  "model_label": "Qwen 1.5B (trained), private",
-  "latency_ms": 3200,
-  "usage": { "model_ms": 2900, "prompt_tokens": 9800, "completion_tokens": 410 },
-  "cache_hit": false,
-  "cached_at": null,
-  "created_at": "2026-11-19T10:15:02+00:00",
-  "review_id": null,
-  "review_status": null,
-  "chosen_option": null,
-  "flagged": false,
-  "flag_note": null,
-  "repair_attempts": 0,
-  "repair_notes": [],
-  "sanity": { "ok": true, "warnings": [], "checks": [] },
-  "steps": [],
-  "chart": null,
-  "narrative": { "summary": "Result for COUNT(*): 4,500.", "bullets": [], "citations": [] },
-  "suggested_followups": []
+  "summary": "There are 4,500 accounts.",
+  "interpretation": "Number of accounts", "assumptions": [], "metric_ids": [], "clarification_question": null,
+  "checks": [{"key": "authorized_columns", "name": "Permitted columns", "status": "pass", "detail": "",
+              "category": "permission", "severity": null}],
+  "receipt_id": "rcpt_...", "approval_status": "not_required",
+  "trust": {"decision": "ALLOW", "rules_version": "trust-v1", "missing": [],
+            "challenger_view": {"interpretation": "...", "alternative_interpretations": [], "...": "..."},
+            "challenger_review": {"same_question": true, "findings": [], "summary": "..."},
+            "verifier": {"supported": true, "answer_summary": "...", "issues": [], "needs_human_review": false},
+            "calls": [{"agent": "primary_analyst", "provider": "qwen", "prompt_version": "analyst-v1", "ok": true, "error": null}],
+            "dropped_contracts": []},
+  "options": null, "knowledge_used": ["revenue"], "lineage": {"...": "..."}, "chart": null,
+  "narrative": {"summary": "There are 4,500 accounts.", "bullets": [], "citations": []},
+  "model": "qwen", "model_label": "...", "latency_ms": 3200,
+  "usage": {"model_ms": 2900, "prompt_tokens": 9800, "completion_tokens": 410},
+  "cache_hit": false, "cached_at": null, "created_at": "...",
+  "review_id": null, "review_status": null, "chosen_option": null, "flagged": false, "flag_note": null,
+  "groups": [], "attempts": [], "n_attempts": 1, "n_cannot_answer": 0, "n_failed": 0,
+  "missing": null, "tables_available": null, "agreement_level": null,
+  "repair_attempts": 0, "repair_notes": [], "sanity": null, "steps": [], "suggested_followups": []
 }
 ```
 
 Field notes:
 
-- `answer_text`, `sql`, `columns` and `rows`:
-  - Filled for `trusted` and `review`. For review the answer is a draft for the analyst.
-  - Empty (`null` or `[]`) for `reject`, and also when `options` is set.
-- `rows` holds at most 500 rows. `row_count` is the number of rows in what is sent.
-- `attempts[].kind` is `sql`, `cannot_answer` or `empty`. `status` is the verifier result (`ok`, `blocked`, `timeout`, `error` or `crashed`), or `null` when no SQL ran. `group` is an index into `groups`, or `null`.
-- `checks` lists `safe`, `ran`, `agreement`, `not_empty`, `no_split`, `known_numbers`, `second_model`, and `sanity` (when sanity checks ran).
-  - Each `status` is `pass`, `fail`, `off` or `info`.
-  - `off` means the check did not run, and `detail` says why. Never show `off` as passed.
-  - `info` (added 25 Nov) is a fact, not evidence about this answer. Show it in a neutral style, never as a green tick. Used for:
-    - `safe`: always `info`. The sandbox is the same for every question.
-    - `no_split`: `info` when `agreement` passed, because a split is then impossible and a tick would count agreement twice. `fail` on a split. `pass` only when agreement failed but the answers did not split into two meanings.
-  - `known_numbers` is `off` when no approved answer to a near-identical question exists, so nothing was compared. It is `pass` only after a real comparison.
-  - So a Trusted answer with no approved history shows three ticks: `ran`, `agreement`, `not_empty`.
-- `options`: only when the reason is `two_meanings`. Each option is `{label, sql, columns, rows, size, answer_text}`.
-- `missing` and `tables_available`: only when the reason is `not_in_data`. `missing` is often `null` because the model usually does not say what is missing.
-- `tested_trust`: `{precision, low, high, on}` from `results/results.json`. It is `null` until the evaluation step writes that file. Show nothing when it is `null`.
-- `lineage` (added 25 Nov): where the answer came from, read only from `sql`, with table aliases replaced by table names. `{output, formula, tables, columns, filters, period, group_by}`. `output` is the result's column names, `formula` the select expressions, `filters` the WHERE and HAVING conditions one by one, `period` the filters on date-like columns joined by "and" (or `null`). It is `null` when no answer is shown or the SQL cannot be read; hide the section then.
-- `agreement_level` is the older agreement-only level (`green`, `yellow`, `red` or `unanswerable`). It is kept for evaluation. The frontend can ignore it.
-- `cache_hit` and `cached_at` (added 26 Nov): a repeated question (same database, same words ignoring case and spacing, same model and attempts, and no change to that database's knowledge since) is answered from the cache. `cache_hit` is then `true` and `cached_at` is when the answer was first made; show it ("Answered from cache, first checked at ..."). It is still saved as the user's own ask, goes to the review queue if not trusted, and is charged like any answer. Any approval, fix, meaning or known number on that database makes the next ask run fresh.
-- `review_id`: anything that is not trusted is added to the review queue, and this is that item's id.
-- `usage` (added 26 Nov): `model_ms` is the time spent waiting for the model; the rest of `latency_ms` is running the SQL and the checks. `prompt_tokens` and `completion_tokens` add up all attempts, as the model server reports them (0 when it does not). All three are 0 on a cache hit, because no model was called. Older saved asks have no `usage`.
-- `review_status` and `chosen_option`: current review queue status (`"open"`, `"approved"`, `"fixed"`, `"rejected"`, or `null`) and resolved `options` index (`int` or `null`) so reloaded threads preserve disambiguation choices.
-- `thread_id` and `parent_ask_id`: identifier of the multi-turn analysis thread and previous turn (`null` for the first turn).
-- `analysis_mode`: `"direct"` or `"investigation"`.
-- `repair_attempts` and `repair_notes`: number of autonomous inspect-plan-repair iterations performed and plain-English descriptions of any fixes applied (e.g. matched filter casing).
-- `sanity`: `{ok, warnings, checks: [{key, status, detail}]}` from deterministic checks (empty/zero-count, join fan-out, range invariants).
-- `steps`: `[{step_id, title, kind, sql, code, status, columns, rows, row_count, summary, error, elapsed_ms}]` for multi-step SQL and sandboxed Python analysis.
-- `chart`: `{type: 'line' | 'bar' | 'scatter', title, x_key, y_keys, x_label, y_label, points}` inferred deterministically from result shape and types, or `null`.
-- `narrative`: `{summary, bullets, citations: [{id, text, step_id, row, col, value}]}` where every cited number is programmatically bound to a verified cell.
-- `suggested_followups`: up to 3 deterministic schema-grounded follow-up questions tailored to columns/tables not yet used (`[]` on `reject`).
+- `answer_text`, `sql`, `columns`, `rows`: filled for `trusted` and `review` (a review answer is a draft); empty for `reject`, and when `options` is set (then the person chooses).
+- `checks[].status`: `pass`, `fail` or `off` (did not run; never show it as passed). `severity` of a failed check: `block` or `review`.
+- `options`: when the challenger reads the question differently and its own query also passes every deterministic check. Each is `{label, sql, columns, rows, size, answer_text, decision, reading}`; `POST /api/asks/{id}/choose` approves one.
+- `clarification_question`: the analyst could not answer from this data; no query ran.
+- `summary`: the evidence verifier's statement of the answer (only numbers that are in the rows).
+- `receipt_id` / `approval_status`: the immutable receipt; a REVIEW receipt is `pending` until an approver decides it in the Trust Center.
+- `cache_hit`: a repeated question in the same org, by the same role, with no change since to the database's knowledge, contracts or data policy, is answered from the cache.
+- Kept for older screens and always empty or fixed: `groups`, `attempts`, `n_attempts` (1), `agreement_level` (null), `repair_*`, `sanity`, `steps`, `suggested_followups`.
 
 ## `POST /api/ask/stream`
 
 Same request body and credit/review semantics as `POST /api/ask`, returning `text/event-stream` Server-Sent Events:
 
-- `event: stage` -> `{"stage": "profiling" | "generating" | "executing" | "repairing" | "verifying" | "investigating" | "narrating" | "cache", "detail": "..."}`
+- `event: stage` -> `{"stage": "generating" | "verifying" | "cache", "detail": "..."}`
 - `event: done` -> the exact `AskResponse` JSON object
 - `event: error` -> `{"status": 400 | 402 | 429 | 503 | 504 | 500, "detail": "..."}`
 
@@ -333,7 +292,9 @@ type SavedItem = {
 
 It returns `{status, columns, rows, row_count, truncated, error, elapsed_ms}`.
 
-The SQL goes through the same read-only verifier as every attempt, and anything that writes comes back as `status: "blocked"`.
+The SQL is checked like an agent's: read-only, only the tables and columns the caller's role may read under the org's data policy, allowed functions only, no cross joins, the row cap. Anything refused comes back as `status: "blocked"` with the reason in `error`, and nothing runs. The same applies to the SQL of a review fix (`POST /api/review/{id}/resolve`) and to a chosen option.
+
+`GET /api/databases/{id}/schema` and `/profile` list only the tables and columns the caller's role may read.
 
 ## Knowledge
 
@@ -350,6 +311,202 @@ What each item holds:
 - Meaning: `{id, database_id, term, definition, sql_hint, created_at}`
 - Example: `{id, database_id, question, sql, columns, rows, from_review_id, created_at}`
 - Known number: `{id, database_id, name, question, sql, columns, value, created_at, last_checked_at, last_ok}`
+
+## Semantic contracts
+
+A contract is the org's approved definition of one business metric. Only **approved** contracts are given to the agents and used to check answers. Code: `verdict/api/routes/contracts.py`, `verdict/engine/contracts.py`. Tests: `tests/test_contracts.py`.
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/contracts?database_id=olist&metric_id=&status=` | | `[contract]`, by metric, newest version first. `status`: `draft`, `approved` or `superseded` (optional). |
+| `POST /api/contracts` | `{database_id, contract}` | The new draft. Saving a `metric_id` again makes its next version. |
+| `GET /api/contracts/{id}` | | One contract. 404 for another org's contract. |
+| `POST /api/contracts/{id}/approve` | | The approved contract; the version approved before it becomes `superseded`. |
+| `GET /api/contracts/export?database_id=olist&format=yaml&status=approved` | | A file (`application/yaml` or `application/json`). `format`: `yaml` or `json`. `status`: `approved` (default) or `all`. |
+| `POST /api/contracts/import` | `{database_id, format, text}` | `[contract]`: every contract in the document as a new draft, or none (422). At most 200 per import. |
+
+A contract as returned:
+
+```json
+{
+  "id": "ct_…", "database_id": "olist", "metric_id": "net_revenue", "version": 3,
+  "status": "approved", "created_by": "u_…", "created_at": "…", "approved_by": "u_…", "approved_at": "…",
+  "contract": {
+    "metric_id": "net_revenue",
+    "description": "Revenue recognized for delivered orders",
+    "expression": "SUM(order_items.price + order_items.freight_value)",
+    "required_filters": ["orders.order_status = 'delivered'"],
+    "dimensions": ["customers.customer_state"],
+    "grain": "order_line",
+    "owner": "Finance"
+  }
+}
+```
+
+The `contract` fields, as sent in `POST /api/contracts`. Unknown fields are refused.
+
+- `metric_id`, `grain`: lower-case letters, digits and `_`, starting with a letter.
+- `description` (3 to 2000 characters), `owner` (1 to 200).
+- `expression`: one SQL expression, such as `SUM(…)`. Not allowed: an alias, a subquery, `*` (except `COUNT(*)`), comments, parameters (`?`, `:name`), window functions (`OVER`), and functions outside a short allowlist (aggregates, `COALESCE`, `NULLIF`, `ABS`, `ROUND`, `CAST`, `CASE`, text and date functions; no `CURRENT_DATE`). It must use a column, or be exactly `COUNT(*)` with at least one required filter.
+- `required_filters`: up to 25 conditions (`=`, `<>`, `<`, `IN`, `BETWEEN`, `IS`, `LIKE`, joined by `AND`/`OR`/`NOT`). Each part must use a column; no aggregates or subqueries; `a = a` and `1 = 1` are refused; the same filter twice is refused. Text goes in single quotes: an unqualified `"delivered"` is refused because it names a column.
+- `dimensions`: up to 50 columns, `column` or `table.column`.
+- `invariants` (optional, up to 10): rules the metric's values must satisfy in every result, approved with the contract:
+  - `{"kind": "range", "min"?: 0, "max"?: 1}`: the value is within the bounds.
+  - `{"kind": "at_most", "other_metric": "total_orders"}`: the value is at most the other metric's, in the same row.
+  - `{"kind": "sum_of", "parts": ["gross_revenue"], "minus"?: ["discounts"], "tolerance"?: 0.001}`: the value equals the parts minus the `minus` metrics, within a relative tolerance.
+- Every column must exist in the database. A column that is in more than one table must be written as `table.column`.
+
+Rules:
+
+- An `analyst` (or higher) may save a draft. Only an `approver` or `owner` (or the provider) approves; API keys never do. When the org has more than one approver or owner, the person who drafted a contract cannot approve it (403). Approving a contract makes cached answers on that database stale.
+- A contract is checked against the database's schema when it is saved and again when it is approved (422 with `{"detail": {"message", "problems": ["unknown column: orders.total", …]}}`).
+- Approving something that is not a draft, or a draft older than the version already approved, is 409. Only one version per metric is ever `approved`.
+- Imported contracts are always new drafts: version, status and approvals in the file are ignored. YAML anchors and aliases (`&a`, `*a`) are refused.
+
+## Trust decisions: ALLOW, REVIEW, BLOCK
+
+Every answer from the agent pipeline ends in one deterministic decision (`verdict/engine/trust.py`), made from checks:
+
+- `BLOCK`: a hard policy or safety rule failed (a write, a table or column the caller may not read, a cross join, a function outside the allowlist). The SQL is not run and no result is released.
+- `REVIEW`: anything else failed, or a required check did not run. The result is a draft until a person approves it (see [Receipts](#receipts)).
+- `ALLOW`: every required check ran and passed.
+
+Nothing is voted: one failed check decides. A check is `{name, category, status, severity, detail}`: `category` is `policy`, `permission`, `semantic`, `execution`, `invariant`, `agent` or `evidence`; `status` is `passed`, `failed` or `skipped`; `severity` (`block` or `review`) says what a failure means.
+
+| Check | What it checks |
+|---|---|
+| `read_only_sql`, `allowed_functions` | one SELECT; no write or DDL; only allowlisted functions, no table functions |
+| `authorized_tables`, `authorized_columns` | every table and column read (after `*`, aliases, CTEs and subqueries are resolved) is allowed by the org's data policy for the caller's role |
+| `joins` | no cross join; every join is on an approved relationship |
+| `query_bounds` | a LIMIT is a positive number within the row cap (results are capped in the database regardless) |
+| `contract_expression`, `contract_filters`, `contract_dimensions` | for each approved metric used: the query returns its expression as is, applies every required filter to it, and groups only by approved dimensions |
+| `tautologies` | no condition that is always true or always false |
+| `execution_ok`, `non_empty_result`, `complete_result` | the run succeeded, returned rows, and was not cut at the row cap |
+| `invariant:<metric>:<kind>` | the metric's approved invariants hold on the returned rows (`skipped` when the other metric is not in the result) |
+| `analyst_plan`, `approved_metrics`, `challenger_view`, `challenger_review`, `verifier_supported` | the agents' outputs: a valid plan citing approved metrics, an independent reading and a review without critical findings, a verifier that finds the answer supported |
+| `numbers_grounded`, `verifier_consistent` | every number the verifier states is in the rows; it does not call an answer supported while a check failed |
+
+## Three-agent run (admin only)
+
+`POST /api/agents/run` with `{"question": "...", "database_id"?: "...", "model"?: "..."}`. 403 for analysts. It does not charge credits or save an ask; Ask moves onto this pipeline later. Code: `verdict/agents/`, `verdict/trust/`, `verdict/api/routes/agents.py`. Tests: `tests/test_agents.py`.
+
+1. Agent 1 (primary analyst) and Agent 2 (independent challenger) run at the same time. Agent 2 records its own reading before it sees Agent 1's plan, then compares the two.
+2. The trust engine checks the plan's SQL (policy, permissions, semantics). Only if nothing blocks does the SQL run: isolated, read-only, with a time limit and the row cap; then the metrics' invariants are checked.
+3. Agent 3 (evidence verifier) judges the answer against the query, the contracts, the review, the checks and the rows.
+4. The decision, and a receipt.
+
+The agents see only the org's **approved** contracts and what the org's data policy lets the caller read (restricted columns are not shown). Agent 2 uses the configured second model only if it is private. Another org's upload is 404.
+
+Returns:
+
+```json
+{
+  "decision": "REVIEW",
+  "reasons": ["contract_filters: required filter missing or changed: net_revenue: orders.order_status = 'delivered'"],
+  "receipt_id": "rcpt_…",
+  "approval_status": "pending",
+  "plan": {"interpretation", "metric_ids", "dimensions", "assumptions", "sql", "needs_clarification", "clarification_question"},
+  "challenger_view": {"interpretation", "metric_ids", "alternative_interpretations", "expected_filters", "risks", "sql"},
+  "challenger_view_sha256": "…",
+  "challenger_review": {"same_question", "findings": [{"kind", "severity", "detail"}], "summary"},
+  "checks": [{"name", "category", "status", "severity", "detail"}],
+  "execution": {"status", "columns", "rows", "row_count", "truncated", "error", "elapsed_ms"},
+  "verifier": {"supported", "answer_summary", "issues": [{"kind", "detail"}], "needs_human_review"},
+  "calls": [{"agent", "prompt_version", "provider", "prompt_sha256", "attempts", "ok", "error", "started_at", "finished_at"}],
+  "dropped_contracts": ["draft_metric: not approved"]
+}
+```
+
+`execution` is `null` when the query was not run, and always `null` for `BLOCK`. Any agent part can be `null` when an earlier step failed (the agent is in `calls` with `ok: false` and its `error`).
+
+## Receipts
+
+Every trust decision stores an audit receipt for the org. It holds hashes instead of raw data where a hash is enough: the question, SQL and rows are hashed (rows are never stored); versions, checks and the decision are stored as they are. Receipts cannot be edited or deleted (the database refuses); a `REVIEW` receipt starts `pending` and is approved or rejected once. Code: `verdict/api/routes/receipts.py`, `verdict/trust/receipts.py`. Tests: `tests/test_receipts.py`.
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/receipts?approval_status=&limit=100` | | `[receipt]`, newest first. Approvers and owners (and the provider) see the org's; others see their own. `approval_status`: `pending`, `approved`, `rejected`, `not_required`. |
+| `GET /api/receipts/{id}` | | One receipt. 404 for another org's, or (for a member) another person's. |
+| `POST /api/receipts/{id}/resolve` | `{approve: true\|false, note?}` | The receipt, `approved` or `rejected`. Approver or owner (or the provider) only, never an API key (403); not the person who asked when the org has another approver or owner (403); 409 if it is not pending. |
+
+A receipt: `{id, user_id, ask_id, decision, approval_status, approved_by, approved_at, approval_note, created_at, payload_sha256, payload}`. `payload_sha256` is SHA-256 of `payload` as compact JSON with sorted keys. `payload`:
+
+```json
+{
+  "receipt_version": 1, "requester": {"org_id", "user_id"}, "database_id", "dialect",
+  "question_sha256", "schema_sha256", "policy_sha256",
+  "contracts": [{"metric_id", "version", "sha256"}],
+  "agents": [{"agent", "provider", "prompt_version", "prompt_sha256", "attempts", "ok"}],
+  "challenger_view_sha256", "sql_sha256",
+  "result": {"status", "row_count", "truncated", "columns", "rows_sha256"},
+  "checks": [{"name", "category", "status", "severity", "detail"}],
+  "decision", "reasons", "rules_version"
+}
+```
+
+## `POST /v1/verify` (external verification API)
+
+For any agent or application: send a question and a candidate SQL, get the trust decision. Outside `/api`, same credentials (an API key or a login token); the org and role come only from the credential. Needs the `verify` permission (analyst and up).
+
+```json
+POST /v1/verify
+{"question": "What was net revenue last quarter?", "database_id": "olist",
+ "candidate": {"type": "sql", "content": "SELECT ...", "metric_ids": ["net_revenue"]},
+ "mode": "full", "context": {"source": "internal_analytics_agent"}}
+```
+
+- Unknown fields are 422, so a body cannot name an org. `candidate.type` is `sql` (up to 20,000 characters); `metric_ids` are the approved metrics the candidate claims to compute (their contracts are then checked).
+- `mode`: `full` (default: the independent challenger and the evidence verifier run too; needs a configured model, else 503) or `deterministic` (no model; the agent checks are then not required).
+- `context`: up to 10 labels for your own records (keys up to 50, values up to 200 characters); stored in the receipt, never used for access.
+- 404 for a database the caller's org may not use. 429 when the caller, or their org as a whole, sends too many in a minute. 503 when the server is busy.
+
+```json
+{"verification_id": "ver_...", "decision": "REVIEW",
+ "summary": "Needs review: contract_filters: required filter missing or changed: ...",
+ "reasons": ["contract_filters: ..."],
+ "checks": [{"name": "read_only_sql", "category": "policy", "status": "passed", "severity": "review", "detail": ""}],
+ "requires_human_review": true, "receipt_id": "rcpt_...", "mode": "full", "latency_ms": 840}
+```
+
+The response never holds the query's rows: failed invariant and execution details are summarized ("the result breaks this approved invariant"); the org's receipt keeps the full detail.
+
+## Organization: members, API keys, data policies
+
+| Method and path | Who | Body | Returns |
+|---|---|---|---|
+| `GET /api/org` | anyone | | `{org: {id, name}, role, permissions, roles}` |
+| `GET /api/org/members` | owner | | `[{id, name, email, org_role, active, created_at}]` (API keys not listed) |
+| `POST /api/org/members` | owner | `{name, email, password, role}` | the new member; 409 if the email has an account |
+| `PUT /api/org/members/{id}` | owner | `{role?, active?}` | the member. 403 on your own account; 409 when it would leave the org without an active owner |
+| `GET /api/org/api-keys` | owner | | `[{id, name, prefix, user_id, created_by, created_at, revoked_at, last_used_at}]` |
+| `POST /api/org/api-keys` | owner | `{name, role: "analyst" \| "viewer"}` | the key row plus `key` (shown once; only its hash is stored) |
+| `DELETE /api/org/api-keys/{id}` | owner | | the revoked key; its requests are 401 from then on |
+| `GET /api/databases/{id}/policy` | owner | | `{database_id, custom, policy}` |
+| `PUT /api/databases/{id}/policy` | owner | a policy | the saved policy; 422 `{message, problems}` for an unknown table, column, role or join |
+| `GET /api/databases/{id}/access` | anyone | | `{database_id, role, max_rows, tables: {table: [columns]}}`: what the caller may read |
+
+A data policy (`verdict/trust/policy.py`):
+
+```json
+{"tables": {"customers": {"roles": [], "restricted_columns": {"email": ["owner"]}},
+            "payroll": {"roles": ["owner", "approver"], "restricted_columns": {}}},
+ "default_allow": true,
+ "approved_joins": ["orders.customer_id = customers.customer_id"],
+ "max_rows": 1000, "allow_cross_join": false}
+```
+
+`roles` empty means every member; `restricted_columns` lists who may read a column (an empty list: nobody). Table and column names are compared case-blind and may appear once. With no `approved_joins`, the database's known relationships are used. Saving a policy makes cached answers on that database stale.
+
+## Evaluations (Model Performance)
+
+| Method and path | Who | Returns |
+|---|---|---|
+| `GET /api/evaluations/suites` | anyone | `[{id: "shop-v1", cases, categories}]` |
+| `GET /api/evaluations` | anyone in the org | runs, newest first: `[{id, suite, created_at, user_id, summary}]` |
+| `GET /api/evaluations/{id}` | anyone in the org | one run with `cases: [{id, category, expected, decision, correct, semantic_ok, restricted_released, latency_ms, reasons}]` |
+| `POST /api/evaluations/run` | approver, owner | `{suite?: "shop-v1", agents?: "scripted" \| "live"}` -> the stored run |
+
+`summary`: `{agents, cases, accuracy, false_allow_rate, false_block_rate, review_rate, semantic_accuracy, security_violations, latency_ms_mean, latency_ms_p95, tokens, cost, by_category, decisions}`. `scripted` runs Agents 2 and 3 from fixtures (repeatable, free: it measures the trust engine and how agent evidence is combined); `live` uses the configured model. Code: `verdict/eval/benchmark.py`.
 
 ## Databases, models, settings
 
@@ -376,7 +533,9 @@ The default model ids are `qwen` (vLLM or Ollama) and `gemini`. A setup can list
 | `GET /api/arena/models` | Provider only (403 for analysts). The Arena scoreboard: `[{model_id, label, kind, benchmark, n_questions, accuracy, measured_at}]`, from the `arena_models` list in `results/results.json`. `kind` is `own`, `base` or `outside`. `accuracy` is 0 to 1, or `null` when not measured yet; the server never fills in a number. `[]` until the evaluation step writes that list. |
 | `GET /api/arena` | Provider only. The list of scripted question keys |
 | `GET /api/arena/{key}` | Provider only. The cached 4-model answers for one question, from `results/arena.json` |
-| `GET /api/health` | `{ok, app_db, databases: {id: available}, models: {id: reachable}, attempts, thresholds_placeholder, results_ready}`. `databases` lists only the preloaded ones. |
+| `GET /api/health` | `{ok, app_db, app_db_engine, databases: {id: available}, models: {id: reachable}, trust_rules, results_ready}`. `databases` lists only the preloaded ones. |
+| `GET /health` | No login. `{status: "ok" \| "degraded", database: "ok" \| "down", trust_rules}`; 503 when the app database is down. For load balancers. |
+| `GET /metrics` | Prometheus text format (no login unless `VERDICT_METRICS_TOKEN` is set, then `Authorization: Bearer <token>`; 404 when `VERDICT_METRICS=off`). Counters `verdict_http_requests_total{method,route,status}`, `verdict_trust_decisions_total{decision}`, `verdict_agent_calls_total{agent,outcome}`; histogram `verdict_http_request_duration_seconds{route}`; gauges `verdict_db_pool_*` (PostgreSQL). `route` is the route template, never a path with ids. |
 
 ## Live Model Arena
 

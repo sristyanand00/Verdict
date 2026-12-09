@@ -1,35 +1,39 @@
 """Model Arena: provider only; trained Qwen, base Qwen and outside models side by side."""
 
 import pytest
-
-from tests.test_api import as_admin, block, env  # noqa: F401  (env is a fixture)
 from verdict.api.state import ModelEntry, default_models
-from verdict.engine.llm import FixedWriter, LLMError
+from verdict.engine.llm import LLMError
+from verdict.store.scope import SYSTEM, use_scope
+
+from tests.test_api import agent_reply, as_admin, block
+
+#: Agent calls in one answer: analyst, challenger (reading and review), verifier.
+CALLS_PER_RUN = 4
 
 
 @pytest.fixture
 def arena(env):
     client, w, state = env
-    state.models = state.models + [
-        ModelEntry("base", "Base model", "fixed", True, arena_only=True),
-        ModelEntry("cloud", "Cloud model", "fixed", False, own=False),
-    ]
+    state.models = [*state.models, ModelEntry("base", "Base model", "fixed", True, arena_only=True), ModelEntry("cloud", "Cloud model", "fixed", False, own=False)]
     calls = {"cloud": 0}
     own_factory = state.writer_factory
     cloud = {"down": False}
 
     def factory(m):
         if m.id == "base":
-            return FixedWriter([block("SELECT COUNT(*) FROM nope")])
+            class Base:   # writes a query on a table that does not exist
+                def write(self, prompt, n):
+                    return [agent_reply(prompt, [block("SELECT COUNT(*) FROM nope")])] * n
+            return Base()
         if m.id != "cloud":
             return own_factory(m)
 
-        class Cloud:
+        class Cloud:      # counts every agent call made with it
             def write(self, prompt, n):
                 calls["cloud"] += 1
                 if cloud["down"]:
                     raise LLMError("quota")
-                return FixedWriter([block("SELECT COUNT(*) FROM students")]).write(prompt, n)
+                return [agent_reply(prompt, [block("SELECT COUNT(*) FROM students")])] * n
         return Cloud()
 
     state.writer_factory = factory
@@ -52,15 +56,15 @@ def test_analysts_cannot_use_the_arena(arena):
 
 
 def test_three_kinds_side_by_side_and_nothing_saved(arena):
-    client, admin, state, calls, _ = arena
+    _client, admin, _state, calls, _ = arena
     r = run(admin, ["fixed", "base", "cloud"])
     assert r.status_code == 200, r.text
     res = by_model(r)
     assert res["fixed"]["kind"] == "own" and res["fixed"]["level"] == "trusted"
-    assert res["fixed"]["answer_text"] == "3" and res["fixed"]["agree"] == 8
-    assert res["base"]["kind"] == "base" and res["base"]["level"] == "reject"
+    assert res["fixed"]["answer_text"] == "3" and res["fixed"]["decision"] == "ALLOW"
+    assert res["base"]["kind"] == "base" and res["base"]["level"] == "reject"     # unknown table: BLOCK
     assert res["cloud"]["kind"] == "outside" and res["cloud"]["status"] == "ok"
-    assert r.json()["credits_charged"] == 0 and calls["cloud"] == 1
+    assert r.json()["credits_charged"] == 0 and calls["cloud"] == CALLS_PER_RUN
     assert admin.get("/api/asks").json() == []
     assert admin.get("/api/me/usage").json() == []
 
@@ -78,7 +82,7 @@ def test_repeat_run_comes_from_the_cache(arena):
     state.cache_enabled = True
     run(admin, ["fixed", "cloud"])
     r2 = run(admin, ["fixed", "cloud"])
-    assert by_model(r2)["cloud"]["cache_hit"] is True and calls["cloud"] == 1
+    assert by_model(r2)["cloud"]["cache_hit"] is True and calls["cloud"] == CALLS_PER_RUN
 
 
 def test_fresh_skips_the_cache_and_leaves_it_alone(arena):
@@ -87,10 +91,11 @@ def test_fresh_skips_the_cache_and_leaves_it_alone(arena):
     run(admin, ["cloud"])
     r = admin.post("/api/arena/run", json={"question": "How many students?", "database_id": "tiny",
                                            "models": ["cloud"], "fresh": True})
-    assert by_model(r)["cloud"]["cache_hit"] is False and calls["cloud"] == 2
+    assert by_model(r)["cloud"]["cache_hit"] is False and calls["cloud"] == 2 * CALLS_PER_RUN
     r = admin.post("/api/arena/run", json={"question": "Something new?", "database_id": "tiny",
                                            "models": ["cloud"], "fresh": True})
-    assert len(state.store.cache_list()) == 1   # the fresh runs added nothing
+    with use_scope(SYSTEM):  # direct store access: act as an internal caller (RLS on PostgreSQL)
+        assert len(state.store.cache_list()) == 1   # the fresh runs added nothing
 
 
 def test_a_failing_outside_model_does_not_stop_the_others(arena):
@@ -134,11 +139,11 @@ def test_default_models(monkeypatch):
 
 
 def test_arena_uses_direct_mode_without_auto_repair_for_investigation_questions(arena):
-    _, admin, state, calls, _ = arena
+    _, admin, _state, calls, _ = arena
     r = run(admin, ["fixed", "base", "cloud"], q="Why did scores drop across subjects?")
     assert r.status_code == 200, r.text
     res = by_model(r)
-    # Investigation bypasses nothing: fixed returns trusted '3', base fails on nope -> reject, cloud runs.
+    # Every model answers through the same trust engine: fixed is trusted '3', base reads an unknown table.
     assert res["fixed"]["level"] == "trusted" and res["fixed"]["answer_text"] == "3"
     assert res["base"]["level"] == "reject"
-    assert calls["cloud"] == 1
+    assert calls["cloud"] == CALLS_PER_RUN

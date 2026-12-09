@@ -9,7 +9,7 @@ from environment variables, so the same code runs everywhere:
     VERDICT_QWEN_URL        OpenAI-compatible server, e.g. http://127.0.0.1:11434/v1
     VERDICT_QWEN_MODEL      model name on that server, e.g. verdict-qwen
     VERDICT_MODELS_FILE     optional JSON file listing models (replaces the defaults)
-    VERDICT_ATTEMPTS        attempts per question (default 8)
+    VERDICT_ATTEMPTS        Arena: attempts per question for the own models (default 8)
     VERDICT_CORS_ORIGINS    comma-separated website addresses allowed to call the API
     GEMINI_API_KEY          only if Gemini is used
 
@@ -49,16 +49,18 @@ import json
 import os
 import sqlite3
 import threading
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import UTC
 from pathlib import Path
-from typing import Callable
 
 from verdict.config import REPO_ROOT, data_root, db_path, results_root
+from verdict.engine.llm import FixedWriter, GeminiWriter, OpenAICompatWriter, SQLWriter
 from verdict.engine.prompts import get_version
 from verdict.engine.serving import PRODUCTION_DECODING, qwen_prompt_version
-from verdict.engine.llm import FixedWriter, GeminiWriter, OpenAICompatWriter, SQLWriter
-from verdict.store.db import Store
+from verdict.store.db import Store, open_store
+from verdict.store.scope import SYSTEM, use_scope
 from verdict.verifier.safety import read_only_uri
 
 DEFAULT_ATTEMPTS = 8
@@ -102,20 +104,29 @@ class Database:
     dsn: str = ""
     #: when it was uploaded (ISO time); empty for preloaded databases
     created_at: str = ""
+    #: the org (tenant) an upload belongs to; None for preloaded databases
+    org_id: str | None = None
 
     def visible_to(self, user: dict | None) -> bool:
-        """Preloaded SQLite databases are for everyone; an upload only for its
-        owner and the provider. A database on another engine (Postgres) only
-        for the provider: it has no SQLite authorizer, so its safety rests on
-        the filter and the database role. ``user`` None means a trusted
-        internal caller."""
+        """Preloaded SQLite databases are for everyone; an upload for the
+        members of its org and the provider. A database on another engine
+        (Postgres) only for the provider: it has no SQLite authorizer, so its
+        safety rests on the filter and the database role. ``user`` None means
+        a trusted internal caller."""
         if user is None or user.get("role") == "admin":
             return True
         if self.engine != "sqlite":
             return False
         if self.source != "upload":
             return True
-        return user.get("id") == self.owner
+        return self._same_org(user)
+
+    def _same_org(self, user: dict) -> bool:
+        """True if ``user`` is in this upload's org. An upload made before orgs
+        and never backfilled (org_id None) falls back to its uploader only."""
+        if self.org_id is None:
+            return user.get("id") == self.owner
+        return user.get("org_id") == self.org_id
 
     def knowledge_editable_by(self, user: dict | None) -> bool:
         """Who may add meanings, approved examples and known numbers.
@@ -123,12 +134,14 @@ class Database:
         Knowledge goes into the prompt of every user of the database, so on a
         shared (preloaded) database only the provider may write it. Otherwise
         one account could steer everyone's answers and make all 8 attempts
-        agree on a wrong one. On an upload, its owner may write it.
-        ``user`` None means a trusted internal caller.
+        agree on a wrong one. On an upload, its uploader or the owner of its
+        org may write it. ``user`` None means a trusted internal caller.
         """
         if user is None or user.get("role") == "admin":
             return True
-        return self.source == "upload" and user.get("id") == self.owner
+        if self.source != "upload" or not self._same_org(user):
+            return False
+        return user.get("id") == self.owner or user.get("org_role") == "owner"
 
     @property
     def available(self) -> bool:
@@ -351,7 +364,8 @@ def make_writer(m: ModelEntry) -> SQLWriter:
 
 def model_reachable(m: ModelEntry) -> bool:
     if m.kind == "openai":
-        return make_writer(m).reachable()
+        w = make_writer(m)
+        return isinstance(w, OpenAICompatWriter) and w.reachable()
     if m.kind == "gemini":
         from dotenv import load_dotenv
 
@@ -369,7 +383,6 @@ class AppState:
     preloaded: list[Database]
     results_dir: Path = field(default_factory=results_root)
     attempts: int = DEFAULT_ATTEMPTS
-    thresholds: dict[str, float] | None = None   # None: read thresholds.json on every ask
     writer_factory: Callable[[ModelEntry], SQLWriter] = make_writer
     reachable: Callable[[ModelEntry], bool] = model_reachable
     # accounts and credits
@@ -402,10 +415,6 @@ class AppState:
     monitor_loop_enabled: bool = False
     # inspect-plan-repair loop after a failed or empty answer (extra model calls)
     auto_repair: bool = False
-    # Multi-step investigation mode (SQL + model-written Python). Off by default:
-    # the Python runs on the server behind a best-effort filter, not a real
-    # isolation boundary, and its answers are never Trusted.
-    investigation_enabled: bool = False
 
     def __post_init__(self) -> None:
         from concurrent.futures import ThreadPoolExecutor
@@ -425,7 +434,7 @@ class AppState:
     _reserve_lock: threading.Lock = field(default_factory=threading.Lock)
 
     @classmethod
-    def from_env(cls) -> "AppState":
+    def from_env(cls) -> AppState:
         try:
             from dotenv import load_dotenv
 
@@ -434,7 +443,7 @@ class AppState:
             pass
         env = os.environ.get
         return cls(
-            store=Store(),
+            store=open_store(),
             models=load_models(),
             preloaded=preloaded_databases(),
             attempts=int(env("VERDICT_ATTEMPTS", DEFAULT_ATTEMPTS)),
@@ -459,7 +468,6 @@ class AppState:
             # which costs model calls. "Check due" in Saved runs them on demand.
             monitor_loop_enabled=_on(env("VERDICT_MONITOR_LOOP", "off")),
             auto_repair=_on(env("VERDICT_AUTO_REPAIR", "off")),
-            investigation_enabled=_on(env("VERDICT_INVESTIGATION", "off")),
         )
 
     def prices(self) -> dict[str, int]:
@@ -502,7 +510,7 @@ class AppState:
         self.remove_old_uploads()
         ups = [
             Database(d["id"], d["name"], Path(d["path"]), d["source"], d.get("user_id"),
-                     created_at=d.get("created_at") or "")
+                     created_at=d.get("created_at") or "", org_id=d.get("org_id"))
             for d in self.store.list_databases()
         ]
         return [d for d in self.preloaded + ups if d.visible_to(user)]
@@ -514,16 +522,17 @@ class AppState:
         """Delete uploads older than upload_ttl_hours (0 keeps them)."""
         if self.upload_ttl_hours <= 0:
             return
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=self.upload_ttl_hours)).isoformat(
+        cutoff = (datetime.now(UTC) - timedelta(hours=self.upload_ttl_hours)).isoformat(
             timespec="seconds")
-        for d in self.store.uploads_older_than(cutoff):
-            try:
-                Path(d["path"]).unlink(missing_ok=True)
-            except OSError:
-                continue  # still open somewhere; try again next time
-            self.store.delete_database(d["id"])
+        with use_scope(SYSTEM):   # expiry covers every org's uploads
+            for d in self.store.uploads_older_than(cutoff):
+                try:
+                    Path(d["path"]).unlink(missing_ok=True)
+                except OSError:
+                    continue  # still open somewhere; try again next time
+                self.store.delete_database(d["id"])
 
     # models
 

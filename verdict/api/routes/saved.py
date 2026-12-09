@@ -8,19 +8,24 @@ the number shifted significantly from its baseline.
 from __future__ import annotations
 
 import logging
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from verdict.api.auth import current_user, is_admin
-from verdict.api.deps import get_database, run_sql, state
-from verdict.api.present import answer_text
+from verdict.agents.pipeline import candidate_plan
+from verdict.api.auth import current_user, is_admin, require
+from verdict.api.deps import get_database, state
+from verdict.api.present import LEVEL_OF_DECISION, answer_text
 from verdict.api.routes.ask import own_ask_or_404, perform_ask
 from verdict.api.schemas import SaveRequest, ScheduleRequest
+from verdict.api.trustflow import run_trust
 from verdict.engine.monitor import compute_next_run
-from verdict.engine.planner import rerun_saved_investigation
-from verdict.engine.profiler import profile_database
+from verdict.rbac import ASK
 from verdict.store.db import now
 
 router = APIRouter()
+
+Asker = Annotated[dict, Depends(require(ASK))]
 log = logging.getLogger("verdict.api")
 
 
@@ -63,14 +68,16 @@ def schedule(
     s = state(request)
     _saved_or_404(s, saved_id, user)
     next_run = compute_next_run(body.cadence)
-    return s.store.set_saved_schedule(saved_id, body.cadence, next_run)
+    out = s.store.set_saved_schedule(saved_id, body.cadence, next_run)
+    if out is None:   # deleted meanwhile
+        raise HTTPException(404, f"Unknown saved answer: {saved_id}")
+    return out
 
 
 @router.post("/saved/{saved_id}/rerun")
-def rerun(saved_id: str, request: Request, user: dict = Depends(current_user)) -> dict:
+def rerun(saved_id: str, request: Request, user: Asker) -> dict:
     s = state(request)
-    _saved_or_404(s, saved_id, user)
-    old = s.store.get_saved(saved_id)
+    old = _saved_or_404(s, saved_id, user)
     prev = s.store.get_ask(old["ask_id"]) or {}
     resp = perform_ask(
         s, user, prev.get("question") or old.get("question") or old["name"],
@@ -78,7 +85,10 @@ def rerun(saved_id: str, request: Request, user: dict = Depends(current_user)) -
         prev.get("model"), fresh=True,
         mode=old.get("analysis_mode") or prev.get("analysis_mode") or "auto",
     )
-    return s.store.update_saved_run(saved_id, resp)
+    out = s.store.update_saved_run(saved_id, resp)
+    if out is None:   # deleted meanwhile
+        raise HTTPException(404, f"Unknown saved answer: {saved_id}")
+    return out
 
 
 def run_due_monitors(s, user_id: str | None = None) -> dict:
@@ -99,41 +109,30 @@ def run_due_monitors(s, user_id: str | None = None) -> dict:
         if not db_id or (not sql.strip() and mode != "investigation"):
             continue
 
-        if mode == "investigation" and not s.investigation_enabled:
-            continue  # its Python steps would run; the mode is switched off
+        if mode == "investigation":
+            continue  # investigation answers are not trust-checked; the mode is retired
+        owner = s.store.get_user(item["user_id"])
+        if owner is None or not owner.get("active"):
+            continue
         try:
             db = get_database(s, db_id)
-            if mode == "investigation":
-                inv = rerun_saved_investigation(
-                    db.path,
-                    question,
-                    prev.get("steps") or [],
-                    profile_database(db.path),
-                )
-                fake_ask = {
-                    "ask_id": item["ask_id"],
-                    "sql": inv.primary_sql or sql,
-                    # Same rule as a live investigation: never Trusted without agreement.
-                    "level": "review" if inv.rows else "reject",
-                    "answer_text": inv.answer_text,
-                    "analysis_mode": "investigation",
-                    "created_at": now(),
-                }
-            else:
-                r = run_sql(db, sql)
-                if not r.ok:
-                    fake_ask = {
-                        "ask_id": item["ask_id"], "sql": sql, "level": "review",
-                        "answer_text": None, "analysis_mode": "direct", "created_at": now(),
-                    }
-                else:
-                    fake_ask = {
-                        "ask_id": item["ask_id"], "sql": sql, "level": item["level"],
-                        "answer_text": answer_text(r.columns, r.rows), "analysis_mode": "direct",
-                        "created_at": now(),
-                    }
-        except Exception as e:
-            log.warning("monitor check failed for %s: %s", item["id"], e)
+            # The saved SQL is checked again, as its owner, under today's data policy
+            # and contracts (deterministic: no model), so a monitor cannot keep reading
+            # a column the org has since restricted. Each run leaves a receipt.
+            # the metrics the original answer claimed, so their contracts are checked again
+            run = run_trust(s, owner, db, question, None, use_agents=False, extra={"monitor": item["id"]},
+                            candidate=candidate_plan(sql, prev.get("metric_ids") or []))
+            d = run.result.final_decision().decision
+            r = run.result.execution
+            shown = d != "BLOCK" and r is not None and r.ok
+            fake_ask = {
+                "ask_id": item["ask_id"], "sql": sql, "level": LEVEL_OF_DECISION[d],
+                "answer_text": answer_text(r.columns, r.rows) if shown and r is not None else None,
+                "analysis_mode": "direct", "created_at": now(), "receipt_id": run.receipt["id"],
+            }
+        except Exception as e:  # noqa: BLE001  (one bad monitor must not stop the others)
+            # the exception type only: a driver message can quote row values
+            log.warning("monitor check failed for %s: %s", item["id"], type(e).__name__)
             continue
 
         updated = s.store.update_saved_run(item["id"], fake_ask)

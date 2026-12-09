@@ -4,9 +4,10 @@ import threading
 import time
 
 from fastapi.testclient import TestClient
-
-from tests.test_api import as_admin, ask, block, env, login_as, signup  # noqa: F401  (env is a fixture)
 from verdict.api.auth import RateLimiter
+from verdict.store.scope import SYSTEM, use_scope
+
+from tests.test_api import as_admin, ask, block, login_as, signup
 
 CSV = ("Sales.csv", b"City,Amount\nPune,10\nDelhi,5\n", "text/csv")
 
@@ -27,7 +28,7 @@ def upload(client):
 
 def test_an_upload_is_private_to_its_owner(env, tmp_path, monkeypatch):
     monkeypatch.setenv("VERDICT_UPLOADS_ROOT", str(tmp_path / "uploads"))
-    client, w, _ = env
+    client, _w, _ = env
     up = upload(client)
 
     eve = other_user(client)
@@ -54,11 +55,13 @@ def test_old_uploads_are_deleted(env, tmp_path, monkeypatch):
     monkeypatch.setenv("VERDICT_UPLOADS_ROOT", str(tmp_path / "uploads"))
     client, _, state = env
     up = upload(client)
-    path = state.store.get_database(up)["path"]
-    state.store._run("UPDATE databases SET created_at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (up,))
+    with use_scope(SYSTEM):  # direct store access: act as an internal caller (RLS on PostgreSQL)
+        path = state.store.get_database(up)["path"]
+        state.store._run("UPDATE databases SET created_at = '2000-01-01T00:00:00+00:00' WHERE id = ?", (up,))
     state.upload_ttl_hours = 24
     assert up not in [d["id"] for d in client.get("/api/databases").json()]
-    assert state.store.get_database(up) is None
+    with use_scope(SYSTEM):
+        assert state.store.get_database(up) is None
     from pathlib import Path
     assert not Path(path).exists()
 

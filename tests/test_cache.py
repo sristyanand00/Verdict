@@ -3,7 +3,7 @@
 import pytest
 
 from tests.test_accounts import admin_client
-from tests.test_api import as_admin, ask, block, env  # noqa: F401  (env is a fixture)
+from tests.test_api import as_admin, ask, block
 
 
 @pytest.fixture

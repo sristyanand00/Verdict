@@ -93,3 +93,22 @@ class SettingsIn(BaseModel):
     model: str | None = None
     second_model: bool | None = None
     second_model_id: str | None = None
+
+
+class ContractCreate(BaseModel):
+    database_id: str = Field(min_length=1, max_length=200)
+    #: checked by verdict.engine.contracts, which reports every problem at once
+    contract: dict
+
+
+class ContractImport(BaseModel):
+    database_id: str = Field(min_length=1, max_length=200)
+    format: Literal["yaml", "json"] = "yaml"
+    text: str = Field(min_length=1, max_length=500_000)
+
+
+class AgentRunRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    #: omitted: the current database / model from settings
+    database_id: str | None = None
+    model: str | None = None

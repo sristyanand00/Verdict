@@ -6,13 +6,12 @@ import json
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-
 from verdict.api.main import create_app, warm_databases
 from verdict.api.state import AppState, Database, ModelEntry
 from verdict.engine.llm import FixedWriter
 from verdict.store.db import Store
 
-T = {"green": 0.75, "yellow": 0.5, "cannot_answer": 0.5}
+from tests.test_api import agent_reply
 
 
 def _block(sql: str) -> str:
@@ -26,10 +25,13 @@ class ScriptedWriters:
 
     def __call__(self, model: ModelEntry):
         w = FixedWriter(self.replies)
+        outer = self
 
         class Capture:
-            def write(_, prompt: str, n: int):
-                self.prompts.append(prompt)
+            def write(self, prompt: str, n: int):
+                outer.prompts.append(prompt)
+                if prompt.startswith("ROLE: "):          # the agents (tests/test_api.py agent_reply)
+                    return [agent_reply(prompt, outer.replies)] * n
                 return w.write(prompt, n)
 
         return Capture()
@@ -56,7 +58,6 @@ def test_full_stack_analyst_and_admin_e2e_lifecycle(tmp_path, monkeypatch):
         models=[ModelEntry("qwen", "Qwen Scripted", "openai", True)],
         preloaded=[pg_db],
         results_dir=tmp_path / "results",
-        thresholds=T,
         writer_factory=writers,
         reachable=lambda m: True,
         signup_credits=20,
@@ -67,7 +68,6 @@ def test_full_stack_analyst_and_admin_e2e_lifecycle(tmp_path, monkeypatch):
         ask_rate_per_minute=0,
         cache_enabled=True,
         uploads_enabled=True,
-        investigation_enabled=True,  # this flow covers investigation mode
     )
     app = create_app(state, frontend_dist=None)
     # warm_databases skips non-sqlite preloaded databases without crashing
@@ -128,7 +128,7 @@ def test_full_stack_analyst_and_admin_e2e_lifecycle(tmp_path, monkeypatch):
     sugg_res = client.get(f"/api/knowledge/suggestions?database_id={db_id}", headers=_auth(tok1)).json()
     assert any(s["term"] == "total amount" for s in sugg_res)
 
-    # 3. Direct Ask -> trusted, lineage, checks (including sanity=pass), narrative citations, repeat cache hit
+    # 3. Ask -> trusted (ALLOW), lineage, trust checks, the verifier's summary, a receipt, repeat cache hit
     writers.replies = [_block("SELECT city, SUM(amount) AS revenue FROM retail_sales GROUP BY city ORDER BY revenue DESC")] * 8
     ask1 = client.post(
         "/api/ask",
@@ -140,8 +140,9 @@ def test_full_stack_analyst_and_admin_e2e_lifecycle(tmp_path, monkeypatch):
     assert a1["level"] == "trusted"
     assert a1["lineage"]["tables"] == ["retail_sales"]
     checks1 = {c["key"]: c["status"] for c in a1["checks"]}
-    assert checks1["ran"] == "pass" and checks1["agreement"] == "pass" and checks1["sanity"] == "pass"
-    assert a1["narrative"] and a1["narrative"]["citations"]
+    assert checks1["execution_ok"] == "pass" and checks1["challenger_review"] == "pass"
+    assert checks1["authorized_columns"] == "pass" and a1["receipt_id"]
+    assert a1["narrative"] and a1["narrative"]["summary"]
 
     ask1_cached = client.post(
         "/api/ask",
@@ -206,35 +207,31 @@ def test_full_stack_analyst_and_admin_e2e_lifecycle(tmp_path, monkeypatch):
     kn = client.get(f"/api/knowledge?database_id={db_id}", headers=_auth(tok1)).json()
     assert any(m["term"] == "order value" for m in kn["meanings"])
 
-    # 6. Ungrounded Ask -> reject(not_in_data) with non-contradicting checks
+    # 6. A question about a concept the data does not hold -> review, saying so
+    writers.replies = [_block("SELECT AVG(amount) FROM retail_sales")]
     ungr = client.post(
         "/api/ask",
         headers=_auth(tok1),
         json={"question": "What was customer satisfaction last month?", "database_id": db_id},
     ).json()
-    assert ungr["level"] == "reject"
-    assert ungr["reasons"][0]["code"] == "not_in_data"
+    assert ungr["level"] == "review"
     chk_ungr = {c["key"]: c["status"] for c in ungr["checks"]}
-    assert chk_ungr["agreement"] == "fail" and chk_ungr["not_empty"] == "off"
+    assert chk_ungr["concept_in_schema"] == "fail"
 
-    # 7. Investigation Ask -> save -> hourly schedule -> rerun preserves mode & appends history -> check-due
-    plan = {
-        "analysis_type": "trend_anomaly",
-        "sql_steps": [
-            {
-                "step_id": "step_1",
-                "title": "Monthly revenue",
-                "sql": "SELECT substr(order_date, 1, 7) AS period, SUM(amount) AS total_amount FROM retail_sales GROUP BY period ORDER BY period",
-            }
-        ],
-    }
-    writers.replies = [f"```json\n{json.dumps(plan)}\n```"] * 8
-    inv = client.post(
+    # 7. Investigation mode is retired; a direct Ask -> save -> hourly schedule -> rerun -> check-due
+    retired = client.post(
         "/api/ask",
         headers=_auth(tok1),
         json={"question": "Why did revenue drop in March?", "database_id": db_id, "mode": "investigation"},
+    )
+    assert retired.status_code == 400
+    writers.replies = [_block("SELECT SUM(amount) AS total_amount FROM retail_sales")]
+    inv = client.post(
+        "/api/ask",
+        headers=_auth(tok1),
+        json={"question": "What is total revenue?", "database_id": db_id},
     ).json()
-    assert inv["level"] == "review" and inv["analysis_mode"] == "investigation"
+    assert inv["level"] == "trusted"
 
     sv = client.post(
         "/api/saved",
@@ -250,7 +247,7 @@ def test_full_stack_analyst_and_admin_e2e_lifecycle(tmp_path, monkeypatch):
     assert sched["cadence"] == "hourly" and sched["next_run_at"] is not None
 
     rerun = client.post(f"/api/saved/{sv['id']}/rerun", headers=_auth(tok1)).json()
-    assert rerun["analysis_mode"] == "investigation"
+    assert rerun["analysis_mode"] == "direct"
     assert len(rerun["history"]) == 2
 
     state.store._run(
@@ -316,7 +313,6 @@ def test_end_product_stream_threads_delete_and_pool_shutdown(tmp_path, monkeypat
         models=[ModelEntry("qwen", "Qwen Scripted", "openai", True)],
         preloaded=[pg_db],
         results_dir=tmp_path / "results",
-        thresholds=T,
         writer_factory=writers,
         price_ask=1,
         signup_credits=1,
@@ -370,7 +366,7 @@ def test_end_product_stream_threads_delete_and_pool_shutdown(tmp_path, monkeypat
                 events.append((ev, json.loads(data)))
 
         stages = [d["stage"] for e, d in events if e == "stage"]
-        assert "profiling" in stages and "generating" in stages and "executing" in stages
+        assert "generating" in stages and "verifying" in stages
         done_payloads = [d for e, d in events if e == "done"]
         assert len(done_payloads) == 1
         done_ask = done_payloads[0]

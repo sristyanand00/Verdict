@@ -18,15 +18,22 @@ How Verdict runs in each of its three setups. The same code runs in all of them.
 | `GROQ_API_KEY`, `GROQ_MODEL` | With a key, a large open model on Groq (free tier) joins the Model Arena: by default OpenAI's GPT-OSS 120B. Groq retires models; check `GET https://api.groq.com/openai/v1/models` if it stops working. | not set; model `openai/gpt-oss-120b` |
 | `VERDICT_MODELS_FILE` | Optional JSON list of models. Replaces the two defaults, for example to list base, SFT and GRPO separately. | not set |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Only if Gemini is used (cloud mode or second model) | read from `.env` |
-| `VERDICT_ATTEMPTS` | Attempts per question | `8` |
+| `VERDICT_ATTEMPTS` | Arena: attempts per question for the own models (`/api/ask` runs the agents once) | `8` |
 | `VERDICT_DATABASES` | Databases offered to analysts, comma-separated ids: `olist`, and BIRD dev databases (`financial`, `formula_1`, `european_football_2`, `card_games`, `california_schools`, `codebase_community`, `debit_card_specializing`, `student_club`, `superhero`, `thrombosis_prediction`, `toxicology`) | `olist,financial,formula_1,european_football_2,card_games` |
 | `VERDICT_WARM_DATABASES` | `off` skips reading the database files once at start. On by default: the first query on a large file not yet in memory can otherwise take seconds and hit the 5 s query limit. | `on` |
 | `VERDICT_OLIST_PATH` | Location of the Olist SQLite file | `datasets/olist/olist.sqlite` |
 | `VERDICT_APP_DB` | Location of the app's own database (asks, review queue, knowledge) | `data/app.db` |
+| `VERDICT_APP_DB_URL` | `postgresql://user:pass@host:5432/db` puts the app database on PostgreSQL 16 (row-level security). Empty: SQLite at `VERDICT_APP_DB`. | not set |
+| `VERDICT_APP_DB_MIGRATE` | `off`: the API applies no migrations and refuses to start while one is pending (run `verdict-migrate` as the table owner first). For the DML-only runtime role. | `on` |
+| `VERDICT_APP_DB_POOL_MIN`, `VERDICT_APP_DB_POOL_MAX` | PostgreSQL connections the pool keeps open / opens at most (per API process) | `1`, `10` |
+| `VERDICT_APP_DB_POOL_TIMEOUT` | Seconds a request waits for a free connection; then 503 with `Retry-After` | `10` |
+| `VERDICT_LOG_FORMAT` | `json`: one JSON object per line (`ts, level, logger, msg, request_id, exc`); `text` otherwise. Credentials are removed from every log line either way. | `text` |
+| `VERDICT_LOG_LEVEL` | Log level | `INFO` |
+| `VERDICT_METRICS` | `off` removes `/metrics` | `on` |
+| `VERDICT_METRICS_TOKEN` | If set, `/metrics` needs `Authorization: Bearer <token>`. Set it, or block `/metrics` at the proxy, on a public server. | not set |
 | `VERDICT_POSTGRES_DSN` | Optional PostgreSQL DSN, offered as database `postgres` on `/api/sql/run` to the provider (admin) only. Use a role that can only read: `CREATE ROLE verdict_ro LOGIN PASSWORD '...'; GRANT CONNECT ON DATABASE analytics TO verdict_ro; GRANT USAGE ON SCHEMA public TO verdict_ro; GRANT SELECT ON ALL TABLES IN SCHEMA public TO verdict_ro;` (no superuser, no `pg_read_server_files`). The role is the real control; the query filter is a second wall. | not set |
-| `VERDICT_INVESTIGATION` | `on` allows investigation mode (SQL plus model-written Python). Off by default: the Python runs on the server behind a best-effort filter, not a real sandbox. The Ask screen does not offer it either way. | `off` |
 | `VERDICT_FRONTEND_DIST` | Optional path to built frontend static files (`dist`) | `frontend/dist` |
-| `VERDICT_CORS_ORIGINS` | Website addresses allowed to call the API, comma-separated | `http://localhost:5173,http://127.0.0.1:5173` |
+| `VERDICT_CORS_ORIGINS` | Website addresses allowed to call the API, comma-separated, each exactly `http(s)://host[:port]`. `*` or a malformed entry stops the server at start. Same-origin use (the API serving the website) needs none. | `http://localhost:5173,http://127.0.0.1:5173` |
 | `VERDICT_DATA_ROOT`, `VERDICT_RESULTS_ROOT`, `VERDICT_UPLOADS_ROOT` | Where BIRD, results files and uploads live | `datasets/`, `results/`, `uploads/` |
 | `VERDICT_ADMIN_EMAIL`, `VERDICT_ADMIN_PASSWORD` | The provider (admin) account. Made on server start if no account has that email. Without both, no admin is made; there is no default password. Changing the password here later does not change an existing account. | not set |
 | `VERDICT_SIGNUP_CREDITS` | Starting credits for a new account. Set 0 to hand out every credit yourself. | `20` |
@@ -89,6 +96,30 @@ docker compose up --build
 - To run Ollama inside Docker alongside Verdict: `docker compose --profile ollama up --build`.
 - To include optional DuckDB and PostgreSQL drivers in the image: `docker build --build-arg EXTRAS="app,duckdb,postgres" -t verdict:v1.0.0 .`.
 
+### PostgreSQL app database (production layout)
+
+```bash
+VERDICT_DB_PASSWORD=... VERDICT_RUNTIME_PASSWORD=... POSTGRES_PASSWORD=... \
+  docker compose -f docker-compose.yml -f docker-compose.postgres.yml up --build -d --wait verdict
+```
+
+- `postgres` is `pgvector/pgvector:pg16`. On a new data volume, `docker/postgres/init-app-role.sh` creates `verdict_app` (owns the tables), `verdict_runtime` (row read/write only) and the `vector` extension. Neither role is a superuser or has BYPASSRLS; the API refuses such roles.
+- `migrate` runs once: `verdict-migrate --grant-runtime verdict_runtime` as `verdict_app`.
+- `verdict` starts after it, as `verdict_runtime` with `VERDICT_APP_DB_MIGRATE=off`: it cannot alter the schema, and it refuses to start if a migration is pending.
+- A volume made before `verdict_runtime` existed: create the role once as the superuser (`CREATE ROLE verdict_runtime LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '...'`), then the stack starts as above.
+
+### Migrations
+
+- `verdict-migrate` (or `python -m verdict.store.migrate`, `make migrate`) applies pending migrations to `$VERDICT_APP_DB_URL` and records them in `schema_migrations`; `--status` lists pending ones (exit 3 if any); `--grant-runtime ROLE` then gives ROLE row read/write rights only, also on tables later migrations create.
+- PostgreSQL migrations are `verdict/store/migrations/postgres/NNNN_name.sql`; SQLite steps are listed in `verdict/store/migrate.py` with the same versions. Never edit an applied migration (its checksum is checked): add the next one.
+- Each migration runs in one transaction; concurrent migrators wait on an advisory lock.
+
+### Operations
+
+- `GET /health`: no login; 200, or 503 when the app database is down. For load balancers.
+- `GET /metrics`: Prometheus text. HTTP requests by method, route template and status class; request-duration histogram; trust decisions (ALLOW/REVIEW/BLOCK); agent calls by outcome (ok/error/timeout); PostgreSQL pool gauges. No user, org, question or SQL in any label. Protect it with `VERDICT_METRICS_TOKEN` or at the proxy.
+- Every response carries `X-Request-ID` (a valid one sent by the caller is kept) and `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`. JSON logs include the request id.
+
 ## 1. While building
 
 - **Backend** runs on the laptop: `uvicorn verdict.api.main:app --reload --port 8000`
@@ -105,7 +136,7 @@ docker compose up --build
 The college computer is not needed on demo day. It is only needed before that, for training and the full evaluation.
 
 1. **Model**:
-   - The training step merges the LoRA weights, converts the model to a GGUF file (8-bit q8_0, about 1.6 GB; see docs/TRAINING_RUNBOOK.md) and writes an Ollama `Modelfile`.
+   - The training step merges the LoRA weights, converts the model to a GGUF file (8-bit q8_0, about 1.6 GB; the training runbook is in git history) and writes an Ollama `Modelfile`.
    - On the laptop: `ollama create verdict-qwen -f Modelfile`, then `ollama serve`.
    - The default `VERDICT_QWEN_URL` already points at Ollama.
 2. **One server for everything**:
@@ -114,8 +145,8 @@ The college computer is not needed on demo day. It is only needed before that, f
 3. **Start**: `uvicorn verdict.api.main:app --port 8000`, then open `http://localhost:8000`.
 4. **Proof pages**: `results/results.json` and `results/arena.json` come from the evaluation step. They are plain files, so they work offline.
 5. **Speed**:
-   - Measure how long 8 attempts take on the laptop.
-   - If it is too slow, set `VERDICT_ATTEMPTS=4`. The evidence view shows the number of attempts, so this is visible, not hidden.
+   - Measure how long one ask takes on the laptop (the analyst and challenger run side by side, then the verifier).
+   - Arena runs several attempts per own model; if Arena is too slow, set `VERDICT_ATTEMPTS=4`.
 6. **Demo cache**:
    - The scripted demo questions are answered ahead of time and saved, so a slow or unlucky run cannot break the demo on stage.
    - Build it with `scripts/warm_cache.py` once the demo question list exists.
@@ -237,5 +268,5 @@ model id, not by the file behind it.
 | Training | GGUF file and Ollama `Modelfile` |
 | Data and demo | `datasets/olist/olist.sqlite` |
 | Data and demo | Demo question list for the cache |
-| Evaluation | `verdict/engine/thresholds.json` (measured), `results/results.json` with a `tested_trust` entry, `results/arena.json` |
+| Evaluation | `verdict/eval/legacy/thresholds.json` (measured, legacy evaluation only), `results/results.json` with a `tested_trust` entry, `results/arena.json` |
 | Frontend | A build that works when served from the backend (`npm run build`) |

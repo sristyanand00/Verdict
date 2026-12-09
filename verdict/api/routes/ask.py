@@ -12,6 +12,7 @@ ask ids do not leak. The provider (admin) sees all.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import logging
@@ -20,31 +21,43 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import TimeoutError as FutureTimeout
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from verdict.api.auth import current_user, is_admin
+from verdict.api.auth import current_user, is_admin, require
 from verdict.api.deps import get_database, state, tested_trust
-from verdict.api.present import ask_response
+from verdict.api.present import trust_ask_response
 from verdict.api.routes.review import approve_with_sql
 from verdict.api.schemas import AskRequest, ChooseRequest, FlagRequest
-from verdict.engine.ask import ask as run_ask
+from verdict.api.trustflow import alternative_options, run_trust
 from verdict.engine.knowledge import normalize
 from verdict.engine.llm import LLMError
+from verdict.rbac import ASK, org_role
 from verdict.store.db import NotEnoughCredits, new_id, now
+from verdict.store.scope import current_org_id
 
 router = APIRouter()
+
+Asker = Annotated[dict, Depends(require(ASK))]
 log = logging.getLogger("verdict.api")
 
 NO_CREDITS = "You have no credits left. Ask the provider for more."
 
 
-def cache_key(s, db_id: str, question: str, model_id: str, second_id: str, version: int | None = None) -> str:
-    """Same database, same question (case and spacing ignored), same model and
-    setup, same knowledge version: same key."""
+def cache_key(s, db_id: str, question: str, model_id: str, second_id: str, version: int | None = None,
+              role: str = "") -> str:
+    """Same org, database, question (case and spacing ignored), model and
+    setup, same knowledge version: same key. The org is part of the key because
+    an answer depends on the org's own knowledge and contracts, and one org's
+    answer is never served to another."""
     v = s.store.knowledge_version(db_id) if version is None else version
-    parts = [db_id, normalize(question), model_id, second_id, str(s.attempts), str(v)]
+    # ENGINE: answers made before the trust engine are never served as trust-checked.
+    # role: the data policy shows each role different columns, so an owner's answer is
+    # never served to an analyst. Saving a policy or approving a contract bumps the
+    # knowledge version, so answers made under the old rules are not served either.
+    parts = [ENGINE, current_org_id(), role, db_id, normalize(question), model_id, second_id, str(v)]
     parts += prompt_key_part(s, model_id)
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
 
@@ -116,7 +129,7 @@ def _prepare_ask(
                     ctx_lines.append(f"  Answer: {p['answer_text']}")
             conversation_context = "\n".join(ctx_lines)
 
-    key = cache_key(s, db.id, question, model.id, m2.id if m2 else "")
+    key = cache_key(s, db.id, question, model.id, m2.id if m2 else "", role=org_role(user))
     s.ask_limiter.check(user["id"])
 
     price = 0 if is_admin(user) else s.price_ask
@@ -159,7 +172,7 @@ def _stale_fallback(s, user, db, model, m2, question: str, e: HTTPException, sta
     if not (allowed and s.cache_enabled and outcome_of(e) in ("model_down", "timeout")):
         return None
     return earlier_cached(
-        s, db.id, lambda v: cache_key(s, db.id, question, model.id, m2.id if m2 else "", v))
+        s, db.id, lambda v: cache_key(s, db.id, question, model.id, m2.id if m2 else "", v, role=org_role(user)))
 
 
 def _finalize_ask(
@@ -178,7 +191,7 @@ def _finalize_ask(
     """Save to the cache (when eligible), charge, log usage, and queue anything
     that is not trusted for review."""
     if fresh_run and cacheable:
-        s.store.cache_put(key, db.id, question, resp)
+        s.store.cache_put(key, db.id, question, resp, org_id=current_org_id() or None)
     try:
         s.store.save_ask_and_charge(resp, user["id"], price)
     except NotEnoughCredits:
@@ -198,13 +211,17 @@ def _cacheable(s, parent_ask_id: str | None, conversation_context: str | None, m
 
 
 INVESTIGATION_OFF = (
-    "Investigation mode is switched off on this server. Ask the question in the normal mode."
+    "Investigation mode is not available: every answer now goes through the trust engine, which checks "
+    "one query. Ask the question in the normal mode."
 )
+
+#: Part of every cache key: the engine that made the answer.
+ENGINE = "trust-v1"
 
 
 def check_mode(s, mode: str) -> None:
-    """400 for investigation mode unless the server turns it on (VERDICT_INVESTIGATION)."""
-    if mode == "investigation" and not s.investigation_enabled:
+    """400 for investigation mode: its multi-step answers are not trust-checked."""
+    if mode == "investigation":
         raise HTTPException(400, INVESTIGATION_OFF)
 
 
@@ -237,7 +254,7 @@ def perform_ask(
                 resp = _run_fresh(
                     s, db, model, m2, question, start,
                     thread_id=thread_id, parent_ask_id=parent_ask_id, mode=mode,
-                    conversation_context=conversation_context,
+                    conversation_context=conversation_context, user=user,
                 )
                 fresh_run = True
             except HTTPException as e:
@@ -345,6 +362,7 @@ def _run_fresh(
     conversation_context: str | None = None, auto_repair: bool | None = None,
     on_stage: Callable[[str, str], None] | None = None,
     cancel_event: threading.Event | None = None,
+    user: dict | None = None,
 ) -> dict:
     """Run the pipeline in a worker thread, at most max_concurrent_asks at a
     time, and stop waiting after ask_timeout_s.
@@ -362,9 +380,11 @@ def _run_fresh(
     cancel_event = cancel_event if cancel_event is not None else threading.Event()
     deadline = time.monotonic() + s.ask_timeout_s
     try:
+        # copy_context: the worker keeps this request's tenant scope.
         future = s.ask_pool.submit(
+            contextvars.copy_context().run,
             _pipeline, s, db, model, m2, question, start, n, cancel_event, deadline,
-            thread_id, parent_ask_id, mode, conversation_context, auto_repair, on_stage,
+            thread_id, parent_ask_id, mode, conversation_context, auto_repair, on_stage, user,
         )
     except Exception:
         s.ask_slots.release()
@@ -383,52 +403,58 @@ def _pipeline(
     cancel_event: threading.Event | None = None, deadline: float | None = None,
     thread_id: str | None = None, parent_ask_id: str | None = None, mode: str = "auto",
     conversation_context: str | None = None, auto_repair: bool = False,
-    on_stage: Callable[[str, str], None] | None = None,
+    on_stage: Callable[[str, str], None] | None = None, user: dict | None = None,
 ) -> dict:
-    second = None
-    if m2 is not None:
-        try:
-            second = s.writer_factory(m2)
-        except Exception:
-            second = None  # optional; the check shows "off"
+    """One answer from the three agents and the trust engine (verdict/api/trustflow.py).
+
+    ``n`` and ``auto_repair`` belong to the retired agreement engine and are
+    ignored. The decision (ALLOW / REVIEW / BLOCK) sets the product level
+    (trusted / review / reject); every run stores a receipt.
+    """
+    if user is None:
+        raise RuntimeError("an ask needs the asking user (for the org, the policy and the receipt)")
+    stage = on_stage or (lambda *_: None)
     try:
-        writer = _Metered(s.writer_factory(model))
+        s.writer_factory(model)              # fail fast: the model must be reachable
     except LLMError:
         log.exception("model not available")
         raise HTTPException(503, MODEL_DOWN) from None
-    if second is not None:
-        second = _Metered(second)
+    ask_id = new_id("a")
+    metered: list[_Metered] = []
+
+    def wrap(w):
+        m = _Metered(w)
+        metered.append(m)
+        return m
+
+    budget = (deadline - time.monotonic()) if deadline else s.ask_timeout_s
+    stage("generating", "The analyst plans the query; the challenger reads the question on its own")
     try:
-        answer = run_ask(
-            db.path, question, writer=writer, n=n or s.attempts, thresholds=s.thresholds,
-            knowledge=s.store.knowledge(db.id), second_writer=second,
-            prompt_style=getattr(model, "prompt_style", "standard"),
-            allow_sample_values=bool(getattr(model, "private", False)),
-            mode=mode, conversation_context=conversation_context,
-            thread_id=thread_id, parent_ask_id=parent_ask_id,
-            auto_repair=auto_repair,
-            cancel_event=cancel_event, deadline=deadline,
-            on_stage=on_stage,
-        )
+        run = run_trust(s, user, db, question, model, second=m2, ask_id=ask_id, wrap=wrap,
+                        conversation=conversation_context, agent_timeout_s=max(1.0, budget / 3))
     except LLMError:
-        # The details (server address, error) go to the log, not to the user.
         log.exception("model not reachable")
         raise HTTPException(503, MODEL_DOWN) from None
+    except HTTPException:
+        raise
     except Exception:
         # Any other failure is the server's, not the question's.
         log.exception("ask failed")
         raise HTTPException(500, "Something went wrong on the server. You were not charged.") from None
-    ask_id = new_id("a")
-    resp = ask_response(
-        answer, ask_id=ask_id, database_id=db.id, model_id=model.id,
+    analyst = run.result.call("primary_analyst")
+    if run.result.plan is None and analyst is not None and (analyst.error or "").startswith("LLMError"):
+        raise HTTPException(503, MODEL_DOWN)
+    stage("verifying", f"Trust decision: {run.result.final_decision().decision}")
+    options = alternative_options(run, db)
+    resp = trust_ask_response(
+        run, ask_id=ask_id, question=question, database_id=db.id, model_id=model.id,
         model_label=model.label, latency_ms=int((time.perf_counter() - start) * 1000),
-        created_at=now(), tested_trust=tested_trust(s),
-        thread_id=thread_id or ask_id, parent_ask_id=parent_ask_id,
+        created_at=now(), thread_id=thread_id, parent_ask_id=parent_ask_id, tested_trust=tested_trust(s),
+        options=options,
     )
     resp["cache_hit"] = False
     resp["prompt_version"] = getattr(model, "prompt_version", "standard_v1")
     resp["cached_at"] = None
-    metered = [w for w in (writer, second) if w is not None]
     resp["usage"] = {
         "model_ms": int(sum(w.ms for w in metered)),
         "prompt_tokens": sum(w.prompt_tokens for w in metered),
@@ -442,7 +468,7 @@ def _sse_event(event: str, data: object) -> str:
 
 
 @router.post("/ask")
-def ask(body: AskRequest, request: Request, user: dict = Depends(current_user)) -> dict:
+def ask(body: AskRequest, request: Request, user: Asker) -> dict:
     return perform_ask(
         state(request), user, body.question, body.database_id, body.model,
         thread_id=body.thread_id, parent_ask_id=body.parent_ask_id, mode=body.mode,
@@ -450,7 +476,7 @@ def ask(body: AskRequest, request: Request, user: dict = Depends(current_user)) 
 
 
 @router.post("/ask/stream")
-def ask_stream(body: AskRequest, request: Request, user: dict = Depends(current_user)) -> StreamingResponse:
+def ask_stream(body: AskRequest, request: Request, user: Asker) -> StreamingResponse:
     """Stream real-time Ask stages as Server-Sent Events (stage, done, error)."""
     s = state(request)
 
@@ -488,14 +514,13 @@ def ask_stream(body: AskRequest, request: Request, user: dict = Depends(current_
                         on_stage=lambda st, detail: events_q.put(
                             ("stage", {"stage": st, "detail": detail})
                         ),
-                        cancel_event=stream_cancel,
+                        cancel_event=stream_cancel, user=user,
                     )
                     events_q.put(("result", result))
-                except BaseException as exc:  # pragma: no cover - forwarded to stream
+                except BaseException as exc:  # noqa: BLE001  (re-raised by the stream reader)  # pragma: no cover
                     events_q.put(("exc", exc))
 
-            threading.Thread(target=_worker, daemon=True).start()
-            resp = None
+            threading.Thread(target=contextvars.copy_context().run, args=(_worker,), daemon=True).start()
             fresh_run = True
             while True:
                 kind, payload = events_q.get()
@@ -575,9 +600,15 @@ def recent(
 
 
 def own_ask_or_404(s, ask_id: str, user: dict) -> dict:
-    """The ask, if it exists and belongs to ``user`` (or ``user`` is the provider)."""
-    exists, owner = s.store.ask_owner(ask_id)
-    if not exists or (not is_admin(user) and owner != user["id"]):
+    """The ask, if it exists and belongs to ``user`` (or ``user`` is the provider).
+
+    Both the user and the org must match: the org check is defence in depth
+    should a user id ever be reused or moved between orgs.
+    """
+    scope = s.store.ask_scope(ask_id)
+    if scope is None or (not is_admin(user) and (
+        scope["user_id"] != user["id"] or scope["org_id"] != user.get("org_id")
+    )):
         raise HTTPException(404, f"Unknown ask: {ask_id}")
     a = s.store.get_ask(ask_id)
     item = s.store.open_item_for_ask(ask_id)
