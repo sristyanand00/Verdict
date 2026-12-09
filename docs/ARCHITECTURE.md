@@ -58,8 +58,23 @@ The policy (`VERDICT_AGENT_INDEPENDENCE` off | challenger | all, `VERDICT_AGENT_
 - every receipt records the roster (model, vendor, private, per role) and, per call, the prompt
   hash, the output hash, attempts, and retries after transient failures.
 
-**Failure handling**: each call has a deadline (a third of the ask budget) and a cancel event set on
-timeout; transient provider failures (429, 5xx, timeouts, dropped connections) get one retry with
+**Model calls** (`verdict/agents/provider.py` `ChatProvider`): an OpenAI-compatible model (OpenAI,
+Ollama, Groq, vLLM) is called through the agents' own provider, not the SQL engine's writer: one
+`user` message and never a system prompt, temperature 0 (`VERDICT_AGENT_TEMPERATURE`), a per-role
+`max_tokens` (analyst 1500, challenger 800, verifier 800; `VERDICT_AGENT_MAX_TOKENS_*`) and JSON
+mode per model (`json_mode` in the models file: `object` → `response_format: json_object`,
+`schema` → the reply's Pydantic JSON schema sent non-strict, because OpenAI's strict mode refuses
+the optional fields and bounds the schemas use, `none` → no `response_format`). Gemini and test
+models keep the writer path. The reply is validated strictly by `structured` in every case.
+
+**Failure handling**: the ask budget (`VERDICT_ASK_TIMEOUT_S`) is split by stage
+(`verdict/agents/budget.py`): stage 1, the analyst and the challenger's view in parallel, gets 55%;
+the challenger review 20%; the verifier 25% (`VERDICT_AGENT_SHARE_STAGE1` / `_REVIEW` /
+`_VERIFIER`, validated to sum to 1 at start-up). Each stage gets its share of the time *still left*
+among the stages still to run, so time a fast stage does not use flows to the later ones, and a
+small reserve (at most 2 s, 5% of the budget) is kept back for the SQL run. Each call has that
+deadline and a cancel event set on timeout; an analyst that times out is a 504 and is not charged.
+Transient provider failures (429, 5xx, timeouts, dropped connections) get one retry with
 backoff inside the deadline (`VERDICT_AGENT_RETRIES`); invalid structured output gets one re-ask with
 the problems listed. A failed agent is recorded and its check fails, sending the answer to REVIEW.
 
@@ -182,6 +197,9 @@ Meaningful agent numbers need a live run with the customer's profile.
 | Three agents, independent contexts, concurrent | done | `agents/pipeline.py` |
 | Per-agent model/vendor, no silent same-model default | done (configurable; recorded; enforceable) | `agents/roster.py` |
 | Timeouts, retries, cancellation, structured errors | done | `pipeline._bounded`, `provider.RetryingProvider`, `structured` |
+| Agents call models without the SQL engine's system prompt, at temperature 0, with per-role token limits and JSON mode | done, tested against a local fake OpenAI-compatible server; **not yet run against a live model** | `provider.ChatProvider`, `roster.agent_provider` |
+| Ask time budget by stage, unused time flowing to later stages | done | `agents/budget.py` |
+| Credits charged only for an answer (plan with SQL, not a clarification, query ran or policy-blocked); unanswered responses not cached | done (`/api/ask`, `/api/ask/stream`) | `routes/ask.py` `run_answered`, `_finalize_ask` |
 | Agent outputs recorded for audit | done (hashes in receipts; full outputs in the ask record) | `trust/receipts.py`, `present.py` |
 | Disagreement / missing evidence → REVIEW/BLOCK | done | `agent_checks`, `decide` |
 | Customer intelligence: contracts, retrieval, profiles, adapters, versions, gate, rollback | done; tenant fine-tuning pipeline not in scope | `intelligence/profiles.py` |
@@ -210,6 +228,10 @@ Meaningful agent numbers need a live run with the customer's profile.
   `information_schema` on the warehouses) and a mapping from grain to table; not implemented.
   Today the agents see the grain and the challenger is asked to flag joins that multiply rows.
 - **Row-level permissions inside customer databases** are delegated to the customer's role or RLS.
+- **Agents on a live model**: the agent plumbing (no system prompt, JSON mode, stage budget) is
+  tested only against a fake OpenAI-compatible server. A live run on Ollama/OpenAI/Groq, and the
+  `schema` JSON mode on each, still has to be checked. The Ask page does not yet show the API's
+  `notice` ("You were not charged.") for an unanswered ask.
 - **Measured benefit of agent independence**: run the benchmark and real-question evaluations with
   live, different-vendor rosters.
 - **Tenant fine-tuning pipeline** (data export with consent, training, evaluation, serving) is
