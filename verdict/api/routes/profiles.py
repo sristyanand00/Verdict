@@ -6,7 +6,7 @@ and owners run the evaluation that gates approval. Every change is audited.
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -16,6 +16,7 @@ from verdict.api.audit_log import audit
 from verdict.api.auth import current_user, require
 from verdict.api.deps import state
 from verdict.api.trustflow import org_of, providers_for
+from verdict.eval import pipeline_eval
 from verdict.eval.benchmark import SUITE, run_benchmark
 from verdict.intelligence.profiles import (
     ProfileConfig,
@@ -90,8 +91,10 @@ def create_profile(body: CreateProfile, request: Request, user: Owner) -> dict:
 
 
 @router.post("/profiles/{profile_id}/evaluate")
-def evaluate_profile(profile_id: str, request: Request, user: Runner) -> dict:
-    """Run the benchmark with this profile's agents; the result gates approval."""
+def evaluate_profile(profile_id: str, request: Request, user: Runner,
+                     suite: Literal["shop-v1", "demo_shop_v1"] = SUITE) -> dict:
+    """Run a suite with this profile's agents; the result gates approval. ``?suite=demo_shop_v1``:
+    the DemoShop exam's test split through the whole pipeline (verdict/eval/pipeline_eval.py)."""
     s = state(request)
     p = _profile_or_404(s, user, profile_id)
     if p["status"] != "draft":
@@ -102,11 +105,18 @@ def evaluate_profile(profile_id: str, request: Request, user: Runner) -> dict:
         roster = resolve_roster(s.model, default, cfg.get("agents") or {}, policy_of(cfg), f"profile v{p['version']}")
     except RosterError as e:
         raise HTTPException(409, str(e)) from None
-    report = run_benchmark(providers=providers_for(s, roster))
-    data = report.as_dict()
-    summary = {"agents": data["agents"], **data["metrics"], "prompt_versions": prompt_versions(),
-               "roster": roster.describe()}
-    ev = s.store.add_evaluation(user["id"], SUITE, summary, data["cases"])
+    if suite == pipeline_eval.SUITE:
+        try:
+            exam = pipeline_eval.run_for_server(s, providers=lambda q: providers_for(s, roster), roster=roster)
+        except ValueError as e:
+            raise HTTPException(409, f"The DemoShop exam cannot run: {e}") from None
+        summary, cases = exam.api_summary(), exam.api_cases()
+    else:
+        report = run_benchmark(providers=providers_for(s, roster))
+        data = report.as_dict()
+        summary, cases = {"agents": data["agents"], **data["metrics"]}, data["cases"]
+    summary |= {"prompt_versions": prompt_versions(), "roster": roster.describe()}
+    ev = s.store.add_evaluation(user["id"], suite, summary, cases)
     p = s.store.record_profile_evaluation(profile_id, org_of(user), ev["id"], p["config_sha256"], summary)
     audit(s.store, user, "profile.evaluate", profile_id, {
         "version": p["version"], "evaluation_id": ev["id"], "accuracy": summary["accuracy"],

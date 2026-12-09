@@ -3,11 +3,20 @@
     GET  /evaluations/suites           the benchmark suites
     GET  /evaluations                  the org's runs, newest first (summary only)
     GET  /evaluations/{id}             one run with every case
-    POST /evaluations/run              approver or owner: {suite, agents: "scripted" | "live"}
+    POST /evaluations/run              approver or owner: {suite, agents: "scripted" | "live", split}
 
-"scripted" runs Agents 2 and 3 from fixtures: repeatable and free, it measures
-the deterministic trust engine and how agent evidence is combined. "live" uses
-the configured model as Agents 2 and 3, and reports its tokens.
+Suites:
+
+* ``shop-v1`` (verdict/eval/benchmark.py): 31 verification cases with a given SQL each.
+  "scripted" runs Agents 2 and 3 from fixtures: repeatable and free, it measures the
+  deterministic trust engine and how agent evidence is combined. "live" uses the
+  configured model as Agents 2 and 3, and reports its tokens.
+* ``demo_shop_v1`` (verdict/eval/pipeline_eval.py): the DemoShop exam, ~105 business
+  questions with an answer key, through the whole pipeline including Agent 1.
+  "scripted" answers with the reference queries (it measures the engine and the
+  scoring); "live" uses the org's roster (its active profile, else the deployment's
+  agent models). ``split``: "test" (the reported numbers), "dev" or "all". A live run
+  of the whole split takes as long as ~70 asks; it runs inside the request.
 """
 
 from __future__ import annotations
@@ -21,6 +30,7 @@ from verdict.agents.provider import WriterProvider
 from verdict.api.auth import current_user, require
 from verdict.api.deps import state
 from verdict.api.trustflow import org_of
+from verdict.eval import pipeline_eval
 from verdict.eval.benchmark import CASES, CATEGORIES, SUITE, run_benchmark
 from verdict.rbac import RUN_EVALUATIONS
 
@@ -31,8 +41,10 @@ Runner = Annotated[dict, Depends(require(RUN_EVALUATIONS))]
 
 
 class RunRequest(BaseModel):
-    suite: Literal["shop-v1"] = SUITE
+    suite: Literal["shop-v1", "demo_shop_v1"] = SUITE
     agents: Literal["scripted", "live"] = "scripted"
+    #: demo_shop_v1 only: which questions run
+    split: Literal["test", "dev", "all"] = "test"
 
 
 def _view(row: dict, with_cases: bool = False) -> dict:
@@ -45,7 +57,11 @@ def _view(row: dict, with_cases: bool = False) -> dict:
 
 @router.get("/evaluations/suites")
 def suites(user: CurrentUser) -> list[dict]:
-    return [{"id": SUITE, "cases": len(CASES), "categories": list(CATEGORIES)}]
+    exam = pipeline_eval.load_questions()
+    return [{"id": SUITE, "cases": len(CASES), "categories": list(CATEGORIES)},
+            {"id": pipeline_eval.SUITE, "cases": sum(q.split == "test" for q in exam), "items": len(exam),
+             "categories": list(pipeline_eval.CATEGORIES), "splits": {sp: sum(q.split == sp for q in exam)
+                                                                      for sp in pipeline_eval.SPLITS}}]
 
 
 @router.get("/evaluations")
@@ -65,6 +81,8 @@ def get_run(evaluation_id: str, request: Request, user: CurrentUser) -> dict:
 def run(body: RunRequest, request: Request, user: Runner) -> dict:
     s = state(request)
     org_of(user)
+    if body.suite == pipeline_eval.SUITE:
+        return _run_exam(s, user, body)
     provider = None
     if body.agents == "live":
         model = s.model(s.settings()["model"])
@@ -75,3 +93,21 @@ def run(body: RunRequest, request: Request, user: Runner) -> dict:
     data = report.as_dict()
     summary = {"agents": data["agents"], **data["metrics"]}
     return _view(s.store.add_evaluation(user["id"], body.suite, summary, data["cases"]), with_cases=True)
+
+
+def _run_exam(s, user: dict, body: RunRequest) -> dict:
+    """The DemoShop exam (verdict/eval/pipeline_eval.py) on the server's DemoShop file."""
+    from verdict.agents.roster import RosterError
+
+    providers = roster = None
+    if body.agents == "live":
+        try:
+            providers, roster = pipeline_eval.live_agents(s, user)
+        except (RuntimeError, RosterError) as e:
+            raise HTTPException(503, f"No live evaluation: {e}") from None
+    try:
+        report = pipeline_eval.run_for_server(s, split=body.split, providers=providers, roster=roster)
+    except ValueError as e:          # a stale answer key or an invalid exam: never score with it
+        raise HTTPException(409, f"The DemoShop exam cannot run: {e}") from None
+    return _view(s.store.add_evaluation(user["id"], body.suite, report.api_summary(), report.api_cases()),
+                 with_cases=True)
