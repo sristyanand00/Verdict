@@ -89,7 +89,7 @@ def create_contract(body: ContractCreate, request: Request, user: Drafter) -> di
     _org(user)
     db = get_database(s, body.database_id, user)
     try:
-        c = validate_contract(body.contract, _tables(db))
+        c = validate_contract(body.contract, _tables(db), db.engine)
     except ContractError as e:
         raise _invalid(e) from None
     row = s.store.add_contract(user["id"], db.id, c.model_dump())
@@ -105,7 +105,7 @@ def import_contracts(body: ContractImport, request: Request, user: Drafter) -> l
     db = get_database(s, body.database_id, user)
     _org(user)
     try:
-        contracts = parse_contracts(body.text, body.format, _tables(db))
+        contracts = parse_contracts(body.text, body.format, _tables(db), db.engine)
     except ContractError as e:
         raise _invalid(e) from None
     rows = s.store.add_contracts(user["id"], db.id, [c.model_dump() for c in contracts])
@@ -145,7 +145,7 @@ def approve(contract_id: str, request: Request, user: CurrentUser) -> dict:
         raise HTTPException(403, SELF_APPROVAL)
     db = get_database(s, row["database_id"], user)
     try:
-        validate_contract(row["contract"], _tables(db))      # the schema may have changed since the draft
+        validate_contract(row["contract"], _tables(db), db.engine)    # the schema may have changed since the draft
     except ContractError as e:
         raise _invalid(e) from None
     try:

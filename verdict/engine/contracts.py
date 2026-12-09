@@ -5,7 +5,7 @@
     expression: SUM(item_total - discounts + freight)
     required_filters:
       - order_status = 'delivered'
-    grain: order_line
+    grain: order_line          # a label, or the key of one row: orders.order_id
     owner: Finance
 
 A contract is checked before it is stored, and again against the database's
@@ -25,7 +25,17 @@ Checks are on the parsed SQL (sqlglot), not on text patterns:
   comparison, IN, BETWEEN, IS, LIKE, or AND/OR/NOT of those) over at least one
   column, with no subquery and no aggregate.
 * ``dimensions`` are column references.
+* ``grain`` is a label (``order_line``) or the columns that identify one row
+  of what the metric counts (``orders.order_id``; several, comma-separated);
+  the grain check (verdict/trust/grain.py) uses the table of a key grain.
 * ``schema_problems`` checks every referenced column exists.
+
+Dialect: every expression is parsed in the SQL dialect of the database the
+contract belongs to (the dialect the trust engine reads queries in), so
+Postgres ``amount::numeric`` or BigQuery backticks are understood. Pass it as
+``validate_contract(data, tables, dialect="postgres")``; the contract keeps it
+(``contract.dialect``) for its parsed forms. Without one, sqlglot's generic
+dialect is used, as before.
 
 Phase 3's semantic validator compares generated SQL with these parsed forms
 (``parsed_expression``, ``parsed_filters``), not with the text.
@@ -34,6 +44,7 @@ Phase 3's semantic validator compares generated SQL with these parsed forms
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Mapping
 from typing import Annotated, Any, Literal
 
@@ -42,7 +53,9 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -51,6 +64,7 @@ from sqlglot import exp
 from verdict.verifier.safety import _DISALLOWED_NODES
 
 _IDENT = r"^[a-z][a-z0-9_]{0,62}$"
+_LABEL = re.compile(_IDENT)
 
 #: The only functions a contract may use (sqlglot's names). An allowlist, not
 #: the verifier's denylist: a contract is spliced into queries and prompts, so
@@ -78,10 +92,20 @@ class ContractError(ValueError):
         self.problems = problems
 
 
-def _parse_select(text: str) -> exp.Select:
+def _dialect_of(info: ValidationInfo | None) -> str | None:
+    ctx = info.context if info is not None else None
+    return ctx.get("dialect") if isinstance(ctx, Mapping) else None
+
+
+def _double_quote_is_identifier(dialect: str | None) -> bool:
+    """Whether "x" names a column in ``dialect`` (in BigQuery it is a string)."""
+    return '"' in sqlglot.Dialect.get_or_raise(dialect).tokenizer_class.IDENTIFIERS
+
+
+def _parse_select(text: str, dialect: str | None = None) -> exp.Select:
     """``text`` must parse as exactly one plain SELECT. Raises ValueError otherwise."""
     try:
-        trees = [t for t in sqlglot.parse(text) if t is not None]
+        trees = [t for t in sqlglot.parse(text, read=dialect) if t is not None]
     except sqlglot.errors.ParseError as e:
         raise ValueError(f"could not be parsed: {str(e).splitlines()[0]}") from None
     if len(trees) != 1 or not isinstance(trees[0], exp.Select):
@@ -132,8 +156,8 @@ def _need_column(node: exp.Expr) -> None:
         raise ValueError("must use at least one column")
 
 
-def parse_expression(text: str) -> exp.Expr:
-    tree = _parse_select(f"SELECT {text}")
+def parse_expression(text: str, dialect: str | None = None) -> exp.Expr:
+    tree = _parse_select(f"SELECT {text}", dialect)
     _only(tree, {"expressions"})
     if len(tree.expressions) != 1:
         raise ValueError("must be a single SQL expression")
@@ -160,8 +184,8 @@ def _is_condition(node: exp.Expr) -> bool:
     return isinstance(node, exp.Predicate)       # =, <>, <, IN, BETWEEN, IS, LIKE, ...
 
 
-def parse_filter(text: str) -> exp.Expr:
-    tree = _parse_select(f"SELECT 1 WHERE {text}")
+def parse_filter(text: str, dialect: str | None = None) -> exp.Expr:
+    tree = _parse_select(f"SELECT 1 WHERE {text}", dialect)
     _only(tree, {"expressions", "where"})
     node = tree.args["where"].this
     if not _is_condition(node):
@@ -175,7 +199,7 @@ def parse_filter(text: str) -> exp.Expr:
             raise ValueError(f"part '{pred.sql()}' does not use a column, so it is always true or always false")
         if isinstance(pred, exp.Binary) and pred.left == pred.right:
             raise ValueError(f"part '{pred.sql()}' compares a value with itself")
-    for col in node.find_all(exp.Column):
+    for col in node.find_all(exp.Column) if _double_quote_is_identifier(dialect) else []:
         if col.this.args.get("quoted") and not col.table:
             raise ValueError(f'"{col.name}" names a column; write \'{col.name}\' for text '
                              f'(or table."{col.name}" for the column)')
@@ -191,8 +215,8 @@ def _predicates(node: exp.Expr) -> list[exp.Expr]:
     return [node]
 
 
-def parse_column(text: str) -> exp.Column:
-    tree = _parse_select(f"SELECT {text}")
+def parse_column(text: str, dialect: str | None = None) -> exp.Column:
+    tree = _parse_select(f"SELECT {text}", dialect)
     _only(tree, {"expressions"})
     if len(tree.expressions) != 1 or not isinstance(tree.expressions[0], exp.Column):
         raise ValueError("must be a column, such as orders.order_status")
@@ -273,24 +297,43 @@ class SemanticContract(BaseModel):
     expression: str = Field(min_length=1, max_length=4000)
     required_filters: list[str] = Field(default_factory=list, max_length=25)
     dimensions: list[str] = Field(default_factory=list, max_length=50)
-    grain: str = Field(pattern=_IDENT)
+    #: a label (order_line), or the column(s) identifying one row: orders.order_id
+    grain: str = Field(min_length=1, max_length=400)
     owner: str = Field(min_length=1, max_length=200)
     #: rules this metric's values must satisfy in every result (verdict/trust/invariants.py)
     invariants: list[Invariant] = Field(default_factory=list, max_length=10)
 
+    #: the SQL dialect the contract was validated in (None: sqlglot's generic one)
+    _dialect: str | None = PrivateAttr(default=None)
+
+    @property
+    def dialect(self) -> str | None:
+        return self._dialect
+
     @field_validator("expression")
     @classmethod
-    def _check_expression(cls, v: str) -> str:
-        parse_expression(v)
+    def _check_expression(cls, v: str, info: ValidationInfo) -> str:
+        parse_expression(v, _dialect_of(info))
+        return v
+
+    @field_validator("grain")
+    @classmethod
+    def _check_grain(cls, v: str, info: ValidationInfo) -> str:
+        if _LABEL.match(v):
+            return v
+        try:
+            _grain_columns(v, _dialect_of(info))
+        except ValueError as e:
+            raise ValueError(f"write a label (order_line) or table.column[, table.column]: {e}") from None
         return v
 
     @field_validator("required_filters")
     @classmethod
-    def _check_filters(cls, v: list[str]) -> list[str]:
+    def _check_filters(cls, v: list[str], info: ValidationInfo) -> list[str]:
         seen: set[str] = set()
         for i, f in enumerate(v):
             try:
-                key = _canonical(parse_filter(f.strip()))
+                key = _canonical(parse_filter(f.strip(), _dialect_of(info)))
             except ValueError as e:
                 raise ValueError(f"required_filters[{i}] {e}") from None
             if key in seen:
@@ -300,10 +343,10 @@ class SemanticContract(BaseModel):
 
     @field_validator("dimensions")
     @classmethod
-    def _check_dimensions(cls, v: list[str]) -> list[str]:
+    def _check_dimensions(cls, v: list[str], info: ValidationInfo) -> list[str]:
         for i, d in enumerate(v):
             try:
-                parse_column(d.strip())
+                parse_column(d.strip(), _dialect_of(info))
             except ValueError as e:
                 raise ValueError(f"dimensions[{i}] {e}") from None
         if len({d.strip().lower() for d in v}) != len(v):
@@ -311,8 +354,9 @@ class SemanticContract(BaseModel):
         return [d.strip() for d in v]
 
     @model_validator(mode="after")
-    def _count_star_needs_a_filter(self) -> SemanticContract:
+    def _count_star_needs_a_filter(self, info: ValidationInfo) -> SemanticContract:
         """COUNT(*) alone does not say what is counted: a filter must anchor it."""
+        self._dialect = _dialect_of(info)
         if self.parsed_expression().find(exp.Column) is None and not self.required_filters:
             raise ValueError("expression COUNT(*) needs a required filter that says what is counted")
         for inv in self.invariants:
@@ -325,20 +369,42 @@ class SemanticContract(BaseModel):
     # -- parsed forms, for the semantic validator --------------------------------
 
     def parsed_expression(self) -> exp.Expr:
-        return parse_expression(self.expression)
+        return parse_expression(self.expression, self._dialect)
 
     def parsed_filters(self) -> list[exp.Expr]:
-        return [parse_filter(f) for f in self.required_filters]
+        return [parse_filter(f, self._dialect) for f in self.required_filters]
+
+    def parsed_dimensions(self) -> list[exp.Column]:
+        return [parse_column(d, self._dialect) for d in self.dimensions]
+
+    def grain_key(self) -> list[tuple[str, str]] | None:
+        """The grain as (table, column) pairs, lower-cased; None for a label grain."""
+        if _LABEL.match(self.grain):
+            return None
+        return _grain_columns(self.grain, self._dialect)
 
     def columns(self) -> set[tuple[str | None, str]]:
         """Every (table or None, column) the contract refers to, lower-cased."""
-        nodes: list[exp.Expr] = [self.parsed_expression(), *self.parsed_filters()]
-        nodes += [parse_column(d) for d in self.dimensions]
+        nodes: list[exp.Expr] = [self.parsed_expression(), *self.parsed_filters(), *self.parsed_dimensions()]
         out = set()
         for n in nodes:
             for c in ([n] if isinstance(n, exp.Column) else n.find_all(exp.Column)):
                 out.add(((c.table or None) and c.table.lower(), c.name.lower()))
-        return out
+        return out | set(self.grain_key() or [])
+
+
+def _grain_columns(text: str, dialect: str | None) -> list[tuple[str, str]]:
+    """``orders.order_id, orders.line_no`` -> [("orders", "order_id"), ("orders", "line_no")]."""
+    tree = _parse_select(f"SELECT {text}", dialect)
+    _only(tree, {"expressions"})
+    out = []
+    for node in tree.expressions:
+        if not isinstance(node, exp.Column) or not node.table or isinstance(node.this, exp.Star):
+            raise ValueError(f"{node.sql()} is not table.column")
+        out.append((node.table.lower(), node.name.lower()))
+    if len({t for t, _ in out}) != 1:
+        raise ValueError("every grain column must be of one table")
+    return out
 
 
 def schema_problems(contract: SemanticContract, tables: Mapping[str, Iterable[str]]) -> list[str]:
@@ -361,10 +427,13 @@ def schema_problems(contract: SemanticContract, tables: Mapping[str, Iterable[st
     return problems
 
 
-def validate_contract(data: Any, tables: Mapping[str, Iterable[str]] | None = None) -> SemanticContract:
-    """A SemanticContract from ``data``, or ContractError listing every problem."""
+def validate_contract(
+    data: Any, tables: Mapping[str, Iterable[str]] | None = None, dialect: str | None = None,
+) -> SemanticContract:
+    """A SemanticContract from ``data``, or ContractError listing every problem.
+    ``dialect``: the database's SQL dialect (None: sqlglot's generic one)."""
     try:
-        c = SemanticContract.model_validate(data)
+        c = SemanticContract.model_validate(data, context={"dialect": dialect})
     except ValidationError as e:
         raise ContractError([
             f"{'.'.join(str(p) for p in err['loc']) or 'contract'}: {err['msg'].removeprefix('Value error, ')}"
@@ -397,6 +466,7 @@ def export_contracts(rows: Iterable[Mapping[str, Any]], fmt: Literal["yaml", "js
 
 def parse_contracts(
     text: str, fmt: Literal["yaml", "json"] = "yaml", tables: Mapping[str, Iterable[str]] | None = None,
+    dialect: str | None = None,
 ) -> list[SemanticContract]:
     """Contracts from an exported document. All valid, or ContractError for all problems.
 
@@ -427,7 +497,7 @@ def parse_contracts(
             continue
         data = {k: v for k, v in item.items() if k not in EXPORT_META}
         try:
-            c = validate_contract(data, tables)
+            c = validate_contract(data, tables, dialect)
         except ContractError as e:
             problems += [f"contracts[{i}] {p}" for p in e.problems]
             continue

@@ -72,7 +72,9 @@ def list_databases(request: Request, user: dict = Depends(current_user)) -> list
 
 
 def database_tables(db) -> list[dict]:
-    """``[{"name", "row_count", "columns": [{"name", "type"}]}]`` for one database."""
+    """``[{"name", "row_count", "columns": [{"name", "type"}], "unique_keys"?}]`` for one
+    database. ``unique_keys`` (primary key and unique constraints, lists of column
+    names) is present only where the keys are known (verdict/trust/keys.py)."""
     import sqlite3
     from contextlib import closing
 
@@ -90,18 +92,23 @@ def database_tables(db) -> list[dict]:
                 "name": t["name"],
                 "row_count": t.get("row_count", 0),
                 "columns": [{"name": c["name"], "type": c.get("type", "TEXT")} for c in t.get("columns", [])],
+                **({"unique_keys": t["unique_keys"]} if t.get("unique_keys") is not None else {}),
             }
             for t in prof.get("tables", [])
         ]
     counts = table_counts(db.path)
     tables = []
+    from verdict.trust.keys import sqlite_unique_keys
+
     with closing(sqlite3.connect(read_only_uri(db.path), uri=True)) as con:
+        keys = sqlite_unique_keys(con, list(counts))
         for name, n in counts.items():
             quoted = '"' + name.replace('"', '""') + '"'
             cols = con.execute(f"PRAGMA table_info({quoted})").fetchall()
             tables.append({
                 "name": name, "row_count": n,
                 "columns": [{"name": c[1], "type": c[2] or "TEXT"} for c in cols],
+                "unique_keys": keys.get(name, []),
             })
     return tables
 

@@ -12,6 +12,7 @@ CAUGHT_BY = {
     "inject_tautology": "tautologies",
     "alter_metric_expression": "contract_expression",
     "cross_join": "joins",
+    "fan_out_join": "grain",
 }
 BLOCKS = {"unauthorized_column", "unauthorized_table", "cross_join"}
 
@@ -24,7 +25,7 @@ def test_every_operator_makes_mutants():
 def test_the_trust_engine_catches_every_mutant_and_blocks_no_correct_query():
     report = run_mutation_suite()
     print("\n" + report.summary())
-    assert len(report.mutants) >= 25
+    assert len(OPERATORS) == 9 and len(report.mutants) >= 30
     assert report.false_allow_rate == 0.0 and report.detection_rate == 1.0, [
         (o.operator, o.sql) for o in report.mutants if o.decision == "ALLOW"]
     assert report.false_block_rate == 0.0

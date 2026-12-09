@@ -338,7 +338,7 @@ A contract as returned:
     "expression": "SUM(order_items.price + order_items.freight_value)",
     "required_filters": ["orders.order_status = 'delivered'"],
     "dimensions": ["customers.customer_state"],
-    "grain": "order_line",
+    "grain": "order_items.order_id, order_items.order_item_id",
     "owner": "Finance"
   }
 }
@@ -346,7 +346,9 @@ A contract as returned:
 
 The `contract` fields, as sent in `POST /api/contracts`. Unknown fields are refused.
 
-- `metric_id`, `grain`: lower-case letters, digits and `_`, starting with a letter.
+- `metric_id`: lower-case letters, digits and `_`, starting with a letter.
+- `grain`: what one counted row is. Either a label with the same rule as `metric_id` (`order_line`), or the column(s) that identify one row, all of one table: `orders.order_id`, or `order_items.order_id, order_items.order_item_id`. The grain check (a review, never a block) refuses a query whose joins can repeat the rows the metric adds up; it uses the table's declared primary key and unique constraints, and a key grain's table for `COUNT(*)`.
+- Every expression, filter, dimension and grain is read in the database's SQL dialect (PostgreSQL `amount::numeric`, BigQuery `` `orders`.`total` ``); the same applies to a data policy's `approved_joins`.
 - `description` (3 to 2000 characters), `owner` (1 to 200).
 - `expression`: one SQL expression, such as `SUM(…)`. Not allowed: an alias, a subquery, `*` (except `COUNT(*)`), comments, parameters (`?`, `:name`), window functions (`OVER`), and functions outside a short allowlist (aggregates, `COALESCE`, `NULLIF`, `ABS`, `ROUND`, `CAST`, `CASE`, text and date functions; no `CURRENT_DATE`). It must use a column, or be exactly `COUNT(*)` with at least one required filter.
 - `required_filters`: up to 25 conditions (`=`, `<>`, `<`, `IN`, `BETWEEN`, `IS`, `LIKE`, joined by `AND`/`OR`/`NOT`). Each part must use a column; no aggregates or subqueries; `a = a` and `1 = 1` are refused; the same filter twice is refused. Text goes in single quotes: an unqualified `"delivered"` is refused because it names a column.

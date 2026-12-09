@@ -33,6 +33,8 @@ from verdict.api.observability import record_trust_run
 from verdict.api.routes.data import database_tables
 from verdict.rbac import org_role
 from verdict.store.vectors import Passage, Principal
+from verdict.trust.grain import normalize_keys
+from verdict.trust.keys import keys_of_tables
 from verdict.trust.policy import DataPolicy
 from verdict.trust.receipts import build_receipt
 
@@ -113,7 +115,8 @@ def org_of(user: dict) -> str:
 def build_trust_context(s, user: dict, db, question: str, conversation: str | None = None
                         ) -> tuple[AgentContext, list[dict]]:
     org = org_of(user)
-    tables = {t["name"]: [c["name"] for c in t["columns"]] for t in database_tables(db)}
+    described = database_tables(db)
+    tables = {t["name"]: [c["name"] for c in t["columns"]] for t in described}
     stored = s.store.get_data_policy(org, db.id)
     rows = s.store.approved_contracts(org, db.id)
     # The org's active profile decides whether approved knowledge is retrieved, and how much.
@@ -128,7 +131,8 @@ def build_trust_context(s, user: dict, db, question: str, conversation: str | No
         tables=tables, contract_rows=rows,
         passages=(knowledge_passages(s, db.id, limit) if limit else []) + (
             [Passage(id="turns", document_id="previous_turns", text=conversation, score=1.0)] if conversation else []),
-        policy=DataPolicy.model_validate(stored) if stored else None, relationships=relationships(db),
+        policy=DataPolicy.model_validate(stored, context={"dialect": db.engine}) if stored else None,
+        relationships=relationships(db), unique_keys=normalize_keys(keys_of_tables(described)),
     )
     return ctx, rows
 
@@ -256,7 +260,7 @@ def alternative_options(run: TrustRun, db) -> list[dict] | None:
     # The same knowledge checks as the analyst's answer (approved answers, concepts in the data).
     alt.checks += knowledge_checks(run.ctx.question, alt.execution, s_knowledge(run),
                                    {t.name: t.columns for t in run.ctx.tables}, view.sql)
-    alt_decision = decide(alt.checks, required_checks(alt.uses_metrics)).decision
+    alt_decision = decide(alt.checks, required_checks(alt.uses_metrics, alt.required_extra)).decision
     if alt_decision != "ALLOW":       # only a clean alternative is worth offering
         return None
     labels = label_meanings(plan.sql, view.sql)
@@ -276,10 +280,12 @@ def trust_inputs_for(s, user: dict, db):
     from verdict.trust.engine import TrustInputs
 
     org = org_of(user)
-    tables = {t["name"]: [c["name"] for c in t["columns"]] for t in database_tables(db)}
+    described = database_tables(db)
+    tables = {t["name"]: [c["name"] for c in t["columns"]] for t in described}
     stored = s.store.get_data_policy(org, db.id)
-    policy = DataPolicy.model_validate(stored) if stored else DataPolicy()
-    return TrustInputs.from_policy(tables, policy, {org_role(user)}, [], db.engine, relationships(db))
+    policy = DataPolicy.model_validate(stored, context={"dialect": db.engine}) if stored else DataPolicy()
+    return TrustInputs.from_policy(tables, policy, {org_role(user)}, [], db.engine, relationships(db),
+                                   unique_keys=normalize_keys(keys_of_tables(described)))
 
 
 def visible_tables(s, user: dict, db) -> dict[str, list[str]]:

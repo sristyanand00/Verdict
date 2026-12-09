@@ -84,8 +84,9 @@ Shared base capability: the server's configured models and the code's prompts (v
 `analyst-v1`, `challenger-view-v1`, ...). Per org, in increasing cost:
 
 1. **Semantic contracts** (`verdict/engine/contracts.py`): approved metric formulas, required
-   filters, dimensions, grain. Validated with sqlglot; formula, filters and dimensions are enforced
-   by the semantic checks (grain is shown to the agents, not yet enforced: §11).
+   filters, dimensions, grain. Validated with sqlglot in the database's dialect; formula, filters
+   and dimensions are enforced by the semantic checks, and the `grain` check refuses joins that
+   repeat the rows a metric adds up (`verdict/trust/grain.py`; limits in §11).
 2. **Approved knowledge as retrieval** (meanings, approved examples): passed to the agents as data;
    the vector store (`verdict/store/vectors.py`, in-memory or pgvector) filters by org and ACL.
 3. **Data policies**: tables and columns per role.
@@ -140,7 +141,7 @@ keyed by org (answer cache, schema cache); vector search filters by org and ACL.
 | In transit | TLS required for remote PostgreSQL connections; TLS termination for the API at the proxy (docs/DEPLOYMENT.md) |
 | Secrets in logs | credential redaction on every log record and agent error; audit details allow ids/counts only |
 | Prompt injection | untrusted text in a nonce-delimited data block; agents cannot override deterministic checks |
-| Audit | `audit_events`: configuration, approvals, members, keys, policies, connections, and one event per trust run (decision, database, rows, model per role); append-only on PostgreSQL (trigger), retention `VERDICT_AUDIT_RETENTION_DAYS` |
+| Audit | `audit_events`: configuration, approvals, members, keys, policies, connections, and one event per trust run (decision, database, rows, model per role); append-only on SQLite and PostgreSQL (triggers refuse updates, and deletes outside the retention purge); retention `VERDICT_AUDIT_RETENTION_DAYS`, never below `audit_retention.min_days` (default 30). On PostgreSQL the purge is `audit_purge()`, a SECURITY DEFINER function owned by the table owner: the DML-only runtime role can call it but cannot open the delete guard or change the floor itself (migration 0003) |
 | Receipts | immutable (trigger), hashes instead of content |
 | Authentication | passwords (bcrypt), sessions, API keys (hashed); RBAC owner ⊃ approver ⊃ analyst ⊃ viewer; people-only permissions for approvals |
 
@@ -214,8 +215,9 @@ Meaningful agent numbers need a live run with the customer's profile.
 | Snowflake, BigQuery, Databricks | adapters done, **not tested against live services** | `connectors/warehouse.py` |
 | Tenant credentials, read-only, limits, dialect validation | done | `secretbox.py`, `registry.py`, `safety.read_only_problem` |
 | Deterministic checks: SQL policy, permissions, formula and aggregation, required filters, dimensions, invariants, evidence consistency | done | `verdict/trust/` |
-| Grain validation (join fan-out against the metric's grain) | **not enforced**: grain is recorded in contracts and shown to the agents | §11 |
-| RLS, RBAC, audit log, retention, prompt-injection guards | done | `store/`, `rbac.py`, `audit_log.py` |
+| Grain validation (join fan-out against the metric's grain) | done: `grain` check (semantic, review) on primary keys / unique constraints from SQLite and PostgreSQL; **skipped with a reason** where keys are unknown (warehouses, views, tables that declare no key) | `trust/grain.py`, `trust/keys.py`, §11 |
+| Contracts and approved joins in the database's SQL dialect | done (tested: PostgreSQL `::`, BigQuery backticks) | `engine/contracts.py`, `trust/policy.py` |
+| RLS, RBAC, audit log, retention, prompt-injection guards | done; audit deletes only through the purge on SQLite and PostgreSQL, purge as the table owner on PostgreSQL (tested on PostgreSQL 16) | `store/`, `rbac.py`, `audit_log.py`, migration 0003 |
 | SSO / OIDC | **not done** | §11 |
 | Encryption at rest of the whole database | infrastructure (disk/volume encryption); credentials encrypted in-app | §5 |
 | Docker, migrations, readiness, metrics, config validation | done | `docker-compose.postgres.yml`, `migrate.py`, `readiness.py` |
@@ -231,10 +233,6 @@ Meaningful agent numbers need a live run with the customer's profile.
 - **Live warehouse validation**: Snowflake, BigQuery and Databricks need a run against real
   read-only accounts (the connection test endpoint does this) and dialect-specific tuning of the
   trust policy's function allowlist, which today may refuse some warehouse functions (fail-closed: REVIEW/BLOCK).
-- **Grain validation**: a deterministic check that a query's joins do not multiply rows relative to
-  the contract's grain needs primary-key metadata per table (available from SQLite profiling and
-  `information_schema` on the warehouses) and a mapping from grain to table; not implemented.
-  Today the agents see the grain and the challenger is asked to flag joins that multiply rows.
 - **An aggregate over no rows is not caught**: `SUM(...)` with a filter that matches nothing
   returns one NULL row, which passes `non_empty_result` and `zero_result`, so "revenue at a store
   that does not exist" is ALLOWed by the deterministic checks (DemoShop question ds-10;
@@ -243,6 +241,14 @@ Meaningful agent numbers need a live run with the customer's profile.
   contract's expression inside a larger one, so a ratio such as `SUM(x) / COUNT(DISTINCT id)` is
   also read as uses of the `SUM(x)` and `COUNT(DISTINCT id)` contracts, and their required filters
   are demanded. DemoShop writes such metrics as `AVG(...)` over a one-row-per-order table to avoid it.
+- **Grain validation limits** (`verdict/trust/grain.py`): keys come from declared primary keys and
+  unique constraints only. Warehouses (keys not collected; Snowflake, Databricks and BigQuery do not
+  enforce them), views, and tables that declare no key (every CSV/Excel upload) are unknown, so the
+  check is skipped there with the reason in the receipt, and is then not required for ALLOW. Join
+  equalities are read from top-level `AND` conditions only (an `OR`-ed join condition is not proven
+  many-to-one and can fail); keys are not traced through `UNION`; a metric that multiplies columns
+  of two tables (`SUM(o.x * i.y)`) takes both as its anchor and does not check them against each
+  other. The agents still see the grain, and the challenger is still asked to flag fan-out.
 - **Row-level permissions inside customer databases** are delegated to the customer's role or RLS.
 - **Agents on a live model**: the agent plumbing (no system prompt, JSON mode, stage budget) is
   tested only against a fake OpenAI-compatible server. A live run on Ollama/OpenAI/Groq, and the
@@ -257,9 +263,7 @@ Meaningful agent numbers need a live run with the customer's profile.
     still stops at its own deadline); thread a cancel event from `/api/ask` into `run_pipeline`.
   - `/api/ask` checks that the requested model can build a writer before resolving the profile's
     roster, so an unavailable requested model can 503 an org whose profile uses other models.
-  - Contract formulas and approved joins are parsed in sqlglot's generic dialect, so
-    dialect-specific syntax in a contract (Postgres `::`, BigQuery backticks) can be refused.
-  - SQLite `audit_events` block updates but not deletes (PostgreSQL blocks both outside the purge).
-  - On PostgreSQL the retention purge flag can be set by the app's own role; a separate retention
-    role (or a SECURITY DEFINER purge function) would separate them.
+  - The audit retention floor (`audit_retention.min_days`) on SQLite is in the same file the app
+    writes, so it guards against mistakes, not against someone with the file; on PostgreSQL only
+    the table owner can change it.
   - A caller-supplied `X-Request-ID` is kept for correlation; it is not proof of anything.

@@ -2,6 +2,9 @@
 
     report = check_semantics(policy_report.tree, contracts, declared_metric_ids, schema)
 
+Contracts are parsed in the dialect they were validated in (``contract.dialect``:
+the database's, the same one the query is read in).
+
 For each contract the query uses (declared by the analyst, or recognized by its
 expression):
 
@@ -37,7 +40,7 @@ from sqlglot import exp
 from sqlglot.optimizer.scope import Scope, build_scope, traverse_scope
 from sqlglot.optimizer.simplify import simplify
 
-from verdict.engine.contracts import SemanticContract, parse_column
+from verdict.engine.contracts import SemanticContract
 from verdict.engine.trust import Check, failed, passed
 from verdict.trust.policy import source_table
 
@@ -357,6 +360,9 @@ class SemanticReport:
     #: metric_id -> index of the result column that holds the metric
     metric_columns: Mapping[str, int] = field(default_factory=dict)
     used: tuple[str, ...] = ()
+    #: metric_id -> (the scope that computes it, the projection holding it), for
+    #: the grain check (verdict/trust/grain.py)
+    matches: Mapping[str, tuple[Scope, exp.Expr]] = field(default_factory=dict)
 
 
 #: Wrappers that leave a metric's value as it is (up to rounding / type).
@@ -376,20 +382,21 @@ class _Match:
     index: int | None          # the result column, for a top-level match in the outermost query
     returned: bool             # the metric is a projection as is (not inside another expression)
     lineage: frozenset         # scopes the value was computed through
+    projection: exp.Expr       # the projection that holds it
 
 
 def _match(scope: Scope, target: str) -> _Match | None:
     """Where ``target`` is in ``scope``'s projections: as a whole projection
     (optionally under ROUND / CAST), or only inside another expression."""
-    nested = False
+    nested: exp.Expr | None = None
     for i, sel in enumerate(getattr(scope.expression, "selects", [])):
         lineage: set = set()
         if canon(_unwrap(sel), query_resolver(scope, lineage=lineage)) == target:
-            return _Match(scope, i, True, frozenset(lineage | {scope}))
+            return _Match(scope, i, True, frozenset(lineage | {scope}), sel)
         col = query_resolver(scope)
-        if any(canon(n, col) == target for n in sel.walk() if isinstance(n, exp.Expression)):
-            nested = True
-    return _Match(scope, None, False, frozenset({scope})) if nested else None
+        if nested is None and any(canon(n, col) == target for n in sel.walk() if isinstance(n, exp.Expression)):
+            nested = sel
+    return _Match(scope, None, False, frozenset({scope}), nested) if nested is not None else None
 
 
 def check_semantics(
@@ -456,7 +463,7 @@ def check_semantics(
                 if canon(parsed, ccol) not in have:
                     missing_filters.append(f"{m}: {f}")
             if c.dimensions:
-                allowed = {canon(parse_column(d), ccol) for d in c.dimensions}
+                allowed = {canon(d, ccol) for d in c.parsed_dimensions()}
                 group = scope.expression.args.get("group")
                 for g in group.expressions if group is not None else []:
                     for b in base_columns_of(_strip(g), scope):
@@ -476,4 +483,5 @@ def check_semantics(
                   else passed("tautologies", "semantic"))
 
     metric_columns = {m: f.index for m, f in found.items() if f.returned and f.scope is root and f.index is not None}
-    return SemanticReport(tuple(checks), metric_columns, tuple(used))
+    matches = {m: (f.scope, f.projection) for m, f in found.items()}
+    return SemanticReport(tuple(checks), metric_columns, tuple(used), matches)

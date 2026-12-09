@@ -43,7 +43,7 @@ How Verdict runs in each of its three setups. The same code runs in all of them.
 | `VERDICT_SECRET_KEYS_OLD` | Comma-separated earlier keys, still accepted for decryption during rotation | empty |
 | `VERDICT_CONNECTION_QUERY_TIMEOUT_S` | Per-query limit on tenant connections (warehouses) | `30` |
 | `VERDICT_ALLOW_PLAINTEXT_DB` | `on` allows a remote PostgreSQL connection without TLS (same private network only) | `off` |
-| `VERDICT_AUDIT_RETENTION_DAYS` | Audit events older than this are deleted by the background sweep (`VERDICT_MONITOR_LOOP=on`); `0` keeps them | `365` |
+| `VERDICT_AUDIT_RETENTION_DAYS` | Audit events older than this are deleted by the background sweep (`VERDICT_MONITOR_LOOP=on`); `0` keeps them. A value below the database's floor (`audit_retention.min_days`, default 30) is refused and logged, and nothing is deleted; on PostgreSQL only the owner of the tables can lower the floor (`UPDATE audit_retention SET min_days = 7;` as `verdict_app`) | `365` |
 | `VERDICT_POSTGRES_DSN` | Optional PostgreSQL DSN, offered as database `postgres` on `/api/sql/run` to the provider (admin) only. Use a role that can only read: `CREATE ROLE verdict_ro LOGIN PASSWORD '...'; GRANT CONNECT ON DATABASE analytics TO verdict_ro; GRANT USAGE ON SCHEMA public TO verdict_ro; GRANT SELECT ON ALL TABLES IN SCHEMA public TO verdict_ro;` (no superuser, no `pg_read_server_files`). The role is the real control; the query filter is a second wall. | not set |
 | `VERDICT_FRONTEND_DIST` | Optional path to built frontend static files (`dist`) | `frontend/dist` |
 | `VERDICT_CORS_ORIGINS` | Website addresses allowed to call the API, comma-separated, each exactly `http(s)://host[:port]`. `*` or a malformed entry stops the server at start. Same-origin use (the API serving the website) needs none. | `http://localhost:5173,http://127.0.0.1:5173` |
@@ -123,7 +123,7 @@ VERDICT_DB_PASSWORD=... VERDICT_RUNTIME_PASSWORD=... POSTGRES_PASSWORD=... \
 
 ### Migrations
 
-- `verdict-migrate` (or `python -m verdict.store.migrate`, `make migrate`) applies pending migrations to `$VERDICT_APP_DB_URL` and records them in `schema_migrations`; `--status` lists pending ones (exit 3 if any); `--grant-runtime ROLE` then gives ROLE row read/write rights only, also on tables later migrations create.
+- `verdict-migrate` (or `python -m verdict.store.migrate`, `make migrate`) applies pending migrations to `$VERDICT_APP_DB_URL` and records them in `schema_migrations`; `--status` lists pending ones (exit 3 if any); `--grant-runtime ROLE` then gives ROLE row read/write rights only, also on tables later migrations create. It cannot change or delete audit events (only insert), cannot change `audit_retention`, and may call `audit_purge()`, the retention purge that runs as the table owner (migration 0003; a runtime role granted before 0003 keeps the right to call it).
 - PostgreSQL migrations are `verdict/store/migrations/postgres/NNNN_name.sql`; SQLite steps are listed in `verdict/store/migrate.py` with the same versions. Never edit an applied migration (its checksum is checked): add the next one.
 - Each migration runs in one transaction; concurrent migrators wait on an advisory lock.
 

@@ -43,7 +43,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
 import sqlglot
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 from sqlglot import exp
 from sqlglot.errors import OptimizeError, ParseError
 from sqlglot.optimizer.qualify import qualify
@@ -126,9 +126,12 @@ class DataPolicy(BaseModel):
 
     @field_validator("approved_joins")
     @classmethod
-    def _joins_parse(cls, v: tuple[str, ...]) -> tuple[str, ...]:
+    def _joins_parse(cls, v: tuple[str, ...], info: ValidationInfo) -> tuple[str, ...]:
+        """Parsed in the database's dialect when the caller gives it
+        (``model_validate(data, context={"dialect": "bigquery"})``)."""
+        dialect = info.context.get("dialect") if isinstance(info.context, Mapping) else None
         for j in v:
-            parse_join(j)
+            parse_join(j, dialect)
         return v
 
     def resolve(self, roles: Iterable[str], schema: Mapping[str, Iterable[str]]) -> Permissions:
@@ -160,10 +163,11 @@ class Permissions:
                 for t, cols in schema.items() if t.lower() in self.tables}
 
 
-def parse_join(text: str) -> frozenset[tuple[str, str]]:
-    """``"a.x = b.y"`` -> {("a", "x"), ("b", "y")}. Raises ValueError."""
+def parse_join(text: str, dialect: str | None = None) -> frozenset[tuple[str, str]]:
+    """``"a.x = b.y"`` -> {("a", "x"), ("b", "y")}, read in ``dialect`` (the
+    database's; None is sqlglot's generic one). Raises ValueError."""
     try:
-        node = sqlglot.parse_one(f"SELECT 1 WHERE {text}").args["where"].this
+        node = sqlglot.parse_one(f"SELECT 1 WHERE {text}", read=dialect).args["where"].this
     except (ParseError, KeyError, AttributeError):
         raise ValueError(f"not a join condition: {text}") from None
     if not (isinstance(node, exp.EQ) and isinstance(node.left, exp.Column) and isinstance(node.right, exp.Column)
