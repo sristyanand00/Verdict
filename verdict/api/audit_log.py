@@ -30,6 +30,7 @@ _ALLOWED_KEYS = frozenset({
     "agents", "roster_source", "independence", "rows", "elapsed_ms", "ok", "error_type", "reason",
     "from_version", "to_version", "count", "accuracy", "false_allow_rate", "security_violations", "mode",
     "adapter_model", "training_run", "authorized_by", "authorized_at",
+    "provider", "domain",   # single sign-on: the provider id and an org's email domain
 })
 #: Keys allowed inside list items (e.g. one entry per agent call).
 _ALLOWED_ITEM_KEYS = frozenset({"agent", "model", "ok", "retries", "ms", "role", "vendor", "id", "name"})
