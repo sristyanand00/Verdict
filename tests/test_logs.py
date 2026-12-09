@@ -116,7 +116,19 @@ def test_uvicorn_access_lines_format_without_traceback():
     assert line == '127.0.0.1:5000 - "GET /api/health HTTP/1.1" 200 OK'
 
 
-def test_secret_in_args_is_still_redacted():
+def test_secret_in_an_access_line_is_redacted_and_still_formats():
+    from uvicorn.logging import AccessFormatter
+
     install_logging()
     record = _access_record("127.0.0.1:5000", "GET", "/cb?access_token=abc123xyz", "1.1", 200)
-    assert record.args == () and "abc123xyz" not in record.getMessage() and "***" in record.getMessage()
+    assert len(record.args) == 5 and "abc123xyz" not in record.getMessage()
+    line = AccessFormatter(fmt='%(client_addr)s - "%(request_line)s" %(status_code)s',
+                           use_colors=False).format(record)
+    assert "abc123xyz" not in line and line.startswith('127.0.0.1:5000 - "GET /cb?access_token=***')
+
+
+def test_secret_split_across_format_and_args_is_redacted():
+    install_logging()
+    record = logging.getLogger("verdict.api").makeRecord(
+        "verdict.api", logging.WARNING, __file__, 1, "Authorization: Bearer %s", ("live-token-999",), None)
+    assert "live-token-999" not in record.getMessage() and "***" in record.getMessage()

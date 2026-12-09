@@ -30,6 +30,24 @@ from verdict.redact import redact
 _STATE = {"installed": False}   # install_logging runs its one-time part once
 
 
+def _redacted_msg_args(record: logging.LogRecord, redacted: str) -> tuple[Any, tuple]:
+    """(msg, args) without the credentials. Each text arg is redacted in place, so
+    the args keep their shape (a request URL with ``?access_token=`` still gives
+    uvicorn its five values); if the result would still hold something to redact,
+    for example a secret split across the format string and an arg, the record
+    becomes the fully redacted text with no args."""
+    args = record.args
+    if isinstance(args, tuple) and args:
+        safe = tuple(redact(a) if isinstance(a, str) else a for a in args)
+        try:
+            formatted = str(record.msg) % safe
+        except (TypeError, ValueError):
+            formatted = None
+        if formatted is not None and redact(formatted) == formatted:
+            return record.msg, safe
+    return redacted, ()
+
+
 def _redacting_factory(old: Any):
     def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
         record = old(*args, **kwargs)
@@ -44,7 +62,7 @@ def _redacting_factory(old: Any):
         # five) must keep them, or every request logs a traceback.
         redacted = redact(message)
         if redacted != message:
-            record.msg, record.args = redacted, ()
+            record.msg, record.args = _redacted_msg_args(record, redacted)
         record.request_id = REQUEST_ID.get()   # "" outside a request
         if record.exc_info and record.exc_info[0] is not None:
             record.exc_text = redact("".join(traceback.format_exception(*record.exc_info)).rstrip())
