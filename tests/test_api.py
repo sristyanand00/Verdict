@@ -1,19 +1,19 @@
 """The API end to end, on the tiny fixture database with fixed model replies."""
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-
-from tests.fixtures import make_tiny_db
 from verdict.api.main import create_app
 from verdict.api.state import AppState, Database, ModelEntry
 from verdict.engine.llm import FixedWriter, LLMError
 from verdict.store.db import Store
+from verdict.store.scope import SYSTEM, use_scope
 
-T = {"green": 0.75, "yellow": 0.5, "cannot_answer": 0.5}
+from tests.fixtures import make_tiny_db
 
 
 def block(q):
@@ -40,23 +40,64 @@ class Writers:
         class Recording:
             def write(self, prompt, n):
                 outer.prompts.append(prompt)
+                if prompt.startswith("ROLE: "):
+                    return [agent_reply(prompt, outer.replies)] * n
                 return w.write(prompt, n)
         return Recording()
 
 
+def _sql_of(reply: str) -> str | None:
+    if "CANNOT_ANSWER" in reply:
+        return None
+    return reply.split("```sql", 1)[1].split("```", 1)[0].strip() if "```sql" in reply else reply.strip()
+
+
+def agent_reply(prompt: str, replies: list[str]) -> str:
+    """The agents' JSON for tests written as scripted SQL replies: the first reply
+    is the analyst's query, the challenger reads the second, and agrees only if
+    every scripted reply is the same query. CANNOT_ANSWER asks for clarification."""
+    role = prompt.split("\n", 1)[0].removeprefix("ROLE: ")
+    sqls = [_sql_of(r) for r in replies]
+    first = sqls[0]
+    if role == "primary_analyst":
+        if first is None:
+            return json.dumps({"interpretation": "Not answerable from this data", "metric_ids": [],
+                               "dimensions": [], "assumptions": [], "sql": "", "needs_clarification": True,
+                               "clarification_question": "This data cannot answer the question. What else could help?"})
+        return json.dumps({"interpretation": "As asked", "metric_ids": [], "dimensions": [], "assumptions": [],
+                           "sql": first, "needs_clarification": False})
+    if role == "independent_challenger":
+        other = next((x for x in sqls if x != first), first)
+        return json.dumps({"interpretation": "As asked", "metric_ids": [], "alternative_interpretations": [],
+                           "expected_filters": [], "risks": [], "sql": other})
+    if role == "independent_challenger_review":
+        same = len(set(sqls)) == 1
+        findings = [] if same else [{"kind": "ambiguity", "severity": "critical",
+                                     "detail": "My reading gives a different query."}]
+        return json.dumps({"same_question": same, "findings": findings, "summary": "Compared."})
+    return json.dumps({"supported": True, "answer_summary": "The query result answers the question.",
+                       "issues": [], "needs_human_review": False})
+
+
 @pytest.fixture
-def env(tmp_path):
+def env(request, tmp_path):
+    if os.environ.get("VERDICT_TEST_APP_DB") == "postgres":   # see tests/pg_fixtures.py
+        return make_env(tmp_path, request.getfixturevalue("pg_store"))
+    return make_env(tmp_path, Store(tmp_path / "app.db"))
+
+
+def make_env(tmp_path, store):
+    """(client logged in as Ana, writers, state) on the given app ``store``."""
     db = make_tiny_db(tmp_path)
     writers = Writers()
     state = AppState(
-        store=Store(tmp_path / "app.db"),
+        store=store,
         models=[ModelEntry("fixed", "Fixed replies", "fixed", True)],
         preloaded=[
             Database("tiny", "Tiny school", db, "preloaded"),
             Database("gone", "Missing", tmp_path / "nope.sqlite", "preloaded"),
         ],
         results_dir=tmp_path / "results",
-        thresholds=T,
         writer_factory=writers,
         reachable=lambda m: True,
         signup_credits=1000,
@@ -132,16 +173,19 @@ def test_databases_and_schema(env):
 
 def test_trusted_answer(env):
     client, w, _ = env
-    w.replies = [block("SELECT COUNT(*) FROM students")] * 7 + [block("SELECT 99")]
+    # Agent 1 answers, Agent 2 agrees, every trust check passes: ALLOW, shown as Trusted.
+    w.replies = [block("SELECT COUNT(*) FROM students")]
     r = ask(client, "How many students?")
-    assert r["level"] == "trusted" and r["agreement_level"] == "green"
+    assert r["level"] == "trusted" and r["decision"] == "ALLOW"
     assert r["answer_text"] == "3" and r["rows"] == [[3]] and r["columns"] == ["COUNT(*)"]
     assert r["sql"] == "SELECT COUNT(*) FROM students"
-    assert r["review_id"] is None
-    assert [g["size"] for g in r["groups"]] == [7, 1]
-    assert len(r["attempts"]) == 8 and r["attempts"][7]["group"] == 1
-    assert {c["key"] for c in r["checks"]} >= {"safe", "ran", "agreement", "second_model"}
-    assert r["tested_trust"] is None
+    assert r["review_id"] is None and r["receipt_id"].startswith("rcpt_")
+    assert r["approval_status"] == "not_required"
+    assert {c["key"] for c in r["checks"]} >= {"read_only_sql", "authorized_columns", "execution_ok",
+                                              "challenger_review", "verifier_supported"}
+    assert all(c["status"] == "pass" for c in r["checks"])
+    assert r["groups"] == [] and r["n_attempts"] == 1 and r["agreement_level"] is None
+    assert r["trust"]["challenger_view"]["interpretation"] and r["tested_trust"] is None
 
     listed = client.get("/api/asks").json()
     assert listed[0]["ask_id"] == r["ask_id"] and listed[0]["level"] == "trusted"
@@ -172,15 +216,15 @@ def test_model_down_is_503(env):
     assert r.status_code == 503 and "not reachable" in r.json()["detail"]
 
 
-def test_not_in_data_is_reject(env):
+def test_a_question_the_data_cannot_answer_asks_for_clarification(env):
+    # No query runs; the answer is a clarification question, waiting for a person.
     client, w, _ = env
     w.replies = ["CANNOT_ANSWER: there is no attendance table"]
     r = ask(client, "What is attendance?")
-    assert r["level"] == "reject" and r["reasons"][0]["code"] == "not_in_data"
-    assert r["missing"] == "there is no attendance table"
-    assert sorted(r["tables_available"]) == ["marks", "students"]
-    assert r["answer_text"] is None and r["sql"] is None
-    assert r["review_id"] is not None
+    assert r["level"] == "review" and r["decision"] == "REVIEW"
+    assert r["reasons"][0]["code"] == "analyst_plan" and r["clarification_question"]
+    assert r["answer_text"] is None and r["sql"] is None and r["rows"] == []
+    assert r["review_id"] is not None and r["approval_status"] == "pending"
 
 
 def test_two_meanings_then_choose(env):
@@ -222,10 +266,10 @@ def test_review_fix_then_similar_question_uses_it(env):
     # turn a fix into knowledge (the test_shared_knowledge_* tests cover analysts).
     client, w, _ = env
     client = as_admin(client)
-    # 1. Five of eight agree: review, goes to the queue.
+    # 1. The challenger reads it differently: review, goes to the queue.
     w.replies = [block("SELECT AVG(score) FROM marks")] * 5 + [block("SELECT 1")] * 2 + [block("SELECT 2")]
     r = ask(client, "What is the average DBMS score?")
-    assert r["level"] == "review" and r["reasons"][0]["code"] == "agreement"
+    assert r["level"] == "review" and r["reasons"][0]["code"] == "challenger_review"
     queue = client.get("/api/review").json()
     assert queue["items"][0]["review_id"] == r["review_id"]
     assert queue["open_counts"] == {"review": 1, "reject": 0} and queue["today"]["asked"] == 1
@@ -247,15 +291,16 @@ def test_review_fix_then_similar_question_uses_it(env):
     # 3. A similar question: the approved example and meaning go into the prompt.
     w.replies = [block(fix_sql)] * 8
     r2 = ask(client, "Average DBMS score for all students?")
-    assert "Q: What is the average DBMS score?" in w.prompts[-1]
-    assert "DBMS score = score where subject = 'DBMS'" in w.prompts[-1]
+    # (approved knowledge reaches the agents as data, inside the prompt's JSON data block)
+    assert "Question: What is the average DBMS score?" in w.prompts[-1]
+    assert "DBMS score: score where subject = 'DBMS'" in w.prompts[-1]
     assert r2["level"] == "trusted"
     assert any("DBMS score" in k for k in r2["knowledge_used"])
 
     # 4. The same question again with a different answer is a conflict: review.
     w.replies = [block("SELECT AVG(score) FROM marks")] * 8
     r3 = ask(client, "What is the average DBMS score?")
-    assert r3["level"] == "review" and r3["reasons"][0]["code"] == "conflict"
+    assert r3["level"] == "review" and r3["reasons"][0]["code"] == "known_numbers"
     known = next(c for c in r3["checks"] if c["key"] == "known_numbers")
     assert known["status"] == "fail"
 
@@ -267,7 +312,7 @@ def test_resolve_rules(env):
     url = f"/api/review/{rid}/resolve"
     assert client.post(url, json={"action": "fix"}).status_code == 400
     bad = client.post(url, json={"action": "fix", "sql": "SELECT nope FROM nowhere"})
-    assert bad.status_code == 400 and bad.json()["detail"]["result"]["status"] == "error"
+    assert bad.status_code == 400 and bad.json()["detail"]["result"]["status"] == "blocked"   # refused by the policy
     assert client.post(url, json={"action": "approve"}).json()["status"] == "approved"
     assert client.post(url, json={"action": "approve"}).status_code == 409
     assert client.post("/api/review/r_missing/resolve", json={"action": "reject"}).status_code == 404
@@ -524,8 +569,8 @@ def test_ask_has_lineage_only_when_an_answer_is_shown(env):
     w.replies = [block("SELECT COUNT(*) FROM students")] * 8
     lin = ask(client, "How many students?")["lineage"]
     assert lin["tables"] == ["students"] and lin["formula"] == "COUNT(*)"
-    w.replies = [block("SELECT 1"), block("SELECT 2"), block("SELECT 3")]
-    assert ask(client, "anything?")["lineage"] is None
+    w.replies = ["CANNOT_ANSWER"]
+    assert ask(client, "anything?")["lineage"] is None          # no query, nothing to trace
 
 
 def test_empty_review_queue_has_zero_open_counts(env):
@@ -537,6 +582,7 @@ def test_empty_review_queue_has_zero_open_counts(env):
 def test_store_wal_busy_timeout_and_session_cleanup(tmp_path):
     import sqlite3
     from contextlib import closing
+
     from verdict.store.db import Store
 
     store = Store(tmp_path / "wal.db")
@@ -573,7 +619,7 @@ def test_threads_profile_and_scheduled_monitors(env):
     assert second["parent_ask_id"] == first["ask_id"]
     assert "Previous turns in this analysis thread" in w.prompts[-1]
     assert second["chart"] is not None and second["chart"]["type"] in ("line", "bar")
-    assert second["narrative"] is not None and second["narrative"]["citations"]
+    assert second["narrative"] is not None and second["narrative"]["summary"]
 
     turns = client.get(f"/api/threads/{first['thread_id']}").json()
     assert [t["ask_id"] for t in turns] == [first["ask_id"], second["ask_id"]]
@@ -587,10 +633,11 @@ def test_threads_profile_and_scheduled_monitors(env):
     sched = client.put(f"/api/saved/{saved['id']}/schedule", json={"cadence": "hourly"}).json()
     assert sched["cadence"] == "hourly" and sched["next_run_at"] is not None
     # Force due immediately and change underlying query to simulate shift
-    state.store._run(
-        "UPDATE saved SET next_run_at = '2000-01-01T00:00:00+00:00', sql = 'SELECT 100' WHERE id = ?",
-        (saved["id"],),
-    )
+    with use_scope(SYSTEM):  # direct store access: act as an internal caller (RLS on PostgreSQL)
+        state.store._run(
+            "UPDATE saved SET next_run_at = '2000-01-01T00:00:00+00:00', sql = 'SELECT 100' WHERE id = ?",
+            (saved["id"],),
+        )
     due_res = client.post("/api/saved/check-due").json()
     assert due_res["checked"] == 1 and due_res["anomalies"] == 1
     assert due_res["items"][0]["anomaly_detected"] is True
@@ -606,14 +653,12 @@ def test_thread_cache_bypass_disambiguation_persistence_and_investigation_monito
         models=[ModelEntry("fixed", "Fixed replies", "fixed", True)],
         preloaded=[],
         results_dir=tmp_path / "results",
-        thresholds=T,
         writer_factory=writers,
         reachable=lambda m: True,
         signup_credits=1000,
         auth_rate_per_minute=0,
         cache_enabled=True,
         ask_rate_per_minute=0,
-        investigation_enabled=True,  # this test covers investigation mode
     )
     # Empty preloaded must not crash settings().
     assert state.settings()["database_id"] == ""
@@ -640,16 +685,16 @@ def test_thread_cache_bypass_disambiguation_persistence_and_investigation_monito
     thread_turns = client.get(f"/api/threads/{ambig['thread_id']}").json()
     assert thread_turns[0]["review_status"] == "approved" and thread_turns[0]["chosen_option"] == 1
 
-    # Investigation monitor re-run stays consistent with zero false anomalies
-    inv = ask(client, "Why did score change over subjects?", mode="investigation")
-    assert inv["analysis_mode"] == "investigation"
-    sv = client.post("/api/saved", json={"ask_id": inv["ask_id"], "name": "Score inv"}).json()
-    assert sv["analysis_mode"] == "investigation"
+    # A monitor re-run is checked again by the trust engine and stays consistent
+    writers.replies = [block("SELECT COUNT(*) FROM students")] * 8
+    plain = ask(client, "How many students are there?")
+    sv = client.post("/api/saved", json={"ask_id": plain["ask_id"], "name": "Students"}).json()
     client.put(f"/api/saved/{sv['id']}/schedule", json={"cadence": "hourly"})
-    state.store._run(
-        "UPDATE saved SET next_run_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
-        (sv["id"],),
-    )
+    with use_scope(SYSTEM):  # direct store access: act as an internal caller (RLS on PostgreSQL)
+        state.store._run(
+            "UPDATE saved SET next_run_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+            (sv["id"],),
+        )
     mon = client.post("/api/saved/check-due").json()
     assert mon["checked"] == 1 and mon["anomalies"] == 0
 
@@ -661,6 +706,7 @@ def test_thread_cache_bypass_disambiguation_persistence_and_investigation_monito
 def test_thread_cache_isolated_saved_rerun_mode_and_postgres_upload(tmp_path, monkeypatch):
     import sys
     import types
+
     import pandas as pd
     from verdict.api.state import preloaded_databases
 
@@ -671,7 +717,6 @@ def test_thread_cache_isolated_saved_rerun_mode_and_postgres_upload(tmp_path, mo
         models=[ModelEntry("fixed", "Fixed replies", "fixed", True)],
         preloaded=[Database("tiny", "Tiny school", db, "preloaded")],
         results_dir=tmp_path / "results",
-        thresholds=T,
         writer_factory=writers,
         reachable=lambda m: True,
         signup_credits=1000,
@@ -679,7 +724,6 @@ def test_thread_cache_isolated_saved_rerun_mode_and_postgres_upload(tmp_path, mo
         cache_enabled=True,
         ask_rate_per_minute=0,
         uploads_enabled=True,
-        investigation_enabled=True,  # this test covers investigation mode
         admin_email="admin@test.local",
         admin_password="admin-password-1",
         # parse in-process, so the monkeypatched Parquet reader below is used
@@ -699,12 +743,10 @@ def test_thread_cache_isolated_saved_rerun_mode_and_postgres_upload(tmp_path, mo
     assert standalone["cache_hit"] is False
     assert standalone["rows"] == [[3]]
 
-    # 2. Saved rerun preserves investigation analysis_mode
-    inv = ask(client, "Why did score change over subjects?", mode="investigation")
-    assert inv["analysis_mode"] == "investigation"
-    sv = client.post("/api/saved", json={"ask_id": inv["ask_id"], "name": "Inv monitor"}).json()
+    # 2. A saved rerun asks again through the trust engine
+    sv = client.post("/api/saved", json={"ask_id": standalone["ask_id"], "name": "Students"}).json()
     rerun_res = client.post(f"/api/saved/{sv['id']}/rerun").json()
-    assert rerun_res["analysis_mode"] == "investigation"
+    assert rerun_res["analysis_mode"] == "direct" and rerun_res["last_value"] == "3"
 
     # 3. VERDICT_POSTGRES_DSN exposes 'postgres' DB and routes run_sql via PostgresConnector
     monkeypatch.setenv("VERDICT_POSTGRES_DSN", "postgresql://readonly:pw@localhost:5432/analytics")
@@ -766,25 +808,24 @@ def test_thread_cache_isolated_saved_rerun_mode_and_postgres_upload(tmp_path, mo
     assert up.json()["tables"] == {"metrics": 1}
 
 
-# -- investigation mode is off unless the server turns it on ------------------
+# -- investigation mode is retired: its multi-step answers are not trust-checked ------------------
 
-def test_investigation_mode_is_off_by_default(env):
-    client, w, state = env
-    assert state.investigation_enabled is False
+def test_investigation_mode_is_refused(env):
+    client, w, _ = env
     before = client.get("/api/me").json()["credits"]["balance"]
     r = client.post("/api/ask", json={
         "question": "Why did scores change?", "database_id": "tiny", "model": "fixed", "mode": "investigation"})
-    assert r.status_code == 400 and "switched off" in r.json()["detail"]
+    assert r.status_code == 400 and "not available" in r.json()["detail"]
     # Refused before anything ran or was charged.
     assert w.prompts == []
     assert client.get("/api/me").json()["credits"]["balance"] == before
 
 
-def test_investigation_mode_is_off_in_the_stream(env):
+def test_investigation_mode_is_refused_in_the_stream(env):
     client, w, _ = env
     r = client.post("/api/ask/stream", json={
         "question": "Why did scores change?", "database_id": "tiny", "model": "fixed", "mode": "investigation"})
-    assert "event: error" in r.text and "switched off" in r.text
+    assert "event: error" in r.text and "not available" in r.text
     assert w.prompts == []
 
 

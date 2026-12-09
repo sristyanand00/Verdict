@@ -6,17 +6,27 @@ balance can always be explained line by line.
 
 from __future__ import annotations
 
+import contextlib
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from verdict.api.auth import (
-    MIN_PASSWORD, SESSION_HOURS, admin_user, bearer_token, check_password, client_ip,
-    current_user, hash_password, new_token, token_hash,
+    MIN_PASSWORD,
+    SESSION_HOURS,
+    admin_user,
+    bearer_token,
+    check_password,
+    client_ip,
+    current_user,
+    hash_password,
+    new_token,
+    token_hash,
 )
 from verdict.api.deps import state
 from verdict.api.schemas import ActiveRequest, CreditsRequest, LoginRequest, SignupRequest
 from verdict.store.db import EmailTaken, NotEnoughCredits
+from verdict.store.scope import bind_request_scope, scope_for_user
 
 router = APIRouter()
 
@@ -32,6 +42,7 @@ def _me(s, user: dict) -> dict:
 
 
 def _start_session(s, user: dict) -> dict:
+    bind_request_scope(scope_for_user(user))   # the rest of this request acts for the user's org
     token = new_token()
     s.store.create_session(user["id"], token_hash(token), SESSION_HOURS)
     return {"token": token, "me": _me(s, user)}
@@ -71,7 +82,11 @@ def login(body: LoginRequest, request: Request) -> dict:
         raise HTTPException(401, WRONG_LOGIN)
     if not row["active"]:
         raise HTTPException(403, "This account is turned off. Ask the provider.")
-    return _start_session(s, s.store.get_user(row["id"]))
+    bind_request_scope(scope_for_user(row))
+    user = s.store.get_user(row["id"])
+    if user is None:   # deleted between the two reads
+        raise HTTPException(401, WRONG_LOGIN)
+    return _start_session(s, user)
 
 
 @router.post("/auth/logout")
@@ -168,7 +183,5 @@ def ensure_admin(s) -> None:
         return
     if s.store.user_login_row(s.admin_email) is not None:
         return
-    try:
+    with contextlib.suppress(EmailTaken):  # created by another process at the same moment
         s.store.create_user("Provider", s.admin_email, hash_password(s.admin_password), "admin", 0)
-    except EmailTaken:
-        pass  # created by another process at the same moment

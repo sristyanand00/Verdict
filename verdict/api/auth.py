@@ -18,9 +18,13 @@ import secrets
 import threading
 import time
 from collections import defaultdict, deque
+from typing import Annotated
 
 import bcrypt
 from fastapi import Depends, HTTPException, Request
+
+from verdict.rbac import can, org_role
+from verdict.store.scope import bind_request_scope, scope_for_user
 
 #: How long a login lasts.
 SESSION_HOURS = 24 * 7
@@ -60,17 +64,48 @@ def bearer_token(request: Request) -> str | None:
     return token.strip()
 
 
+#: API keys start with this, so they are never looked up as login tokens.
+API_KEY_PREFIX = "vk_"
+
+
+def new_api_key() -> str:
+    return API_KEY_PREFIX + secrets.token_urlsafe(32)
+
+
 def current_user(request: Request) -> dict:
-    """The logged-in user. 401 if the token is missing, unknown or expired."""
+    """The logged-in user, or an API key's service account. 401 if the token is
+    missing, unknown, revoked or expired. The org always comes from here, never
+    from anything the client sends."""
     token = bearer_token(request)
     if token is None:
         raise HTTPException(401, "Log in first.")
-    user = request.app.state.verdict.store.session_user(token_hash(token))
+    store = request.app.state.verdict.store
+    if token.startswith(API_KEY_PREFIX):
+        user = store.api_key_user(token_hash(token))
+        if user is None:
+            raise HTTPException(401, "Unknown or revoked API key.")
+        bind_request_scope(scope_for_user(user))
+        return user
+    user = store.session_user(token_hash(token))
     if user is None:
         raise HTTPException(401, "Your login has expired. Log in again.")
     if not user["active"]:
         raise HTTPException(403, "This account is turned off.")
+    # From here on, this request's store calls act for the user's org
+    # (row-level security on PostgreSQL; see verdict/store/scope.py).
+    bind_request_scope(scope_for_user(user))
     return user
+
+
+def require(permission: str):
+    """A dependency: the current user, if their org role allows ``permission`` (verdict/rbac.py)."""
+
+    def dependency(user: Annotated[dict, Depends(current_user)]) -> dict:
+        if not can(user, permission):
+            raise HTTPException(403, f"Your role ({org_role(user)}) cannot do this.")
+        return user
+
+    return dependency
 
 
 def admin_user(user: dict = Depends(current_user)) -> dict:

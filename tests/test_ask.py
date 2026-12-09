@@ -1,8 +1,8 @@
 import pytest
+from verdict.engine.llm import FixedWriter
+from verdict.eval.legacy.ask import ask
 
 from tests.fixtures import make_tiny_db
-from verdict.engine.ask import ask
-from verdict.engine.llm import FixedWriter
 
 T = {"green": 0.75, "yellow": 0.5, "cannot_answer": 0.5}
 

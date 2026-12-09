@@ -7,7 +7,6 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from verdict.api.auth import admin_user
-
 from verdict.api.deps import state
 from verdict.api.schemas import SettingsIn
 
@@ -25,7 +24,7 @@ def models_json(s) -> list[dict]:
     return [
         {"id": m.id, "label": m.label, "kind": m.role, "provider": m.kind,
          "private": m.private, "reachable": ok}
-        for m, ok in zip(s.models, reach)
+        for m, ok in zip(s.models, reach, strict=False)
     ]
 
 

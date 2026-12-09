@@ -2,24 +2,25 @@
 
 from __future__ import annotations
 
-import sqlite3
 from pathlib import Path
 
-import pytest
-
-from tests.fixtures import make_tiny_db
 from verdict.api.present import infer_chart_spec
-from verdict.engine.ask import ask
 from verdict.engine.ingest import ingest
 from verdict.engine.llm import FixedWriter
-from verdict.engine.narrative import Narrative, VerifiedCitation, build_narrative, verify_narrative
-from verdict.engine.planner import classify_intent, run_investigation
 from verdict.engine.profiler import format_profile_for_prompt, profile_database
-from verdict.engine.sanity import check_sanity
-from verdict.engine.schema import describe_ddl
+from verdict.eval.legacy.ask import ask
+from verdict.eval.legacy.narrative import (
+    Narrative,
+    VerifiedCitation,
+    build_narrative,
+    verify_narrative,
+)
+from verdict.eval.legacy.planner import classify_intent, run_investigation
+from verdict.eval.legacy.sanity import check_sanity
 from verdict.verifier.execute import execute_query
 from verdict.verifier.python_sandbox import run_python_sandbox
 
+from tests.fixtures import make_tiny_db
 
 EXAMPLES_SALES = Path(__file__).resolve().parent.parent / "examples" / "sales.csv"
 
@@ -41,15 +42,6 @@ def test_profiler_extracts_stats_distinct_values_fks_and_privacy_mode(tmp_path):
     cloud_ctx = format_profile_for_prompt(p, include_values=False)
     for val in ("Priya", "Rahul", "DBMS", "OS"):
         assert val not in cloud_ctx
-
-
-def test_ddl_schema_privacy_mode(tmp_path):
-    db = make_tiny_db(tmp_path)
-    ddl_safe = describe_ddl(db, sample_rows=0)
-    assert "CREATE TABLE students" in ddl_safe
-    assert "Priya" not in ddl_safe
-    ddl_local = describe_ddl(db, sample_rows=2)
-    assert "Priya" in ddl_local
 
 
 def test_self_repair_fixes_case_mismatch_automatically(tmp_path):
@@ -273,7 +265,12 @@ def test_llm_driven_investigation_planner_with_filters(tmp_path):
 
 
 def test_perturb_and_semantic_and_connectors(tmp_path):
-    from verdict.connectors import DuckDBConnector, PostgresConnector, SQLiteConnector, get_connector
+    from verdict.connectors import (
+        DuckDBConnector,
+        PostgresConnector,
+        SQLiteConnector,
+        get_connector,
+    )
     from verdict.engine.semantic import discover_metrics
     from verdict.verifier.perturb import check_constant_query, verify_data_sensitivity
 
@@ -391,7 +388,7 @@ def test_investigation_ungrounded_planner_abstention_and_partial_failure(tmp_pat
     from verdict.verifier.python_sandbox import PythonSandboxResult
 
     monkeypatch.setattr(
-        "verdict.engine.planner.run_python_sandbox",
+        "verdict.eval.legacy.planner.run_python_sandbox",
         lambda code, ds: PythonSandboxResult(ok=False, error="Synthetic python error", elapsed_ms=1.0),
     )
     partial = ask(
@@ -411,6 +408,7 @@ def test_investigation_ungrounded_planner_abstention_and_partial_failure(tmp_pat
 def test_sensitivity_ddl_clone_catches_limit_constant_and_multi_table_duckdb(tmp_path, monkeypatch):
     import sys
     import types
+
     from verdict.connectors import DuckDBConnector
     from verdict.verifier.perturb import verify_data_sensitivity
 
@@ -472,7 +470,8 @@ def test_sensitivity_ddl_clone_catches_limit_constant_and_multi_table_duckdb(tmp
 
 
 def test_knowledge_synonyms_expand_without_loosening_conflict():
-    from verdict.engine.knowledge import find_conflict, matching_meanings, similar_examples
+    from verdict.engine.knowledge import find_conflict
+    from verdict.eval.legacy.prompt_knowledge import matching_meanings, similar_examples
     from verdict.verifier.types import ExecutionResult
 
     meanings = [
@@ -509,6 +508,7 @@ def test_knowledge_synonyms_expand_without_loosening_conflict():
 def test_postgres_profile_extracts_fks_and_row_counts(monkeypatch):
     import sys
     import types
+
     from verdict.connectors import PostgresConnector
 
     class FakePgCursor:
@@ -585,34 +585,6 @@ def test_postgres_profile_extracts_fks_and_row_counts(monkeypatch):
     ]
 
 
-def test_suggest_followups_schema_grounded_and_empty_on_reject(tmp_path):
-    from verdict.api.present import suggest_followups
-    from verdict.engine.ask import ask
-    from verdict.engine.ingest import ingest
-    from verdict.engine.llm import FixedWriter
-
-    res = ingest(EXAMPLES_SALES, out_dir=tmp_path)
-    thresholds = {"green": 0.75, "yellow": 0.5, "cannot_answer": 0.5}
-    ans = ask(
-        res.db_path,
-        "How many orders?",
-        writer=FixedWriter(["```sql\nSELECT COUNT(*) FROM sales\n```"] * 8),
-        thresholds=thresholds,
-        mode="direct",
-    )
-    followups = suggest_followups(ans, ans.profile)
-    assert 1 <= len(followups) <= 3
-
-    rej = ask(
-        res.db_path,
-        "What was customer satisfaction?",
-        writer=FixedWriter(["cannot_answer: no satisfaction column"] * 8),
-        thresholds=thresholds,
-        mode="direct",
-    )
-    assert suggest_followups(rej, rej.profile) == []
-
-
 def test_postgres_row_count_query_parses_via_sqlglot():
     """Regression: CAST(c.reltuples AS BIGINT) must parse cleanly via sqlglot."""
     import sqlglot
@@ -629,6 +601,7 @@ def test_postgres_row_count_query_parses_via_sqlglot():
 def test_ask_stream_cancel_event_parameter_accepted():
     """Regression: _run_fresh must accept a caller-supplied cancel_event."""
     import inspect
+
     from verdict.api.routes.ask import _run_fresh
 
     sig = inspect.signature(_run_fresh)

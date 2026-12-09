@@ -11,12 +11,15 @@ fresh answers only, because a cache hit takes no time. Days are UTC days.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import shutil
 import subprocess
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import ModuleType
 
 from fastapi import APIRouter, Depends, Request
 
@@ -36,7 +39,7 @@ def _p95(values: list[int]) -> int | None:
     if not values:
         return None
     v = sorted(values)
-    return v[min(len(v) - 1, int(round(0.95 * (len(v) - 1))))]
+    return v[min(len(v) - 1, round(0.95 * (len(v) - 1)))]
 
 
 def _avg(values: list[int]) -> int | None:
@@ -98,36 +101,42 @@ def by_model(rows: list[dict], labels: dict[str, str]) -> list[dict]:
     return out
 
 
-def machine(app_db_path) -> dict:
+def machine(store) -> dict:
     """CPU, memory, disk and GPU. A figure that cannot be read is null."""
+    app_db_path = getattr(store, "path", None)   # None on PostgreSQL
     out: dict = {"cpu_count": os.cpu_count(), "cpu_percent": None, "load_avg": None,
                  "ram_total_mb": None, "ram_used_mb": None, "ram_percent": None,
                  "disk_total_gb": None, "disk_free_gb": None, "app_db_mb": None, "gpus": []}
+    ps: ModuleType | None
     try:
-        import psutil
-
-        out["cpu_percent"] = psutil.cpu_percent(interval=0.2)
-        vm = psutil.virtual_memory()
-        out.update(ram_total_mb=vm.total // 2**20, ram_used_mb=(vm.total - vm.available) // 2**20,
-                   ram_percent=vm.percent)
-    except Exception:
-        pass
-    try:
+        import psutil as ps
+    except (ImportError, OSError):
+        ps = None
+    if ps is not None:
+        try:
+            out["cpu_percent"] = ps.cpu_percent(interval=0.2)
+            vm = ps.virtual_memory()
+            out.update(ram_total_mb=vm.total // 2**20, ram_used_mb=(vm.total - vm.available) // 2**20,
+                       ram_percent=vm.percent)
+        except (OSError, RuntimeError, NotImplementedError, ps.Error):
+            pass  # figures stay absent; the page shows what it has
+    with contextlib.suppress(AttributeError, OSError):  # no getloadavg on Windows
         out["load_avg"] = [round(x, 2) for x in os.getloadavg()]
-    except (AttributeError, OSError):
-        pass  # not on Windows
     try:
-        du = shutil.disk_usage(app_db_path.parent)
+        # The disk holding the SQLite app database, else this server's working disk.
+        du = shutil.disk_usage(app_db_path.parent if app_db_path else Path.cwd())
         out.update(disk_total_gb=round(du.total / 2**30, 1), disk_free_gb=round(du.free / 2**30, 1))
-        out["app_db_mb"] = round(app_db_path.stat().st_size / 2**20, 2)
     except OSError:
         pass
-    if shutil.which("nvidia-smi"):
+    with contextlib.suppress(OSError, *store.db_errors):
+        out["app_db_mb"] = round(store.size_bytes() / 2**20, 2)
+    smi = shutil.which("nvidia-smi")
+    if smi:
         try:
-            res = subprocess.run(
-                ["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total",
+            res = subprocess.run(  # noqa: S603  (fixed argv; program found by shutil.which)
+                [smi, "--query-gpu=name,utilization.gpu,memory.used,memory.total",
                  "--format=csv,noheader,nounits"],
-                capture_output=True, text=True, timeout=5,
+                capture_output=True, text=True, timeout=5, check=False,
             )
             for line in res.stdout.strip().splitlines():
                 name, util, used, total = [x.strip() for x in line.split(",")]
@@ -141,7 +150,7 @@ def machine(app_db_path) -> dict:
 @router.get("/admin/stats")
 def stats(request: Request, _: dict = Depends(admin_user)) -> dict:
     s = state(request)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     rows = s.store.run_log()
     today = now.date().isoformat()
     week_ago = (now - timedelta(days=7)).isoformat(timespec="seconds")
@@ -168,5 +177,5 @@ def stats(request: Request, _: dict = Depends(admin_user)) -> dict:
                    "flagged_trusted": counts["flagged_trusted"]},
         "settings": {"attempts": s.attempts, "max_concurrent_asks": s.max_concurrent_asks,
                      "ask_timeout_s": s.ask_timeout_s, "cache": s.cache_enabled},
-        "machine": machine(s.store.path),
+        "machine": machine(s.store),
     }

@@ -1,0 +1,247 @@
+"""One trust run for an API request: context, providers, pipeline, receipt.
+
+Shared by /api/ask, /api/agents/run and /v1/verify, so all three apply the same
+permissions, contracts, data policy and decision rules, and all write the same
+kind of receipt.
+
+    run = run_trust(s, user, db, question, model)                 # the agents answer
+    run = run_trust(s, user, db, question, model, candidate=plan) # verify a candidate
+    run.result.decision.decision, run.receipt["id"]
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+
+from fastapi import HTTPException
+
+from verdict.agents.context import AgentContext, build_context
+from verdict.agents.pipeline import PipelineResult, Providers, run_pipeline
+from verdict.agents.provider import WriterProvider
+from verdict.agents.schemas import AnalystPlan
+from verdict.api.deps import run_sql
+from verdict.api.observability import record_trust_run
+from verdict.api.routes.data import database_tables
+from verdict.rbac import org_role
+from verdict.store.vectors import Passage, Principal
+from verdict.trust.policy import DataPolicy
+from verdict.trust.receipts import build_receipt
+
+#: Knowledge passages given to the agents, at most.
+MAX_KNOWLEDGE = 20
+
+
+@dataclass
+class TrustRun:
+    ctx: AgentContext
+    result: PipelineResult
+    receipt: dict
+    contract_rows: list[dict]
+    knowledge: dict | None = None      # the database's approved knowledge used in the run
+
+
+def s_knowledge(run: TrustRun) -> dict:
+    return run.knowledge or {}
+
+
+def relationships(db) -> list[str]:
+    """Known joins of a SQLite database ("a.x = b.y"), declared or inferred."""
+    if db.engine != "sqlite":
+        return []
+    from verdict.engine.profiler import profile_database
+
+    return [f"{r.from_table}.{r.from_column} = {r.to_table}.{r.to_column}"
+            for r in profile_database(db.path).relationships]
+
+
+def knowledge_passages(s, db_id: str) -> list[Passage]:
+    """Approved knowledge of the database (meanings, approved examples) as passages:
+    data for the agents, inside the prompt's data block, never instructions."""
+    kn = s.store.knowledge(db_id)
+    out = []
+    for m in kn.get("meanings", [])[:MAX_KNOWLEDGE]:
+        hint = f" (SQL hint: {m['sql_hint']})" if m.get("sql_hint") else ""
+        out.append(Passage(id=m["id"], document_id="meaning", text=f"{m['term']}: {m['definition']}{hint}", score=1.0))
+    for e in kn.get("examples", [])[: MAX_KNOWLEDGE - len(out)]:
+        out.append(Passage(id=e["id"], document_id="approved_example",
+                           text=f"Question: {e['question']}\nApproved SQL: {e['sql']}", score=1.0))
+    return out
+
+
+def knowledge_checks(question: str, result, kn: dict, schema: dict, sql: str) -> list:
+    """Checks against what the org has approved and what the data holds:
+
+    known_numbers      the answer contradicts an approved answer to a near-identical
+                       question (an approved example or known number): review
+    concept_in_schema  the question asks for a concept the database does not hold at
+                       all (customer satisfaction on a sales table): review
+    """
+    from verdict.engine.generate import missing_schema_concept
+    from verdict.engine.knowledge import find_conflict
+    from verdict.engine.trust import failed, passed
+
+    out = []
+    conflict, compared = find_conflict(question, result, kn.get("examples", []), kn.get("known_numbers", []))
+    if conflict is not None:
+        out.append(failed("known_numbers", "evidence", conflict.text))
+    elif compared:
+        out.append(passed("known_numbers", "evidence", f"agrees with {compared} approved answer(s)"))
+    schema_text = " ".join(f"{t} {' '.join(cs)}" for t, cs in schema.items())
+    gap = missing_schema_concept(question, schema_text, [m.get("term", "") for m in kn.get("meanings", [])], sql)
+    if gap is not None:
+        out.append(failed("concept_in_schema", "evidence", f"the data has nothing about '{gap}'"))
+    return out
+
+
+def org_of(user: dict) -> str:
+    org = user.get("org_id")
+    if not org:
+        raise HTTPException(403, "Your account is not in an organization.")
+    return org
+
+
+def build_trust_context(s, user: dict, db, question: str, conversation: str | None = None
+                        ) -> tuple[AgentContext, list[dict]]:
+    org = org_of(user)
+    tables = {t["name"]: [c["name"] for c in t["columns"]] for t in database_tables(db)}
+    stored = s.store.get_data_policy(org, db.id)
+    rows = s.store.approved_contracts(org, db.id)
+    ctx = build_context(
+        question=question, database_id=db.id, dialect=db.engine,
+        principal=Principal(org_id=org, user_id=user["id"], roles=frozenset({org_role(user)})),
+        tables=tables, contract_rows=rows,
+        passages=knowledge_passages(s, db.id) + (
+            [Passage(id="turns", document_id="previous_turns", text=conversation, score=1.0)] if conversation else []),
+        policy=DataPolicy.model_validate(stored) if stored else None, relationships=relationships(db),
+    )
+    return ctx, rows
+
+
+def providers_for(s, model, second=None, wrap=None) -> Providers:
+    """One writer per role (no state shared between Agent 1 and Agent 2). Agent 2
+    uses ``second`` only if it is a private model; otherwise the main model.
+    ``wrap``: applied to each writer (usage metering)."""
+    if second is not None and not getattr(second, "private", False):
+        second = None
+
+    def make(m) -> WriterProvider:
+        w = s.writer_factory(m)
+        return WriterProvider(wrap(w) if wrap else w, name=m.id)
+
+    return Providers(make(model), make(second or model), make(model))
+
+
+def write_receipt(s, user: dict, run_ctx: AgentContext, result: PipelineResult, contract_rows: list[dict],
+                  ask_id: str | None = None, extra: dict | None = None) -> dict:
+    used = {r.contract.metric_id for r in run_ctx.contracts}
+    payload = build_receipt(
+        org_id=org_of(user), user_id=user["id"], database_id=run_ctx.database_id, dialect=run_ctx.dialect,
+        question=run_ctx.question, schema={t.name: t.columns for t in run_ctx.tables}, policy=run_ctx.policy,
+        contracts=[{"metric_id": r["metric_id"], "version": r["version"], "contract": r["contract"]}
+                   for r in contract_rows if r["metric_id"] in used],
+        calls=[c.__dict__ for c in result.calls], sql=result.plan.sql if result.plan else None,
+        execution=result.execution, decision=result.final_decision(),
+        challenger_view_sha256=result.challenger_view_sha256,
+    )
+    payload.update(extra or {})
+    return s.store.add_receipt(user["id"], result.final_decision().decision, payload, ask_id=ask_id)
+
+
+def run_trust(
+    s, user: dict, db, question: str, model, *, second=None, candidate: AnalystPlan | None = None,
+    use_agents: bool = True, ask_id: str | None = None, extra: dict | None = None,
+    agent_timeout_s: float | None = None, conversation: str | None = None, wrap=None,
+) -> TrustRun:
+    """The whole run; call from a worker thread (it starts its own event loop).
+    ``conversation``: earlier turns of the thread, given to the agents as data."""
+    ctx, rows = build_trust_context(s, user, db, question, conversation)
+    providers = providers_for(s, model, second, wrap) if use_agents else None
+    kwargs = {} if agent_timeout_s is None else {"agent_timeout_s": agent_timeout_s}
+    kn = s.store.knowledge(db.id)
+    result = asyncio.run(run_pipeline(ctx, providers, lambda sql: run_sql(db, sql),
+                                      candidate=candidate, use_agents=use_agents,
+                                      result_checks=lambda r, sql: knowledge_checks(
+                                          question, r, kn, {t.name: t.columns for t in ctx.tables}, sql),
+                                      **kwargs))
+    receipt = write_receipt(s, user, ctx, result, rows, ask_id=ask_id, extra=extra)
+    record_trust_run(result.final_decision().decision, result.calls)   # /metrics
+    return TrustRun(ctx, result, receipt, rows, kn)
+
+
+def alternative_options(run: TrustRun, db) -> list[dict] | None:
+    """When Agent 2 reads the question differently and proposes its own query, both
+    readings as options for the person to choose from, if Agent 2's query also
+    passes the trust engine (policy, permissions, semantics) and runs. None otherwise.
+
+    Each option: {label, sql, columns, rows, decision}. The rows come from the
+    restricted run; nothing here is released that the policy would block.
+    """
+    from verdict.engine.ambiguity import label_meanings
+    from verdict.engine.trust import decide, required_checks
+    from verdict.trust.engine import evaluate_sql
+
+    res = run.result
+    view, review, plan, ex = res.challenger_view, res.challenger_review, res.plan, res.execution
+    disagrees = review is not None and (not review.same_question or any(f.severity == "critical" for f in review.findings))
+    if not (disagrees and view and view.sql and plan and plan.sql and ex is not None and ex.ok):
+        return None
+    if " ".join(view.sql.split()).lower() == " ".join(plan.sql.split()).lower():
+        return None
+    if run.ctx.trust is None:
+        return None
+    try:
+        alt = evaluate_sql(view.sql, run.ctx.trust, view.metric_ids, lambda sql: run_sql(db, sql))
+    except Exception:  # noqa: BLE001  (Agent 2's query is optional evidence; a failure just means no options)
+        return None
+    if alt.execution is None or not alt.execution.ok:
+        return None
+    # The same knowledge checks as the analyst's answer (approved answers, concepts in the data).
+    alt.checks += knowledge_checks(run.ctx.question, alt.execution, s_knowledge(run),
+                                   {t.name: t.columns for t in run.ctx.tables}, view.sql)
+    alt_decision = decide(alt.checks, required_checks(alt.uses_metrics)).decision
+    if alt_decision != "ALLOW":       # only a clean alternative is worth offering
+        return None
+    labels = label_meanings(plan.sql, view.sql)
+    return [
+        {"label": labels[0], "sql": plan.sql, "columns": list(ex.columns), "rows": ex.rows,
+         "decision": res.final_decision().decision, "reading": plan.interpretation},
+        {"label": labels[1], "sql": view.sql, "columns": list(alt.execution.columns), "rows": alt.execution.rows,
+         "decision": alt_decision, "reading": view.interpretation},
+    ]
+
+
+# -- policy-scoped access for routes that run or show SQL directly -----------------------------
+
+def trust_inputs_for(s, user: dict, db):
+    """The caller's TrustInputs for ``db``: the whole schema, what their role may read
+    under the org's data policy, approved joins and the row cap."""
+    from verdict.trust.engine import TrustInputs
+
+    org = org_of(user)
+    tables = {t["name"]: [c["name"] for c in t["columns"]] for t in database_tables(db)}
+    stored = s.store.get_data_policy(org, db.id)
+    policy = DataPolicy.model_validate(stored) if stored else DataPolicy()
+    return TrustInputs.from_policy(tables, policy, {org_role(user)}, [], db.engine, relationships(db))
+
+
+def visible_tables(s, user: dict, db) -> dict[str, list[str]]:
+    """The tables and columns the caller may see (schema, profile, the agents' view)."""
+    inputs = trust_inputs_for(s, user, db)
+    return inputs.permissions.visible_schema(inputs.schema)
+
+
+def run_permitted_sql(s, user: dict, db, sql: str):
+    """Run SQL a person typed (SQL console, review fixes, chosen options) under the
+    caller's data policy: read-only, permitted tables and columns, allowed
+    functions, no cross joins, the row cap. A policy refusal comes back as an
+    ExecutionResult with status "blocked" (nothing ran)."""
+    from verdict.trust.engine import evaluate_sql
+    from verdict.verifier.types import ExecutionResult
+
+    inputs = trust_inputs_for(s, user, db)
+    ev = evaluate_sql(sql, inputs, [], lambda q: run_sql(db, q))
+    if ev.execution is not None:
+        return ev.execution
+    why = "; ".join(f"{c.name}: {c.detail}" for c in ev.checks if c.status == "failed" and c.severity == "block")
+    return ExecutionResult(status="blocked", error=why or "refused by the data policy")

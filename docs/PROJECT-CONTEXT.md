@@ -24,26 +24,28 @@ The model is the team's own fine-tuned **Qwen2.5-Coder-1.5B**, served by Ollama 
 
 ## 2. One question, end to end
 
-1. `POST /api/ask` (logged in, enough credits) picks the database and model.
-2. `engine/schema.py` describes the tables. `engine/knowledge.py` adds matching meanings and up to 3 similar approved examples (TF-IDF) to the prompt.
-3. `engine/generate.py` + `engine/llm.py` ask the model for 8 replies (`VERDICT_ATTEMPTS` changes the number).
-4. `engine/group.py` runs every SQL through `verifier/pool.py` (own process, read-only, authorizer, 5 s limit) and groups equal results.
-5. `engine/trust.py` gives the agreement level; `engine/ambiguity.py` spots two meanings; `knowledge.find_conflict` compares with approved answers; an optional second model votes. `final_verdict` makes Trusted / Review / Reject.
-6. `engine/checks.py` builds the receipt. Only checks that really ran can pass (`info` and `off` exist for the rest). `engine/lineage.py` reads tables, filters and period from the SQL.
-7. `api/present.py` makes the JSON; the ask is saved and charged in one transaction; non-Trusted answers go to the review queue.
+1. `POST /api/ask` (logged in, enough credits) picks the database and model (`api/trustflow.py` runs the rest).
+2. `agents/context.py` builds the context: the tables the data policy allows, approved semantic contracts, and the database's approved knowledge as delimited passages.
+3. `agents/pipeline.py` runs Agent 1 (analyst) and Agent 2 (challenger) side by side; the challenger records its own reading before it sees the analyst's.
+4. `trust/` checks the analyst's SQL: `policy.py` (read-only, tables and columns, joins, limits), `semantic.py` (contract formulas and required filters), then `execute.py` runs it read-only with a time limit and row cap, and `invariants.py` checks the result. `knowledge.find_conflict` compares with approved answers.
+5. Agent 3 (verifier) checks the explanation against the SQL and the returned rows. `engine/trust.py` turns every check into ALLOW / REVIEW / BLOCK (no voting); `trust/receipts.py` stores an immutable receipt. If the challenger read the question differently and its query also passes, `engine/ambiguity.py` labels both readings as options.
+6. `engine/lineage.py` reads tables, filters and period from the SQL for the evidence view.
+7. `api/present.py` makes the JSON; the ask is saved and charged in one transaction; REVIEW answers go to the review queue.
+
+The earlier engine (8 attempts, grouping and agreement levels) is kept in `verdict/eval/legacy/` only for the trust-run and v1 evaluations.
 
 Code map: `verdict/verifier` (safe execution, the most tested part), `verdict/engine` (the pipeline), `verdict/api` (FastAPI server), `verdict/store` (the app's own SQLite, `data/app.db`), `verdict/train` (SFT and GRPO), `verdict/eval` (calibration), `verdict/data` and `verdict/audit` (BIRD loaders and audit), `frontend/` (React + Vite + Tailwind).
 
 ## 3. Who owns what
 
-The project has five parts, each with its own folders. Stay in your own folders; if something elsewhere must change, ask the owner of that part. Every part adds a line to `LOG.md` when it finishes something.
+The project has five parts, each with its own folders. Stay in your own folders; if something elsewhere must change, ask the owner of that part.
 
 | Part | Owns |
 |---|---|
 | Frontend | `frontend/` |
-| Backend | `verdict/api/`, `verdict/store/`, `verdict/engine/` (not `thresholds.json`), `docs/API.md`, `docs/DEPLOYMENT.md`, `pyproject.toml`, `.gitignore`, `.github/` |
+| Backend | `verdict/api/`, `verdict/store/`, `verdict/engine/`, `docs/API.md`, `docs/DEPLOYMENT.md`, `pyproject.toml`, `.gitignore`, `.github/` |
 | Training | `verdict/train/`, `scripts/train_*`, `scripts/evaluate.py`, `scripts/pass_rate.py`, `scripts/export_model.py`, model files, training docs |
-| Evaluation | `verdict/eval/`, `results/`, `verdict/engine/thresholds.json` |
+| Evaluation | `verdict/eval/` (incl. `verdict/eval/legacy/thresholds.json`), `results/` |
 | Data and demo | `datasets/olist/`, demo questions, demo script and slides |
 
 The user decides. Ask before committing or pushing. No emojis or decorative symbols in code, logs or commit messages. Explanations to the user: plain, short Hinglish.
@@ -58,7 +60,7 @@ The user decides. Ask before committing or pushing. No emojis or decorative symb
 
 **Frontend:** Ask page with the receipt, review queue and detail, history, saved, knowledge, Model Arena, login and account pages, provider (Admin) page. Runs on a browser mock until built with `VITE_USE_MOCK=false`.
 
-**Training:** see `docs/TRAINING_STATUS_FOR_BOOK.md` and `docs/TRAINING_RUNBOOK.md`.
+**Training:** the training guides (status, runbook, protocol) were removed from the repo; they are in git history.
 
 ## 5. Real numbers so far
 
@@ -107,9 +109,6 @@ Settings come from environment variables or `.env` (never committed): model addr
 |---|---|
 | Every route and JSON shape | `docs/API.md` |
 | Settings and the three setups (building, laptop offline, public link) | `docs/DEPLOYMENT.md` |
-| The full product plan, screens and flows | `docs/VERDICT-FINAL-PLAN.md` (written 18-19 Nov; the accounts and credits model came later) |
-| Training: how, status, numbers | `docs/TRAINING_RUNBOOK.md`, `docs/TRAINING_PROTOCOL.md`, `docs/TRAINING_STATUS_FOR_BOOK.md` |
 | Honest critique and judge questions | `docs/BRUTAL-REVIEW-22NOV.md` |
 | How the verifier works | `verdict/verifier/README.md` |
-| What happened, day by day | `LOG.md` |
 | The study book | `docs/VERDICT-BOOK.html` |

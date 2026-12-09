@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import HTTPException, Request
 
 from verdict.api.state import AppState, Database
-from verdict.engine.group import QUERY_TIMEOUT_S
+from verdict.verifier.execute import QUERY_TIMEOUT_S
 from verdict.verifier.pool import execute_isolated
 from verdict.verifier.types import ExecutionResult
 

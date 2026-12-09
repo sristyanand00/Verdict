@@ -6,12 +6,13 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-
-from tests.test_api import as_admin, ask, block, env, login_as, signup  # noqa: F401  (env is a fixture)
 from verdict.api import limits
 from verdict.api.state import DEFAULT_UPLOAD_TTL_HOURS, AppState
 from verdict.engine import ingest as ing
 from verdict.engine.ingest import IngestError, ingest, ingest_isolated
+from verdict.store.scope import SYSTEM, use_scope
+
+from tests.test_api import as_admin, ask, block
 
 CSV = ("Sales.csv", b"City,Amount\nPune,10\nDelhi,5\n", "text/csv")
 
@@ -178,10 +179,12 @@ def test_delete_removes_asks_review_knowledge_and_cache(env, uploads):
     client.post("/api/saved", json={"ask_id": r["ask_id"], "name": "Total"})
 
     def count(table, col, value):
-        return state.store._one(f"SELECT COUNT(*) AS n FROM {table} WHERE {col} = ?", (value,))["n"]
+        with use_scope(SYSTEM):  # direct store access: act as an internal caller (RLS on PostgreSQL)
+            return state.store._one(f"SELECT COUNT(*) AS n FROM {table} WHERE {col} = ?", (value,))["n"]
 
     assert count("asks", "database_id", up) >= 1 and count("meanings", "database_id", up) == 1
-    path = Path(state.store.get_database(up)["path"])
+    with use_scope(SYSTEM):
+        path = Path(state.store.get_database(up)["path"])
     assert path.is_file()
 
     assert client.delete(f"/api/databases/{up}").json() == {"ok": True, "id": up}
@@ -191,6 +194,7 @@ def test_delete_removes_asks_review_knowledge_and_cache(env, uploads):
     assert count("ask_events", "ask_id", r["ask_id"]) == 0
     assert count("saved", "ask_id", r["ask_id"]) == 0
     # The credit record stays, without the question text.
-    rows = state.store._all("SELECT question FROM credit_ledger WHERE ask_id = ?", (r["ask_id"],))
-    assert all(row["question"] is None for row in rows)
-    assert state.store.get_database(up) is None and not path.exists()
+    with use_scope(SYSTEM):
+        rows = state.store._all("SELECT question FROM credit_ledger WHERE ask_id = ?", (r["ask_id"],))
+        assert all(row["question"] is None for row in rows)
+        assert state.store.get_database(up) is None and not path.exists()

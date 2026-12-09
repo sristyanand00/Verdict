@@ -6,7 +6,6 @@ import base64
 import math
 import re
 
-from verdict.engine.ask import Answer
 from verdict.engine.lineage import lineage
 from verdict.verifier.types import ExecutionResult
 
@@ -142,7 +141,7 @@ def answer_text(columns, rows) -> str | None:
     if len(rows) == 1 and len(columns) == 1:
         return format_value(rows[0][0])
     if len(rows) == 1:
-        return ", ".join(f"{c}: {format_value(v)}" for c, v in zip(columns, rows[0]))
+        return ", ".join(f"{c}: {format_value(v)}" for c, v in zip(columns, rows[0], strict=False))
     return f"{len(rows):,} rows"
 
 
@@ -158,178 +157,121 @@ def result_json(r: ExecutionResult) -> dict:
     }
 
 
-def suggest_followups(a: Answer, profile=None) -> list[str]:
-    """Generate up to 3 deterministic schema-grounded follow-up questions."""
-    if a.verdict == "reject" or profile is None or not getattr(profile, "tables", None):
-        return []
+# -- answers from the trust engine (/api/ask) ------------------------------------------------
 
-    lin = lineage(a.sql) if a.sql else None
-    used_cols = {str(c).lower().split(".")[-1] for c in (lin.get("columns", []) if lin else [])}
-    used_cols |= {str(c).lower() for c in (a.columns or ())}
-    used_tables = [str(t).lower() for t in (lin.get("tables", []) if lin else [])]
-
-    all_tables = list(profile.tables)
-    target_tables = [t for t in all_tables if t.name.lower() in used_tables] or all_tables[:2]
-
-    suggestions: list[str] = []
-
-    def _is_id(name: str) -> bool:
-        low = name.lower()
-        return low == "id" or low.endswith("_id")
-
-    def _is_date_col(col) -> bool:
-        if _DATE_TOKEN_RE.search(col.name):
-            return True
-        return isinstance(col.min_value, str) and bool(_ISO_DATE_RE.match(col.min_value))
-
-    def _is_numeric_col(col) -> bool:
-        t = (col.col_type or "").upper()
-        return any(k in t for k in ("INT", "REAL", "FLOA", "DOUB", "NUM", "DEC"))
-
-    # 1. Unused low-cardinality categorical breakdown
-    for tbl in target_tables:
-        for col in tbl.columns:
-            if _is_id(col.name) or _is_date_col(col) or col.name.lower() in used_cols:
-                continue
-            if 2 <= col.distinct_count <= 25 and not _is_numeric_col(col):
-                suggestions.append(f"Break this down by {col.name}")
-                break
-        if suggestions:
-            break
-
-    # 2. Trend over detected unused date column
-    for tbl in target_tables:
-        for col in tbl.columns:
-            if col.name.lower() in used_cols:
-                continue
-            if _is_date_col(col):
-                suggestions.append(f"Plot monthly trend over {col.name}")
-                break
-        if len(suggestions) >= 2:
-            break
-
-    # 3. Root-cause investigation or cross-table comparison
-    if getattr(a, "analysis_mode", "direct") != "investigation":
-        metric = None
-        for tbl in target_tables:
-            for col in tbl.columns:
-                if _is_numeric_col(col) and not _is_id(col.name):
-                    metric = col.name
-                    break
-            if metric:
-                break
-        suggestions.append(f"Why did {metric or (target_tables[0].name if target_tables else 'this metric')} change over time?")
-    elif len(all_tables) > 1:
-        other = next((t.name for t in all_tables if t.name.lower() not in used_tables), all_tables[0].name)
-        suggestions.append(f"Compare segments across {other}")
-
-    seen: set[str] = set()
-    out: list[str] = []
-    for item in suggestions:
-        k = item.lower()
-        if k not in seen:
-            seen.add(k)
-            out.append(item)
-        if len(out) == 3:
-            break
-    return out
+#: The product's levels, as the frontend has always shown them.
+LEVEL_OF_DECISION = {"ALLOW": "trusted", "REVIEW": "review", "BLOCK": "reject"}
+_CHECK_STATUS = {"passed": "pass", "failed": "fail", "skipped": "off"}
+CHECK_LABELS = {
+    "read_only_sql": "Read-only query", "allowed_functions": "Allowed functions",
+    "authorized_tables": "Permitted tables", "authorized_columns": "Permitted columns",
+    "joins": "Approved joins", "query_bounds": "Row limit", "tautologies": "No always-true conditions",
+    "contract_expression": "Approved metric formula", "contract_filters": "Required filters",
+    "contract_dimensions": "Approved breakdowns", "execution_ok": "Query ran",
+    "non_empty_result": "Has rows", "complete_result": "Complete result", "analyst_plan": "Analyst plan",
+    "reads_data": "Reads the data", "zero_result": "Not a suspicious zero",
+    "approved_metrics": "Approved metrics", "challenger_view": "Independent reading",
+    "challenger_review": "Challenger agrees", "verifier_supported": "Verifier supports it",
+    "numbers_grounded": "Numbers in the data", "verifier_consistent": "Verifier consistent",
+    "known_numbers": "Matches approved answers", "concept_in_schema": "Asked about data that exists",
+}
 
 
-def ask_response(
-    a: Answer, *, ask_id: str, database_id: str, model_id: str, model_label: str,
-    latency_ms: int, created_at: str, tested_trust: dict | None,
-    thread_id: str | None = None, parent_ask_id: str | None = None,
+def check_json(c) -> dict:
+    """A trust check in the shape the frontend lists checks (key, name, status pass/fail/off, detail)."""
+    label = CHECK_LABELS.get(c.name) or c.name.replace("invariant:", "Invariant: ").replace("_", " ")
+    return {"key": c.name, "name": label, "status": _CHECK_STATUS[c.status], "detail": c.detail,
+            "category": c.category, "severity": c.severity if c.status == "failed" else None}
+
+
+def trust_ask_response(
+    run, *, ask_id: str, question: str, database_id: str, model_id: str, model_label: str,
+    latency_ms: int, created_at: str, thread_id: str | None, parent_ask_id: str | None,
+    tested_trust: dict | None = None, options: list[dict] | None = None,
 ) -> dict:
-    g = a.grouping
-    group_of = {i: gi for gi, grp in enumerate(g.groups) for i in grp.members}
-
-    attempts = []
-    for i, att in enumerate(a.attempts):
-        r = g.results[i] if i < len(g.results) else None
-        attempts.append({
-            "index": i,
-            "kind": att.kind,                         # sql, cannot_answer, empty
-            "sql": att.sql or None,
-            "status": r.status if r is not None else None,
-            "error": (r.error or None) if r is not None and not r.ok else None,
-            "group": group_of.get(i),                 # index into groups, or null
-        })
-
-    not_in_data = any(r.code == "not_in_data" for r in a.reasons)
-    show_tables_avail = a.tables if (not_in_data or a.missing is not None) else None
-    show_steps = [st.to_dict(MAX_ROWS) for st in getattr(a, "steps", [])]
-
-    # Pick best dataset for auto-charting: primary answer or investigation step_1 time series.
-    chart = None
-    if a.analysis_mode == "investigation" and show_steps:
-        step1 = next((s for s in show_steps if s.get("step_id") == "step_1" and s.get("status") == "ok"), None)
-        if step1:
-            chart = infer_chart_spec(step1["columns"], step1["rows"], title=step1.get("title", ""))
-    if chart is None and a.columns and a.rows:
-        chart = infer_chart_spec(a.columns, a.rows, title=a.question)
-
-    ans_txt = a.answer_text_override if getattr(a, "answer_text_override", None) else (
-        answer_text(a.columns, a.rows) if a.sql else None
-    )
-
+    """An /api/ask answer from a trust run (verdict/api/trustflow.py). Keeps the
+    fields the frontend and the review queue read, and adds the decision, the
+    receipt and the agents' readings. A BLOCK releases no rows. With ``options``
+    (the analyst and the challenger read the question two ways) neither is shown
+    as the answer; the person chooses."""
+    res = run.result
+    d = res.decision
+    plan = res.plan
+    ex = res.execution
+    shown = d.decision != "BLOCK" and ex is not None and ex.ok and not options
+    columns = list(ex.columns) if shown else []
+    rows = ex.rows if shown else ()
+    failed_checks = [c for c in d.checks if c.status == "failed"]
+    if d.decision == "ALLOW":
+        reasons = [{"code": "checks", "text": f"All {len(d.checks)} checks passed."}]
+    else:
+        reasons = [{"code": c.name, "text": c.detail or CHECK_LABELS.get(c.name, c.name)} for c in failed_checks]
+        reasons += [{"code": n, "text": f"{CHECK_LABELS.get(n, n)}: not run"} for n in d.missing]
+        if options:
+            reasons.insert(0, {"code": "two_meanings", "text": "The analyst and the independent challenger read "
+                               "the question two ways. Choose the one you meant."})
+    summary = res.verifier.answer_summary if res.verifier and shown else None
+    clarification = plan.clarification_question if plan and plan.needs_clarification else None
+    sql = plan.sql if plan and plan.sql and d.decision != "BLOCK" and not options else None
+    used = [r.contract.metric_id for r in run.ctx.contracts if plan and r.contract.metric_id in plan.metric_ids]
     return {
         "ask_id": ask_id,
-        "thread_id": thread_id or getattr(a, "thread_id", None) or ask_id,
-        "parent_ask_id": parent_ask_id if parent_ask_id is not None else getattr(a, "parent_ask_id", None),
-        "question": a.question,
+        "thread_id": thread_id or ask_id,
+        "parent_ask_id": parent_ask_id,
+        "question": question,
         "database_id": database_id,
-        "analysis_mode": getattr(a, "analysis_mode", "direct"),
-        "level": a.verdict,
-        "reasons": [{"code": r.code, "text": r.text} for r in a.reasons],
-        "answer_text": ans_txt,
-        "columns": list(a.columns),
-        "rows": json_rows(a.rows),
-        "row_count": len(a.rows),
-        "sql": a.sql or None,
-        "groups": [
-            {
-                "size": grp.size,
-                "sql": grp.sqls[0],
-                "columns": list(grp.result.columns),
-                "preview": json_rows(grp.result.rows, PREVIEW_ROWS),
-                "row_count": len(grp.result.rows),
-                "empty": grp.is_empty_answer,
-            }
-            for grp in g.groups
+        "analysis_mode": "direct",
+        "decision": d.decision,
+        "level": LEVEL_OF_DECISION[d.decision],
+        "reasons": reasons,
+        "answer_text": answer_text(columns, rows) if shown else None,
+        "summary": summary,
+        "interpretation": plan.interpretation if plan else None,
+        "metric_ids": list(plan.metric_ids) if plan else [],
+        "assumptions": list(plan.assumptions) if plan else [],
+        "clarification_question": clarification,
+        "columns": columns,
+        "rows": json_rows(rows),
+        "row_count": len(rows),
+        "sql": sql,
+        "checks": [check_json(c) for c in d.checks],
+        "receipt_id": run.receipt["id"],
+        "approval_status": run.receipt["approval_status"],
+        "trust": {
+            "decision": d.decision,
+            "rules_version": d.rules_version,
+            "missing": list(d.missing),
+            "challenger_view": res.challenger_view.model_dump() if res.challenger_view else None,
+            "challenger_review": res.challenger_review.model_dump() if res.challenger_review else None,
+            "verifier": res.verifier.model_dump() if res.verifier else None,
+            "calls": [{k: getattr(c, k) for k in ("agent", "provider", "prompt_version", "ok", "error")}
+                      for c in res.calls],
+            "dropped_contracts": list(res.dropped_contracts),
+        },
+        # Kept so older screens and saved answers still read: there are no
+        # attempts to group any more (one analyst, checked), and no options.
+        "groups": [], "attempts": [], "n_attempts": 1, "n_cannot_answer": 0,
+        "n_failed": 0 if ex is not None and ex.ok else 1,
+        "options": None if not options else [
+            {"label": o["label"], "sql": o["sql"], "columns": o["columns"], "rows": json_rows(o["rows"]),
+             "size": 1, "answer_text": answer_text(o["columns"], o["rows"]), "decision": o["decision"],
+             "reading": o["reading"]}
+            for o in options
         ],
-        "attempts": attempts,
-        "n_attempts": g.n_attempts,
-        "n_cannot_answer": g.n_cannot_answer,
-        "n_failed": g.n_failed,
-        "checks": [c.to_dict() for c in a.checks],
-        "options": None if a.options is None else [
-            {
-                "label": o.label, "sql": o.sql, "columns": list(o.columns),
-                "rows": json_rows(o.rows), "size": o.size,
-                "answer_text": answer_text(o.columns, o.rows),
-            }
-            for o in a.options
-        ],
-        "missing": a.missing,
-        "tables_available": show_tables_avail,
-        "knowledge_used": a.knowledge_used,
-        "lineage": lineage(a.sql) if a.sql else None,
+        "missing": None, "tables_available": None,
+        "knowledge_used": used + [p.text.split(":")[0] for p in run.ctx.passages if p.document_id == "meaning"],
+        "lineage": lineage(sql) if sql else None,
         "tested_trust": tested_trust,
-        "agreement_level": a.level,
+        "agreement_level": None,
         "model": model_id,
         "model_label": model_label,
         "latency_ms": latency_ms,
         "created_at": created_at,
-        "review_id": None,
-        "review_status": None,
-        "chosen_option": None,
-        "flagged": False,
-        "flag_note": None,
-        "repair_attempts": getattr(a, "repair_attempts", 0),
-        "repair_notes": list(getattr(a, "repair_notes", [])),
-        "sanity": a.sanity.to_dict() if getattr(a, "sanity", None) is not None else None,
-        "steps": show_steps,
-        "chart": chart,
-        "narrative": a.narrative.to_dict() if getattr(a, "narrative", None) is not None else None,
-        "suggested_followups": suggest_followups(a, getattr(a, "profile", None)),
+        "review_id": None, "review_status": None, "chosen_option": None,
+        "flagged": False, "flag_note": None,
+        "repair_attempts": 0, "repair_notes": [], "sanity": None, "steps": [],
+        "chart": infer_chart_spec(columns, json_rows(rows), title=question) if shown and rows else None,
+        "narrative": {"summary": summary, "bullets": list(plan.assumptions) if plan else [], "citations": []}
+        if summary else None,
+        "suggested_followups": [],
     }

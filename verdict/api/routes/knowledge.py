@@ -5,7 +5,6 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from verdict.api.auth import admin_user, current_user
-
 from verdict.api.deps import get_database, require_knowledge_write, run_sql, state
 from verdict.api.present import json_rows, result_json
 from verdict.api.schemas import NewMeaningRequest
@@ -63,9 +62,11 @@ def recheck(item_id: str, request: Request, user: dict = Depends(current_user)) 
     """Run a known number's SQL again and say whether the answer changed."""
     s = state(request)
     k = s.store.get_known_number(item_id)
-    if k is None:
+    # One answer for "no such id" and "not yours", so ids cannot be probed.
+    db = s.database(k["database_id"], user) if k is not None else None
+    if k is None or db is None:
         raise HTTPException(404, f"Unknown known number: {item_id}")
-    r = run_sql(get_database(s, k["database_id"], user), k["sql"])
+    r = run_sql(get_database(s, db.id, user), k["sql"])
     unchanged = r.ok and same_answer(r, k["columns"], k["value"], k["sql"])
     s.store.mark_known_checked(item_id, unchanged)
     return {

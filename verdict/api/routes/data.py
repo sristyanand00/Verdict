@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import tempfile
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 
-from verdict.api.auth import current_user, is_admin
-
-from verdict.api.deps import get_database, run_sql, state
+from verdict.api.auth import current_user, is_admin, require
+from verdict.api.deps import get_database, state
 from verdict.api.present import result_json
 from verdict.api.schemas import SqlRunRequest
 from verdict.api.state import table_counts
@@ -24,8 +26,14 @@ from verdict.engine.ingest import (
     ingest_isolated,
 )
 from verdict.engine.profiler import profile_database, profile_to_dict
+from verdict.rbac import ASK, UPLOAD
+
+log = logging.getLogger(__name__)
 
 router = APIRouter()
+
+Asker = Annotated[dict, Depends(require(ASK))]
+Uploader = Annotated[dict, Depends(require(UPLOAD))]
 
 
 def _db_json(d, user: dict | None) -> dict:
@@ -36,10 +44,8 @@ def _db_json(d, user: dict | None) -> dict:
            # real values only: the file's size on disk and the upload time (None when unknown)
            "engine": d.engine, "size_bytes": None, "created_at": d.created_at or None}
     if d.available and d.engine == "sqlite":
-        try:
+        with contextlib.suppress(OSError):
             out["size_bytes"] = Path(d.path).stat().st_size
-        except OSError:
-            pass
     if d.available:
         try:
             if d.engine != "sqlite":
@@ -49,7 +55,8 @@ def _db_json(d, user: dict | None) -> dict:
                 out["tables_count"] = len(prof.get("tables", []))
             else:
                 out["tables_count"] = len(table_counts(d.path))
-        except Exception:
+        except Exception as e:  # noqa: BLE001  (any driver or file error means: not available now)
+            log.debug("database %s unavailable: %s", d.id, type(e).__name__)
             out["available"] = False
     return out
 
@@ -59,19 +66,18 @@ def list_databases(request: Request, user: dict = Depends(current_user)) -> list
     return [_db_json(d, user) for d in state(request).databases(user)]
 
 
-@router.get("/databases/{db_id}/schema")
-def schema(db_id: str, request: Request, user: dict = Depends(current_user)) -> dict:
+def database_tables(db) -> list[dict]:
+    """``[{"name", "row_count", "columns": [{"name", "type"}]}]`` for one database."""
     import sqlite3
     from contextlib import closing
 
     from verdict.verifier.safety import read_only_uri
 
-    db = get_database(state(request), db_id, user)
     if db.engine != "sqlite":
         from verdict.connectors import get_connector
 
         prof = get_connector(db.dsn or db.path, engine=db.engine).profile()
-        tables = [
+        return [
             {
                 "name": t["name"],
                 "row_count": t.get("row_count", 0),
@@ -79,7 +85,6 @@ def schema(db_id: str, request: Request, user: dict = Depends(current_user)) -> 
             }
             for t in prof.get("tables", [])
         ]
-        return {"id": db.id, "name": db.name, "tables": tables}
     counts = table_counts(db.path)
     tables = []
     with closing(sqlite3.connect(read_only_uri(db.path), uri=True)) as con:
@@ -90,20 +95,44 @@ def schema(db_id: str, request: Request, user: dict = Depends(current_user)) -> 
                 "name": name, "row_count": n,
                 "columns": [{"name": c[1], "type": c[2] or "TEXT"} for c in cols],
             })
+    return tables
+
+
+@router.get("/databases/{db_id}/schema")
+def schema(db_id: str, request: Request, user: dict = Depends(current_user)) -> dict:
+    """The tables and columns the caller's role may read (the org's data policy)."""
+    from verdict.api.trustflow import visible_tables
+
+    s = state(request)
+    db = get_database(s, db_id, user)
+    allowed = {t.lower(): {c.lower() for c in cs} for t, cs in visible_tables(s, user, db).items()}
+    tables = [{**t, "columns": [c for c in t["columns"] if c["name"].lower() in allowed[t["name"].lower()]]}
+              for t in database_tables(db) if t["name"].lower() in allowed]
     return {"id": db.id, "name": db.name, "tables": tables}
 
 
 @router.get("/databases/{db_id}/profile")
 def profile(db_id: str, request: Request, user: dict = Depends(current_user)) -> dict:
     """Return read-only profiled column stats, distinct values, and inferred join keys."""
-    db = get_database(state(request), db_id, user)
+    from verdict.api.trustflow import visible_tables
+
+    s = state(request)
+    db = get_database(s, db_id, user)
     if db.engine != "sqlite":
         from verdict.connectors import get_connector
 
         prof = get_connector(db.dsn or db.path, engine=db.engine).profile()
         prof["database_id"] = db.id
-        return prof
-    return profile_to_dict(profile_database(db.path), database_id=db.id)
+    else:
+        prof = profile_to_dict(profile_database(db.path), database_id=db.id)
+    # Only what the caller's role may read: restricted columns and their values are left out.
+    allowed = {t.lower(): {c.lower() for c in cs} for t, cs in visible_tables(s, user, db).items()}
+    prof["tables"] = [{**t, "columns": [c for c in t.get("columns", []) if c["name"].lower() in allowed[t["name"].lower()]]}
+                      for t in prof.get("tables", []) if t["name"].lower() in allowed]
+    prof["relationships"] = [r for r in prof.get("relationships", [])
+                             if r.get("from_column", "").lower() in allowed.get(r.get("from_table", "").lower(), ())
+                             and r.get("to_column", "").lower() in allowed.get(r.get("to_table", "").lower(), ())]
+    return prof
 
 
 def _check_upload_quota(s, user: dict) -> None:
@@ -121,7 +150,7 @@ def _check_upload_quota(s, user: dict) -> None:
 
 
 @router.post("/databases/upload")
-def upload(request: Request, file: UploadFile = File(...), user: dict = Depends(current_user)) -> dict:
+def upload(request: Request, user: Uploader, file: UploadFile = File(...)) -> dict:
     s = state(request)
     if not s.uploads_enabled:
         raise HTTPException(403, "Uploads are turned off on this server. Use one of the provided databases.")
@@ -162,10 +191,13 @@ def upload(request: Request, file: UploadFile = File(...), user: dict = Depends(
 
 
 @router.post("/sql/run")
-def sql_run(body: SqlRunRequest, request: Request, user: dict = Depends(current_user)) -> dict:
+def sql_run(body: SqlRunRequest, request: Request, user: Asker) -> dict:
     """Run the analyst's SQL through the same safe verifier as every attempt."""
-    db = get_database(state(request), body.database_id, user)
-    return result_json(run_sql(db, body.sql))
+    from verdict.api.trustflow import run_permitted_sql
+
+    s = state(request)
+    db = get_database(s, body.database_id, user)
+    return result_json(run_permitted_sql(s, user, db, body.sql))
 
 
 @router.delete("/databases/{db_id}")
@@ -181,9 +213,7 @@ def delete_uploaded_database(
         raise HTTPException(403, "Only uploaded databases can be deleted.")
     if not is_admin(user) and db.owner != user["id"]:
         raise HTTPException(404, f"Unknown database: {db_id}")
-    try:
+    with contextlib.suppress(OSError):
         db.path.unlink(missing_ok=True)
-    except OSError:
-        pass
     s.store.delete_database(db.id)
     return {"ok": True, "id": db.id}

@@ -25,9 +25,17 @@ from pydantic import BaseModel, Field
 from verdict.api.auth import admin_user
 from verdict.api.deps import get_database, state
 from verdict.api.routes.ask import (
-    NO_USAGE, _run_fresh, earlier_cached, log_failure, log_success, outcome_of, prompt_key_part,
+    ENGINE,
+    NO_USAGE,
+    _run_fresh,
+    earlier_cached,
+    log_failure,
+    log_success,
+    outcome_of,
+    prompt_key_part,
 )
 from verdict.engine.knowledge import normalize
+from verdict.store.scope import current_org_id
 
 router = APIRouter()
 log = logging.getLogger("verdict.api")
@@ -47,7 +55,8 @@ class ArenaRunRequest(BaseModel):
 
 def _key(s, db_id: str, question: str, model_id: str, n: int, version: int | None = None) -> str:
     v = s.store.knowledge_version(db_id) if version is None else version
-    parts = ["arena", db_id, normalize(question), model_id, str(n), str(v)] + prompt_key_part(s, model_id)
+    parts = ["arena", ENGINE, current_org_id(), db_id, normalize(question), model_id, str(n), str(v)]
+    parts += prompt_key_part(s, model_id)
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
 
 
@@ -64,6 +73,9 @@ def _summary(m, resp: dict, cache_hit: bool) -> dict:
         "rows": (resp.get("rows") or [])[:ROWS_SHOWN],
         "n_attempts": resp["n_attempts"],
         "agree": groups[0]["size"] if groups else 0,
+        # the trust engine's decision for this model's answer (None on answers cached before it)
+        "decision": resp.get("decision"),
+        "receipt_id": resp.get("receipt_id"),
         "latency_ms": resp["latency_ms"],
         "cache_hit": cache_hit,
         "error": None,
@@ -74,7 +86,8 @@ def _not_run(m, status: str, error: str) -> dict:
     return {
         "model_id": m.id, "label": m.label, "kind": m.role, "provider": m.kind,
         "status": status, "level": None, "reasons": [], "answer_text": None, "sql": None,
-        "columns": [], "rows": [], "n_attempts": 0, "agree": 0, "latency_ms": 0,
+        "columns": [], "rows": [], "n_attempts": 0, "agree": 0, "decision": None, "receipt_id": None,
+        "latency_ms": 0,
         "cache_hit": False, "error": error,
     }
 
@@ -85,6 +98,9 @@ def arena_run(body: ArenaRunRequest, request: Request, user: dict = Depends(admi
     if not body.question.strip():
         raise HTTPException(400, "The question is empty.")
     db = get_database(s, body.database_id, user)
+    # The provider sees every org's uploads, but compares models only on its own org's data.
+    if db.source == "upload" and db.org_id != user.get("org_id"):
+        raise HTTPException(404, f"Unknown database: {db.id}")
 
     models = []
     for mid in dict.fromkeys(body.models):   # keep order, drop repeats
@@ -112,7 +128,7 @@ def arena_run(body: ArenaRunRequest, request: Request, user: dict = Depends(admi
             # no repair, so every robot gets exactly the same chance.
             resp = _run_fresh(
                 s, db, m, None, body.question, start, n=n,
-                mode="direct", auto_repair=False,
+                mode="direct", auto_repair=False, user=user,
             )
         except HTTPException as e:
             log_failure(s, "arena", user, db.id, m.id, e, start)
@@ -120,7 +136,7 @@ def arena_run(body: ArenaRunRequest, request: Request, user: dict = Depends(admi
             # knowledge change, if one is saved.
             old = None
             if s.cache_enabled and not body.fresh and outcome_of(e) in ("model_down", "timeout"):
-                old = earlier_cached(s, db.id, lambda v: _key(s, db.id, body.question, m.id, n, v))
+                old = earlier_cached(s, db.id, lambda v, mid=m.id, n=n: _key(s, db.id, body.question, mid, n, v))
             if old is not None:
                 results.append(_summary(m, old["response"], True))
                 continue
@@ -128,7 +144,7 @@ def arena_run(body: ArenaRunRequest, request: Request, user: dict = Depends(admi
             results.append(_not_run(m, "error", str(e.detail)))
             continue
         if s.cache_enabled and not body.fresh:
-            s.store.cache_put(key, db.id, body.question, resp)
+            s.store.cache_put(key, db.id, body.question, resp, org_id=current_org_id() or None)
         results.append(_summary(m, resp, False))
         log_success(s, "arena", user, db.id, m.id, resp)
 

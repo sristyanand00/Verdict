@@ -5,9 +5,9 @@ import threading
 import time
 
 from fastapi.testclient import TestClient
-
-from tests.test_api import ask, block, env, login_as, signup  # noqa: F401  (env is a fixture)
 from verdict.store.db import Store
+
+from tests.test_api import ask, block, login_as, signup
 
 ADMIN = {"email": "admin@test.local", "password": "admin-password-1"}
 
@@ -73,7 +73,7 @@ def test_routes_need_login_except_health(env):
 
 
 def test_me_shape_and_starting_credits(env):
-    client, _, state = env
+    client, _, _state = env
     me = client.get("/api/me").json()
     assert me["credits"] == {"balance": 1000, "used_total": 0, "used_this_month": 0}
     assert me["prices"] == {"ask": 1, "arena_outside_model": 1}
@@ -97,9 +97,11 @@ def test_ask_charges_one_credit(env):
 
 def test_review_and_reject_are_charged(env):
     client, w, _ = env
-    w.replies = [block("SELECT 1"), block("SELECT 2"), block("SELECT 3"), block("SELECT 4")]
-    assert ask(client, "anything?")["level"] == "reject"
-    assert client.get("/api/me").json()["credits"]["balance"] == 999
+    w.replies = [block("SELECT COUNT(*) FROM students"), block("SELECT COUNT(*) FROM marks")]
+    assert ask(client, "anything?")["level"] == "review"          # the challenger disagrees
+    w.replies = [block("SELECT COUNT(*) FROM nowhere")]
+    assert ask(client, "anything else?")["level"] == "reject"     # an unknown table is blocked
+    assert client.get("/api/me").json()["credits"]["balance"] == 998
 
 
 def test_no_credits_is_402_and_runs_nothing(env):
@@ -170,7 +172,7 @@ def test_admin_adds_and_takes_back_credits(env):
     rows = {r["id"]: r for r in admin.get("/api/admin/users").json()}
     assert rows[uid]["balance"] == 1000 and rows[uid]["role"] == "analyst"
     assert set(rows[uid]) == {"id", "name", "email", "role", "active", "created_at", "balance",
-                              "used_total", "asks_count", "last_active_at"}
+                              "used_total", "asks_count", "last_active_at", "org_id", "org_role", "service"}
     assert rows[uid]["last_active_at"] is None
 
     r = admin.post(f"/api/admin/users/{uid}/credits", json={"amount": 5, "note": "bonus"})
@@ -302,7 +304,7 @@ def test_old_app_db_gets_new_columns(tmp_path):
 
 
 def test_login_is_rate_limited(env):
-    client, _, state = env
+    _client, _, state = env
     from verdict.api.main import create_app
 
     state.auth_rate_per_minute = 3

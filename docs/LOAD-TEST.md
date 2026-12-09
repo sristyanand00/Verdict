@@ -45,8 +45,8 @@ time limits were hit.
 ## Options for more users
 
 1. A GPU server: the model part of each answer (most of the time) becomes many times faster.
-2. Fewer attempts per question (`VERDICT_ATTEMPTS=4`): about half the model time, with weaker
-   agreement evidence. The receipt shows the number of attempts, so this stays visible.
+2. Fewer Arena attempts (`VERDICT_ATTEMPTS=4`): about half the model time for Arena runs.
+   `/api/ask` is not affected: it runs the three agents once per question.
 3. A bigger CPU plan (8 vCPU): helps less than a GPU, because the model already uses the cores
    it has.
 4. Answer the expected questions ahead of time (`scripts/warm_cache.py`), so they come from the cache.

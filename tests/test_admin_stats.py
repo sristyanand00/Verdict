@@ -3,7 +3,7 @@
 from verdict.api.routes.admin_stats import _p95, summarize
 from verdict.engine.llm import OpenAICompatWriter
 
-from tests.test_api import as_admin, ask, block, env  # noqa: F401  (env is a fixture)
+from tests.test_api import as_admin, ask, block
 
 
 def test_stats_are_for_the_provider_only(env):
