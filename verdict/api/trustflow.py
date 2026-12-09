@@ -16,10 +16,16 @@ from dataclasses import dataclass
 
 from fastapi import HTTPException
 
+from verdict.agents.budget import Budget
 from verdict.agents.context import AgentContext, build_context
 from verdict.agents.pipeline import PipelineResult, Providers, run_pipeline
-from verdict.agents.provider import WriterProvider
-from verdict.agents.roster import Roster, independence_check, resolve_roster
+from verdict.agents.roster import (
+    AgentDecoding,
+    Roster,
+    agent_provider,
+    independence_check,
+    resolve_roster,
+)
 from verdict.agents.schemas import AnalystPlan
 from verdict.api.audit_log import audit
 from verdict.api.deps import run_sql
@@ -146,14 +152,24 @@ def roster_for(s, user: dict | None, model, second=None) -> Roster:
 
 
 def providers_for(s, roster: Roster, wrap=None) -> Providers:
-    """One writer per role, from the roster (no state shared between agents).
-    ``wrap``: applied to each writer (usage metering)."""
+    """One provider per role, from the roster (no state shared between agents).
 
-    def make(m) -> WriterProvider:
-        w = s.writer_factory(m)
-        return WriterProvider(wrap(w) if wrap else w, name=m.id)
+    An OpenAI-compatible model gets the agents' own ``ChatProvider`` (no system
+    prompt, temperature 0, the role's token limit, JSON mode); other kinds keep
+    their writer. A server whose ``writer_factory`` was replaced (tests, offline
+    demos) keeps the writer path for every model, so injected writers still answer.
+    ``wrap``: applied to each writer or ChatProvider (usage metering)."""
+    from verdict.api.state import make_writer
 
-    return Providers(make(roster.analyst), make(roster.challenger), make(roster.verifier))
+    use_chat = s.writer_factory is make_writer
+    decoding = getattr(s, "agent_decoding", None) or AgentDecoding()
+
+    def make(m, role):
+        return agent_provider(m, role, decoding=decoding, writer_factory=s.writer_factory,
+                              use_chat=use_chat, wrap=wrap)
+
+    return Providers(make(roster.analyst, "analyst"), make(roster.challenger, "challenger"),
+                     make(roster.verifier, "verifier"))
 
 
 def write_receipt(s, user: dict, run_ctx: AgentContext, result: PipelineResult, contract_rows: list[dict],
@@ -176,13 +192,18 @@ def run_trust(
     s, user: dict, db, question: str, model, *, second=None, candidate: AnalystPlan | None = None,
     use_agents: bool = True, ask_id: str | None = None, extra: dict | None = None,
     agent_timeout_s: float | None = None, conversation: str | None = None, wrap=None,
+    budget: Budget | None = None,
 ) -> TrustRun:
     """The whole run; call from a worker thread (it starts its own event loop).
-    ``conversation``: earlier turns of the thread, given to the agents as data."""
+    ``conversation``: earlier turns of the thread, given to the agents as data.
+    ``budget``: the time per pipeline stage (verdict/agents/budget.py); without it,
+    each agent call gets ``agent_timeout_s`` (or the pipeline's default)."""
     ctx, rows = build_trust_context(s, user, db, question, conversation)
     roster = roster_for(s, user, model, second) if use_agents else None
     providers = providers_for(s, roster, wrap) if roster is not None else None
-    kwargs = {} if agent_timeout_s is None else {"agent_timeout_s": agent_timeout_s}
+    kwargs: dict = {} if agent_timeout_s is None else {"agent_timeout_s": agent_timeout_s}
+    if budget is not None:
+        kwargs["budget"] = budget
     kn = s.store.knowledge(db.id)
     result = asyncio.run(run_pipeline(ctx, providers, lambda sql: run_sql(db, sql),
                                       candidate=candidate, use_agents=use_agents,

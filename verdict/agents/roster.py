@@ -21,16 +21,22 @@ A configuration that breaks the policy (a vendor the org does not allow, an
 unknown or Arena-only model, result rows to a non-private verifier when the
 policy forbids it) raises ``RosterError``: the run is refused rather than
 quietly downgraded to a less secure setup.
+
+``agent_provider`` builds each role's line to its model: a ``ChatProvider``
+for an OpenAI-compatible model (no system prompt, temperature 0, the role's
+token limit from ``AgentDecoding``, JSON mode), the existing writer otherwise.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import os
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
-from typing import Literal
+from dataclasses import dataclass, field
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
+from verdict.agents.provider import ChatProvider, Provider, WriterProvider
 from verdict.engine.trust import Check, failed, passed, skipped
 
 Role = Literal["analyst", "challenger", "verifier"]
@@ -155,3 +161,69 @@ def parse_vendors(raw: str | Iterable[str] | None) -> frozenset[str] | None:
     items = raw.split(",") if isinstance(raw, str) else list(raw)
     out = frozenset(v.strip().lower() for v in items if v and v.strip())
     return out or None
+
+
+# -- each role's line to its model ----------------------------------------------------------
+
+#: Reply length per role, in tokens: the analyst writes a plan with SQL, the others shorter reports.
+DEFAULT_MAX_TOKENS: dict[str, int] = {"analyst": 1500, "challenger": 800, "verifier": 800}
+
+
+@dataclass(frozen=True)
+class AgentDecoding:
+    """Decoding for the agents' own model calls (``ChatProvider``). The challenger's
+    limit covers both of its steps (view and review)."""
+
+    max_tokens: Mapping[str, int] = field(default_factory=lambda: dict(DEFAULT_MAX_TOKENS))
+    temperature: float = 0.0
+
+    def __post_init__(self) -> None:
+        for role in ROLES:
+            if int(self.max_tokens.get(role, 0)) <= 0:
+                raise ValueError(f"the {role} max_tokens must be above 0")
+        if not 0.0 <= self.temperature <= 2.0:
+            raise ValueError(f"VERDICT_AGENT_TEMPERATURE must be between 0 and 2, not {self.temperature}")
+
+    @classmethod
+    def from_env(cls, env: Callable[[str, str], str]) -> AgentDecoding:
+        """VERDICT_AGENT_MAX_TOKENS_ANALYST / _CHALLENGER / _VERIFIER and VERDICT_AGENT_TEMPERATURE."""
+        tokens: dict[str, int] = {}
+        for role in ROLES:
+            key = f"VERDICT_AGENT_MAX_TOKENS_{role.upper()}"
+            raw = str(env(key, str(DEFAULT_MAX_TOKENS[role]))).strip()
+            try:
+                tokens[role] = int(raw)
+            except ValueError:
+                raise ValueError(f"{key} must be a whole number, not {raw!r}") from None
+        raw_t = str(env("VERDICT_AGENT_TEMPERATURE", "0")).strip()
+        try:
+            temperature = float(raw_t)
+        except ValueError:
+            raise ValueError(f"VERDICT_AGENT_TEMPERATURE must be a number, not {raw_t!r}") from None
+        return cls(tokens, temperature)
+
+
+def agent_provider(
+    m: Any, role: Role, *, decoding: AgentDecoding, writer_factory: Callable[[Any], Any], use_chat: bool = True,
+    wrap: Callable[[Any], Any] | None = None,
+) -> Provider:
+    """The provider for ``role`` on model ``m``.
+
+    An OpenAI-compatible model (kind "openai") gets a ``ChatProvider`` with the
+    role's settings, when ``use_chat``; every other kind (gemini, fixed) keeps
+    the ``WriterProvider`` path. ``use_chat=False`` keeps the writer path for
+    every model (a server whose writer factory was replaced, e.g. by tests).
+    ``wrap`` (usage metering) is applied to the writer or the ChatProvider.
+    """
+    if use_chat and getattr(m, "kind", "") == "openai":
+        key_env = getattr(m, "api_key_env", "") or ""
+        chat = ChatProvider(
+            getattr(m, "base_url", ""), getattr(m, "model", ""),
+            api_key=os.environ.get(key_env) if key_env else None,
+            json_mode=getattr(m, "json_mode", "object") or "object",
+            max_tokens=int(decoding.max_tokens[role]), temperature=decoding.temperature,
+            name=getattr(m, "id", "chat"),
+        )
+        return wrap(chat) if wrap else chat
+    w = writer_factory(m)
+    return WriterProvider(wrap(w) if wrap else w, name=getattr(m, "id", "writer"))

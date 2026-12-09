@@ -262,9 +262,10 @@ class _Counting:
         self.provider, self.name, self.prompt_tokens, self.completion_tokens = provider, provider.name, 0, 0
         self._lock = threading.Lock()
 
-    def complete(self, prompt: str, *, deadline=None, cancel_event=None) -> str:
-        text = self.provider.complete(prompt, deadline=deadline, cancel_event=cancel_event)
-        usage = getattr(getattr(self.provider, "writer", None), "last_usage", None) or {}
+    def complete(self, prompt: str, *, deadline=None, cancel_event=None, schema=None) -> str:
+        text = self.provider.complete(prompt, deadline=deadline, cancel_event=cancel_event, schema=schema)
+        # a writer's tokens (WriterProvider), or the provider's own (ChatProvider)
+        usage = getattr(getattr(self.provider, "writer", self.provider), "last_usage", None) or {}
         with self._lock:
             self.prompt_tokens += int(usage.get("prompt_tokens", 0))
             self.completion_tokens += int(usage.get("completion_tokens", 0))
