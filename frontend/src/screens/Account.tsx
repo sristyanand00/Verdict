@@ -1,26 +1,36 @@
 // The analyst's own account: credits left, what they were used on, and what each action costs.
 
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Ledger } from '../components/Ledger'
+import { describeError } from '../lib/errors'
 import { formatDate } from '../lib/format'
 import { api } from '../lib/api'
+import { isPlatformAdmin, isServiceAccount, ORG_ROLE_LABELS } from '../lib/rbac'
 import { useSession } from '../lib/useSession'
 import type { LedgerEntry } from '../lib/types'
 
 const plural = (n: number) => (n === 1 ? 'credit' : 'credits')
 
 export default function Account() {
-  const { me, logout } = useSession()
+  const { me, org, logout } = useSession()
   const [rows, setRows] = useState<LedgerEntry[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const balance = me?.credits.balance
 
   useEffect(() => {
-    api.myUsage().then(setRows).catch((e) => setError(e instanceof Error ? e.message : 'Could not load your usage'))
+    api.myUsage().then(setRows).catch((e) => setError(describeError(e, 'Could not load your usage').text))
   }, [balance])
 
   if (!me) return null
   const { user, credits, prices } = me
+  const roleLabel = isServiceAccount(me)
+    ? 'Service account'
+    : org
+      ? ORG_ROLE_LABELS[org.role].label
+      : isPlatformAdmin(me)
+        ? 'Platform admin'
+        : 'Analyst'
 
   return (
     <div className="max-w-[56rem]">
@@ -28,12 +38,20 @@ export default function Account() {
         <div>
           <h1 className="text-2xl font-semibold">{user.name}</h1>
           <p className="mt-1 text-sm text-muted">
-            {user.email} · {user.role === 'admin' ? 'Provider' : 'Analyst'} · member since {formatDate(user.created_at)}
+            {user.email} · {roleLabel}
+            {org ? ` at ${org.org.name}` : ''} · member since {formatDate(user.created_at)}
           </p>
         </div>
-        <button onClick={() => void logout()} className="rounded-md border border-line px-3 py-1.5 text-sm text-muted hover:text-ink">
-          Log out
-        </button>
+        <div className="flex items-center gap-2">
+          {org && (
+            <Link to="/organization" className="rounded-md border border-line px-3 py-1.5 text-sm text-ink hover:border-brand">
+              Organization
+            </Link>
+          )}
+          <button onClick={() => void logout()} className="rounded-md border border-line px-3 py-1.5 text-sm text-muted hover:text-ink">
+            Log out
+          </button>
+        </div>
       </div>
 
       <dl className="mt-8 grid grid-cols-3 border-y border-line">

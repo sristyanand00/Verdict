@@ -13,15 +13,19 @@ import { DatabasePicker } from '../components/DatabasePicker'
 import { Receipt } from '../components/Receipt'
 import { Replay } from '../components/Replay'
 import { ResultTable, SqlBlock } from '../components/ResultTable'
+import { ApprovalBadge, DecisionBadge } from '../components/StatusBadge'
+import { TrustCheckList } from '../components/TrustCheckList'
 import { api, notifyChanged } from '../lib/api'
+import { PERMS } from '../lib/rbac'
 import { setReplay } from '../lib/replay'
+import { normalizeAskChecks } from '../lib/trustChecks'
 import { useDatabase } from '../lib/useDatabase'
 import { download, downloadThreadBrief } from '../lib/export'
 import { formatCell, formatDate, seconds } from '../lib/format'
 import { useNow } from '../lib/useNow'
 import { useSession } from '../lib/useSession'
 import { elapsedSeconds, useWorkspace, type AskTask } from '../lib/useWorkspace'
-import type { AskResponse, Level, MeaningOption, VerifiedCitation } from '../lib/types'
+import type { ApprovalStatus, AskResponse, Level, MeaningOption, VerifiedCitation } from '../lib/types'
 
 // Example questions, only for databases we know. Other databases show none.
 const TRY: Record<string, string[]> = {
@@ -36,7 +40,7 @@ const TRY: Record<string, string[]> = {
 const HEADLINE: Record<Level, string> = {
   trusted: 'Trusted answer',
   review: 'Needs review',
-  reject: 'Rejected',
+  reject: 'Blocked',
 }
 
 const LEVEL_BORDER: Record<Level, string> = {
@@ -53,7 +57,8 @@ export default function Ask() {
   const threadParam = params.get('thread')
   const replayParam = params.get('replay')
 
-  const { me } = useSession()
+  const { me, can } = useSession()
+  const canAsk = can(PERMS.ASK)
   const { current: db, databases, choose } = useDatabase()
   const w = useWorkspace()
   const { draft, followUp, thread, task, replay } = w.ws.ask
@@ -100,9 +105,10 @@ export default function Ask() {
 
   const checking = task?.status === 'running'
   const busy = checking || !!replay
+  const dbUnavailable = Boolean(db && !db.available)
 
   function submit(q: string, isFollowUp = false) {
-    if (!q.trim() || busy || !db) return
+    if (!q.trim() || busy || !db || !db.available || !canAsk) return
     setOpenError(null)
     if (idParam || threadParam || dbParam || qParam) setParams({}, { replace: true })
     w.ask(q, db.id, isFollowUp)
@@ -156,22 +162,34 @@ export default function Ask() {
           <input
             value={draft}
             onChange={(e) => setAskDraft(e.target.value)}
-            placeholder="How many orders were canceled?"
+            disabled={!canAsk}
+            placeholder={!canAsk ? 'Read-only role: viewing shared questions and Saved answers only' : 'How many orders were canceled?'}
             aria-label="Your question"
-            className="min-w-0 flex-1 bg-transparent px-3 text-lg text-ink placeholder:text-muted/60 focus:outline-none"
+            className="min-w-0 flex-1 bg-transparent px-3 text-lg text-ink placeholder:text-muted/60 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           />
-          <button type="submit" disabled={busy || !draft.trim() || !db} className="rounded-xl bg-brand px-7 py-3 font-bold text-on-brand disabled:opacity-50">
+          <button type="submit" disabled={busy || !draft.trim() || !db || dbUnavailable || !canAsk} className="rounded-xl bg-brand px-7 py-3 font-bold text-on-brand disabled:opacity-50">
             {busy ? 'Checking...' : 'Ask'}
           </button>
         </form>
+        {!canAsk && (
+          <p className="mb-3 rounded-xl border border-line bg-surface-2 px-4 py-2 text-xs text-muted">
+            Your role cannot submit new questions. Ask an Organization Owner to grant Analyst permissions if needed.
+          </p>
+        )}
+        {dbUnavailable && (
+          <div className="mb-4 rounded-xl border border-lv-yellow/50 bg-lv-yellow-tint px-4 py-3 text-sm text-ink">
+            <span className="font-semibold text-lv-yellow">Database unavailable:</span> {db?.name ?? db?.id} is not reachable right now. Select another source or check{' '}
+            {can(PERMS.MANAGE_CONNECTIONS) ? <Link to="/connections" className="text-brand-text hover:underline">Data Connections</Link> : 'Data'}.
+          </div>
+        )}
         {me && me.user.role === 'admin' && <p className="mb-3 text-xs text-muted">Your own questions are free (provider account).</p>}
-        {me && me.user.role !== 'admin' && (
+        {me && me.user.role !== 'admin' && canAsk && (
           <p className={`mb-3 text-xs ${me.credits.balance < me.prices.ask ? 'text-lv-yellow' : 'text-muted'}`}>
             Each question uses {me.prices.ask} {me.prices.ask === 1 ? 'credit' : 'credits'}. You have {me.credits.balance.toLocaleString('en-US')} left.{' '}
             <Link to="/account" className="text-brand-text hover:underline">See usage</Link>
           </p>
         )}
-        {db && TRY[db.id] && (
+        {db && db.available && canAsk && TRY[db.id] && (
         <div className="mb-8 flex flex-wrap items-center gap-2 text-xs text-muted">
           Try:
           {TRY[db.id].map((t) => (
@@ -181,7 +199,13 @@ export default function Ask() {
           ))}
         </div>
         )}
-        {databases && !db && <p className="mb-8 text-sm text-muted">Pick a database to ask a question.</p>}
+        {databases && databases.length === 0 && (
+          <div className="mb-8 rounded-xl border border-line bg-surface-2 p-4 text-sm text-muted">
+            No databases available for your organization.{' '}
+            {can(PERMS.MANAGE_CONNECTIONS) ? <Link to="/connections" className="text-brand-text hover:underline">Connect a warehouse</Link> : 'Contact your Owner to add a data source.'}
+          </div>
+        )}
+        {databases && databases.length > 0 && !db && <p className="mb-8 text-sm text-muted">Pick a database to ask a question.</p>}
 
         {noCredits && (
           <div className="mb-6 rounded-2xl border border-lv-yellow/50 bg-lv-yellow-tint p-5">
@@ -239,18 +263,18 @@ export default function Ask() {
           </div>
         )}
 
-        {latest && !busy && latest.suggested_followups && latest.suggested_followups.length > 0 && (
+        {latest && !busy && canAsk && latest.suggested_followups && latest.suggested_followups.length > 0 && (
           <div className="mt-5 flex flex-wrap items-center gap-2">
             <span className="text-xs text-muted">Ask next:</span>
             {latest.suggested_followups.map((q) => (
-              <button key={q} type="button" onClick={() => submit(q, true)} className="rounded-full border border-line bg-surface px-3 py-1 text-xs text-ink hover:border-brand">
+              <button key={q} type="button" onClick={() => submit(q, true)} disabled={dbUnavailable} className="rounded-full border border-line bg-surface px-3 py-1 text-xs text-ink hover:border-brand disabled:opacity-50">
                 {q}
               </button>
             ))}
           </div>
         )}
 
-        {latest && !busy && (
+        {latest && !busy && canAsk && (
           <form onSubmit={onFollowUp} className="mt-6 flex gap-3 rounded-2xl border border-line bg-surface p-3 focus-within:border-brand">
             <input
               value={followUp}
@@ -259,7 +283,7 @@ export default function Ask() {
               aria-label="Follow-up question"
               className="min-w-0 flex-1 bg-transparent px-3 text-sm text-ink placeholder:text-muted/60 focus:outline-none"
             />
-            <button type="submit" disabled={!followUp.trim() || !db} className="rounded-xl bg-brand px-5 py-2 text-sm font-bold text-on-brand disabled:opacity-50">
+            <button type="submit" disabled={!followUp.trim() || !db || dbUnavailable} className="rounded-xl bg-brand px-5 py-2 text-sm font-bold text-on-brand disabled:opacity-50">
               Follow up
             </button>
           </form>
@@ -277,25 +301,20 @@ export default function Ask() {
   )
 }
 
-// The steps the server reports while a question is being checked.
-const STAGES: { key: string; label: string; investigation?: boolean }[] = [
-  { key: 'profiling', label: 'Reading the tables' },
-  { key: 'investigating', label: 'Running the analysis steps', investigation: true },
-  { key: 'generating', label: 'Writing the SQL' },
-  { key: 'executing', label: 'Running it safely' },
-  { key: 'repairing', label: 'Fixing a failed query' },
-  { key: 'verifying', label: 'Comparing and checking' },
-  { key: 'narrating', label: 'Writing the summary' },
+// The SSE stages the backend emits while running the three-agent trust pipeline.
+const STAGES: { key: string; label: string; optional?: boolean }[] = [
+  { key: 'cache', label: 'Approved cache', optional: true },
+  { key: 'generating', label: 'Analyst & Challenger agents' },
+  { key: 'verifying', label: 'Policy, SQL & Evidence verifier' },
 ]
 
 function Loading({ task, databaseName, onCancel }: { task: AskTask; databaseName: string | null; onCancel: () => void }) {
   const { stages } = task
-  const investigation = task.mode === 'investigation'
   const now = useNow(true)
   const seen = new Set(stages.map((s) => s.stage))
-  const current = stages[stages.length - 1]?.stage
-  // optional steps are shown only once the server reports them
-  const shown = STAGES.filter((s) => (s.key === 'repairing' ? seen.has(s.key) : s.investigation ? investigation : true))
+  const latestStage = stages[stages.length - 1]
+  const current = latestStage?.stage
+  const shown = STAGES.filter((s) => !s.optional || seen.has(s.key))
   return (
     <div className="rounded-2xl border border-brand/40 bg-surface p-6">
       <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2 text-sm text-muted">
@@ -306,16 +325,16 @@ function Loading({ task, databaseName, onCancel }: { task: AskTask; databaseName
         <svg viewBox="0 0 24 24" className="anim-spin h-5 w-5" fill="none" stroke="var(--color-accent)" strokeWidth={2.5}>
           <path d="M12 3a9 9 0 1 0 9 9" strokeLinecap="round" />
         </svg>
-        <span className="font-semibold">Checking your question</span>
+        <span className="font-semibold">Running three-agent trust check</span>
         <span className="font-mono text-sm tabular-nums text-muted">{elapsedSeconds(task.startedAt, now)} s</span>
         <button type="button" onClick={onCancel} className="ml-auto rounded-full border border-line px-4 py-1 text-xs text-muted hover:border-lv-red hover:text-lv-red">
           Cancel
         </button>
       </div>
       <p className="mt-2 text-sm text-muted">
-        {investigation
-          ? 'Planning a few SQL and Python steps, running each one safely and checking the result. On a laptop this can take a minute.'
-          : 'Planning the query, reading the question independently, checking permissions and approved metrics, running it safely and verifying the evidence. On a laptop this can take a minute.'}{' '}
+        {latestStage?.detail
+          ? `${latestStage.detail}. `
+          : 'Analyst plans the query, an independent Challenger checks ambiguity, deterministic policy and semantic rules validate the SQL, and the Evidence Verifier grounds the result. '}
         You can open other pages meanwhile; this keeps running.
       </p>
       {stages.length > 0 && (
@@ -338,29 +357,63 @@ function Loading({ task, databaseName, onCancel }: { task: AskTask; databaseName
   )
 }
 
-// The trust engine's decision, the analyst's reading, and the receipt (docs/API.md "Trust decisions").
+// The trust engine's decision, three-agent breakdown, checks, and receipt link.
 function TrustPanel({ ask }: { ask: AskResponse }) {
-  if (!ask.decision) return null
-  const failed = ask.checks.filter((c) => c.status === 'fail')
-  const passed = ask.checks.filter((c) => c.status === 'pass').length
+  const [checksOpen, setChecksOpen] = useState(false)
+  if (!ask.decision && ask.checks.length === 0 && !ask.trust) return null
+  const normalized = normalizeAskChecks(ask.checks)
+  const passed = normalized.filter((c) => c.status === 'pass').length
+  const failed = normalized.filter((c) => c.status === 'fail')
+  const off = normalized.filter((c) => c.status === 'off').length
   const review = ask.trust?.challenger_review
+  const verifier = ask.trust?.verifier
+  const decision = ask.decision ?? (ask.level === 'trusted' ? 'ALLOW' : ask.level === 'review' ? 'REVIEW' : 'BLOCK')
+  const approvalStatus = (ask.approval_status as ApprovalStatus | undefined) ?? 'not_required'
   return (
-    <div className="mt-4 space-y-2 rounded-2xl border border-line bg-surface-2 p-4 text-sm">
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="rounded-full border border-line px-2.5 py-0.5 font-mono text-xs font-bold">{ask.decision}</span>
-        <span className="text-muted">{passed} checks passed{failed.length ? `, ${failed.length} failed` : ''}</span>
-        {ask.receipt_id && <span className="ml-auto font-mono text-xs text-muted">Receipt {ask.receipt_id}</span>}
+    <div className="mt-4 space-y-2.5 rounded-2xl border border-line bg-surface-2 p-4 text-sm">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <DecisionBadge decision={decision} />
+        <ApprovalBadge status={approvalStatus} />
+        <span className="text-xs text-muted">
+          {passed} passed{failed.length ? ` · ${failed.length} failed` : ''}{off > 0 ? ` · ${off} not run` : ''}
+        </span>
+        {ask.receipt_id && (
+          <Link to={`/trust?receipt=${encodeURIComponent(ask.receipt_id)}`} className="ml-auto font-mono text-xs text-brand-text hover:underline">
+            {ask.receipt_id}
+          </Link>
+        )}
       </div>
-      {ask.interpretation && <p><span className="text-muted">Read as:</span> {ask.interpretation}</p>}
+      {ask.interpretation && <p><span className="text-muted">Analyst reading:</span> {ask.interpretation}</p>}
       {(ask.assumptions?.length ?? 0) > 0 && <p><span className="text-muted">Assumptions:</span> {ask.assumptions?.join('; ')}</p>}
       {ask.clarification_question && <p className="text-lv-yellow">Clarification needed: {ask.clarification_question}</p>}
       {review && !review.same_question && (
-        <p className="text-lv-yellow">The independent challenger read it differently: {ask.trust?.challenger_view?.interpretation}</p>
+        <p className="text-lv-yellow">
+          Independent challenger read differently: {ask.trust?.challenger_view?.interpretation ?? review.summary}
+        </p>
+      )}
+      {verifier && (
+        <p className="text-xs text-muted">
+          Evidence Verifier: <span className={verifier.supported ? 'text-lv-green' : 'text-lv-yellow'}>{verifier.supported ? 'Supported' : 'Unverified / Review'}</span>
+          {verifier.answer_summary ? ` — ${verifier.answer_summary}` : ''}
+        </p>
+      )}
+      {(ask.trust?.dropped_contracts?.length ?? 0) > 0 && (
+        <p className="text-xs text-lv-yellow">
+          Dropped unapproved/invalid contracts: {ask.trust?.dropped_contracts?.join(', ')}
+        </p>
       )}
       {failed.length > 0 && (
         <ul className="list-disc pl-5 text-xs text-muted">
-          {failed.map((c) => <li key={c.key}><span className="text-ink">{c.name}</span>{c.severity === 'block' ? ' (blocked)' : ''}: {c.detail}</li>)}
+          {failed.map((c) => <li key={c.key}><span className="text-ink">{c.label}</span>{c.severity === 'block' ? ' (block)' : ' (review)'}: {c.detail}</li>)}
         </ul>
+      )}
+      {normalized.length > 0 && (
+        <div>
+          <button type="button" onClick={() => setChecksOpen((v) => !v)} className="text-xs font-semibold text-brand-text hover:underline">
+            {checksOpen ? 'Hide all trust checks' : `Inspect all ${normalized.length} trust checks`}
+          </button>
+          {checksOpen && <div className="mt-3"><TrustCheckList checks={normalized} compact /></div>}
+        </div>
       )}
     </div>
   )
@@ -388,9 +441,11 @@ function VerdictCard({
   const [approved, setApproved] = useState(savedIdx >= 0)
   const [meaningTerm, setMeaningTerm] = useState('')
   const [knowledgeSaved, setKnowledgeSaved] = useState(true)
+  const { can } = useSession()
   const { databases } = useDatabase()
   // Shared databases: only the provider saves meanings and approved answers.
   const canTeach = databases?.find((d) => d.id === ask.database_id)?.knowledge_editable ?? false
+  const blocked = ask.decision === 'BLOCK' || ask.level === 'reject'
   const [flagOpen, setFlagOpen] = useState(false)
   const [flagNote, setFlagNote] = useState('')
   const [flagged, setFlagged] = useState(ask.flagged)
@@ -400,7 +455,7 @@ function VerdictCard({
   const [stepsOpen, setStepsOpen] = useState(false)
   // Save: persisted on the server (POST /api/saved), listed on the Saved page
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle')
-  const canSave = ask.sql !== null && ask.columns.length > 0
+  const canSave = !blocked && ask.sql !== null && ask.columns.length > 0
 
   async function save() {
     setSaveState('saving')
@@ -422,7 +477,7 @@ function VerdictCard({
       setFlagOpen(false)
       notifyChanged()
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not flag it')
+      setErr(describeError(e, 'Could not flag it').text)
     } finally {
       setBusy(false)
     }
@@ -441,14 +496,14 @@ function VerdictCard({
       onApproved(ask.ask_id, chosen, picked)
       notifyChanged()
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not save the choice')
+      setErr(describeError(e, 'Could not save the choice').text)
     } finally {
       setBusy(false)
     }
   }
 
   const option = chosen !== null && ask.options ? ask.options[chosen] : null
-  const showAnswer = option !== null || ask.answer_text !== null
+  const showAnswer = !blocked && (option !== null || ask.answer_text !== null)
   const highlight = cited ? { row: cited.row, col: cited.col } : null
   const sanityWarnings = ask.sanity && !ask.sanity.ok ? ask.sanity.warnings : []
 
@@ -495,7 +550,7 @@ function VerdictCard({
                   <span className="font-semibold">{o.label}</span>
                 </div>
                 <div className="font-mono text-2xl font-bold">{o.answer_text}</div>
-                <div className="mt-1 text-xs text-muted">{o.reading ?? `${o.size} of ${ask.n_attempts} attempts chose this`}</div>
+                <div className="mt-1 text-xs text-muted">{o.reading ?? 'Alternative reading'}</div>
               </button>
             ))}
           </div>
@@ -525,17 +580,25 @@ function VerdictCard({
         </div>
       )}
 
-      {/* not in the data */}
-      {ask.level === 'reject' && ask.reasons.some((r) => r.code === 'not_in_data') && (
-        <div className="border-b border-line p-6">
-          <p className="mb-2">{ask.missing ? <>Your data does not contain <b>{ask.missing}</b>.</> : 'Your data does not seem to contain what this question needs.'}</p>
-          {ask.tables_available && <p className="text-sm text-muted">Tables available: {ask.tables_available.join(', ')}.</p>}
-          {ask.n_cannot_answer > 0 && <p className="mt-2 text-sm text-muted">{ask.n_cannot_answer} of {ask.n_attempts} attempts said this cannot be answered.</p>}
+      {/* blocked or not in the data */}
+      {blocked && (
+        <div className="border-b border-line bg-lv-red-tint/40 p-6">
+          <div className="mb-1 text-sm font-bold text-lv-red">Answer and protected rows withheld</div>
+          {ask.reasons.some((r) => r.code === 'not_in_data') ? (
+            <>
+              <p className="mb-2 text-sm text-ink">{ask.missing ? <>Your data does not contain <b>{ask.missing}</b>.</> : 'Your data does not seem to contain what this question needs.'}</p>
+              {ask.tables_available && <p className="text-xs text-muted">Tables available: {ask.tables_available.join(', ')}.</p>}
+            </>
+          ) : (
+            <p className="text-sm text-ink">
+              The trust engine blocked this query before returning data. Inspect the failed policy, permission, or invariant checks above or open the Trust Receipt.
+            </p>
+          )}
         </div>
       )}
 
       {/* summary: every number in it points at a cell of the result */}
-      {ask.narrative && !option && (
+      {!blocked && ask.narrative && !option && (
         <div className="border-b border-line p-6">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-extrabold uppercase tracking-[0.14em] text-muted">Summary</span>
@@ -572,7 +635,7 @@ function VerdictCard({
       )}
 
       {/* chart, when the result has a shape that charts well */}
-      {ask.chart && !option && (
+      {!blocked && ask.chart && !option && (
         <div className="border-b border-line p-6">
           <AutoChart spec={ask.chart} />
         </div>
@@ -652,7 +715,7 @@ function VerdictCard({
           </button>
         )}
 
-        {ask.level === 'trusted' && !flagged && (
+        {ask.level === 'trusted' && !flagged && can(PERMS.ASK) && (
           <button onClick={() => setFlagOpen((v) => !v)} className="rounded-full border border-line px-5 py-2 text-sm text-ink hover:border-lv-red">
             Flag as wrong
           </button>

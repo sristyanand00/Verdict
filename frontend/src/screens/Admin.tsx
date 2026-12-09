@@ -2,30 +2,35 @@
 // credits and can turn an account off. Only users with role "admin" can open it.
 
 import { Fragment, useCallback, useEffect, useState, type FormEvent } from 'react'
+import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Ledger } from '../components/Ledger'
+import { describeError } from '../lib/errors'
 import { formatDate } from '../lib/format'
 import { api } from '../lib/api'
 import { useSession } from '../lib/useSession'
-import type { AdminCacheEntry, AdminUserRow, LedgerEntry } from '../lib/types'
+import type { AdminCacheEntry, AdminStats, AdminUserRow, LedgerEntry } from '../lib/types'
 
 export default function Admin() {
   const { me, refresh } = useSession()
   const [users, setUsers] = useState<AdminUserRow[] | null>(null)
+  const [stats, setStats] = useState<AdminStats | null>(null)
   const [cacheEntries, setCacheEntries] = useState<AdminCacheEntry[] | null>(null)
   const [clearingCache, setClearingCache] = useState(false)
+  const [confirmClearAll, setConfirmClearAll] = useState(false)
   const [cacheMsg, setCacheMsg] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState<string | null>(null)
   const [query, setQuery] = useState('')
 
   const load = useCallback(() => {
-    Promise.all([api.adminUsers(), api.adminCache().catch(() => [])])
-      .then(([u, c]) => {
+    Promise.all([api.adminUsers(), api.adminCache().catch(() => []), api.adminStats().catch(() => null)])
+      .then(([u, c, s]) => {
         setUsers(u)
         setCacheEntries(c)
+        setStats(s)
         setError(null)
       })
-      .catch((e) => setError(e instanceof Error ? e.message : 'Could not load the accounts'))
+      .catch((e) => setError(describeError(e, 'Could not load the accounts').text))
   }, [])
 
   async function clearCache(databaseId?: string) {
@@ -34,9 +39,10 @@ export default function Admin() {
     try {
       const res = await api.clearAdminCache(databaseId)
       setCacheMsg(`Removed ${res.removed} cached ${res.removed === 1 ? 'answer' : 'answers'}.`)
+      setConfirmClearAll(false)
       load()
     } catch (e) {
-      setCacheMsg(e instanceof Error ? e.message : 'Could not clear the cache.')
+      setCacheMsg(describeError(e, 'Could not clear the cache.').text)
     } finally {
       setClearingCache(false)
     }
@@ -55,8 +61,53 @@ export default function Admin() {
 
   return (
     <div className="max-w-[72rem]">
-      <h1 className="text-2xl font-semibold">Accounts</h1>
-      <p className="mt-1 text-sm text-muted">Everyone who uses Verdict through you. Add credits, take them back, or turn an account off.</p>
+      <h1 className="text-2xl font-semibold">Administration</h1>
+      <p className="mt-1 text-sm text-muted">Platform telemetry, account credits, access switches, and answer cache management.</p>
+
+      {stats && (
+        <section className="mt-6 rounded-2xl border border-line bg-surface p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-extrabold uppercase tracking-[0.14em] text-muted">Platform Telemetry</h2>
+            <span className="text-xs text-muted">
+              Queue: {stats.review.open} open / {stats.review.resolved} resolved
+            </span>
+          </div>
+          <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+            <div className="rounded-xl border border-line bg-surface-2 p-3">
+              <dt className="text-xs text-muted">Asks today</dt>
+              <dd className="mt-1 font-mono text-xl font-bold text-ink">{stats.totals.today.asks}</dd>
+              <div className="text-[0.7rem] text-muted">{stats.totals.today.avg_ms ?? 0} ms avg</div>
+            </div>
+            <div className="rounded-xl border border-line bg-surface-2 p-3">
+              <dt className="text-xs text-muted">Last 7 days</dt>
+              <dd className="mt-1 font-mono text-xl font-bold text-ink">{stats.totals.last_7_days.asks}</dd>
+              <div className="text-[0.7rem] text-muted">
+                {(stats.totals.last_7_days.prompt_tokens + stats.totals.last_7_days.completion_tokens).toLocaleString('en-US')} tokens
+              </div>
+            </div>
+            <div className="rounded-xl border border-line bg-surface-2 p-3">
+              <dt className="text-xs text-muted">All time asks</dt>
+              <dd className="mt-1 font-mono text-xl font-bold text-ink">{stats.totals.all_time.asks}</dd>
+              <div className="text-[0.7rem] text-muted">{stats.totals.all_time.from_cache} cached</div>
+            </div>
+            <div className="rounded-xl border border-line bg-surface-2 p-3">
+              <dt className="text-xs text-muted">Registered users</dt>
+              <dd className="mt-1 font-mono text-xl font-bold text-ink">{stats.users.total}</dd>
+              <div className="text-[0.7rem] text-muted">{stats.users.active_7_days} active (7d)</div>
+            </div>
+          </dl>
+          {stats.by_model.length > 0 && (
+            <div className="mt-4 flex flex-wrap gap-2 text-xs text-muted">
+              <span>By model:</span>
+              {stats.by_model.map((m) => (
+                <span key={m.model} className="rounded-full border border-line bg-surface-2 px-2.5 py-0.5 font-mono text-ink">
+                  {m.label || m.model}: {m.answered}/{m.runs} ok
+                </span>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {users && (
         <p className="mt-6 text-sm text-muted">
@@ -145,7 +196,7 @@ export default function Admin() {
             <button
               type="button"
               disabled={clearingCache || !cacheEntries || cacheEntries.length === 0}
-              onClick={() => void clearCache()}
+              onClick={() => setConfirmClearAll(true)}
               className="rounded-md border border-line px-3 py-1.5 text-xs text-ink hover:border-brand disabled:opacity-50"
             >
               {clearingCache ? 'Clearing...' : 'Clear Cache'}
@@ -179,6 +230,17 @@ export default function Admin() {
           )}
         </section>
       )}
+
+      <ConfirmDialog
+        open={confirmClearAll}
+        title="Clear all cached answers?"
+        message="Removes all approved answer cache entries across all databases. Subsequent questions will run fresh through the three-agent pipeline."
+        confirmLabel="Clear all cache"
+        destructive
+        busy={clearingCache}
+        onCancel={() => setConfirmClearAll(false)}
+        onConfirm={() => void clearCache()}
+      />
     </div>
   )
 }
@@ -187,6 +249,7 @@ function Manage({ user, isSelf, onChanged }: { user: AdminUserRow; isSelf: boole
   const [amount, setAmount] = useState('')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
+  const [confirmToggle, setConfirmToggle] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [rows, setRows] = useState<LedgerEntry[] | null>(null)
 
@@ -210,7 +273,7 @@ function Manage({ user, isSelf, onChanged }: { user: AdminUserRow; isSelf: boole
       setNote('')
       await onChanged()
     } catch (err) {
-      setMsg({ ok: false, text: err instanceof Error ? err.message : 'Could not change the credits.' })
+      setMsg({ ok: false, text: describeError(err, 'Could not change the credits.').text })
     } finally {
       setBusy(false)
     }
@@ -221,9 +284,10 @@ function Manage({ user, isSelf, onChanged }: { user: AdminUserRow; isSelf: boole
     setMsg(null)
     try {
       await api.adminSetActive(user.id, !user.active)
+      setConfirmToggle(false)
       await onChanged()
     } catch (err) {
-      setMsg({ ok: false, text: err instanceof Error ? err.message : 'Could not change the account.' })
+      setMsg({ ok: false, text: describeError(err, 'Could not change the account.').text })
     } finally {
       setBusy(false)
     }
@@ -267,10 +331,20 @@ function Manage({ user, isSelf, onChanged }: { user: AdminUserRow; isSelf: boole
         {msg && <p className={`mt-2 text-sm ${msg.ok ? 'text-lv-green' : 'text-lv-red'}`}>{msg.text}</p>}
 
         {!isSelf && (
-          <button onClick={toggle} disabled={busy} className="mt-6 text-sm text-muted hover:text-lv-red disabled:opacity-50">
+          <button onClick={() => setConfirmToggle(true)} disabled={busy} className="mt-6 text-sm text-muted hover:text-lv-red disabled:opacity-50">
             {user.active ? 'Turn this account off' : 'Turn this account back on'}
           </button>
         )}
+        <ConfirmDialog
+          open={confirmToggle}
+          title={user.active ? `Deactivate ${user.name}?` : `Reactivate ${user.name}?`}
+          message={user.active ? 'Active sessions for this account will be rejected until reactivated.' : 'Restore login and workspace access for this account.'}
+          confirmLabel={user.active ? 'Deactivate' : 'Reactivate'}
+          destructive={user.active}
+          busy={busy}
+          onCancel={() => setConfirmToggle(false)}
+          onConfirm={() => void toggle()}
+        />
       </div>
       <div className="min-w-0">
         <h3 className="text-xs font-medium text-muted">Usage of {user.name}</h3>
