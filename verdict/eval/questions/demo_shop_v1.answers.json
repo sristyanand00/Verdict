@@ -1,0 +1,1328 @@
+{
+ "answers": {
+  "m01": {
+   "columns": [
+    "revenue"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     5785697.55
+    ]
+   ],
+   "sql_sha256": "5b511e83d279b590ef6bf5211b2ce6e2de002dc34c0331eb906d189da4ea918f"
+  },
+  "m02": {
+   "columns": [
+    "revenue"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     1718720.36
+    ]
+   ],
+   "sql_sha256": "d86cc9490a0c15d5c69aeea5aa9654d67fc4aadaf931e9d9487729b210d6970f"
+  },
+  "m03": {
+   "columns": [
+    "order_count"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     5595
+    ]
+   ],
+   "sql_sha256": "32e1a6b84be239ce58f7e809e6ba43f79aeeeeef57a3ed76b95c199c9342fb7c"
+  },
+  "m04": {
+   "columns": [
+    "avg_order_value"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     731.0592769034454
+    ]
+   ],
+   "sql_sha256": "17dad5e15ef29dde01c4148979ee0a2839b990fba4e775f295b060a9953e989c"
+  },
+  "m05": {
+   "columns": [
+    "revenue"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     529485.41
+    ]
+   ],
+   "sql_sha256": "3b20830c2de14345f18da48eeffda9adcebdfdadceebf2c1ecbb93cef5b86a1e"
+  },
+  "m06": {
+   "columns": [
+    "order_count"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     404
+    ]
+   ],
+   "sql_sha256": "019d23428f14c3b967cc027023a46abfc08a53c768d31e579b669830a8f682c6"
+  },
+  "m07": {
+   "columns": [
+    "month",
+    "revenue"
+   ],
+   "ordered": true,
+   "row_count": 3,
+   "rows": [
+    [
+     "2025-01",
+     225647.92
+    ],
+    [
+     "2025-02",
+     214076.29
+    ],
+    [
+     "2025-03",
+     246347.12
+    ]
+   ],
+   "sql_sha256": "fa49659627d32133995e356a49ad281d355f62261c271e165fa10832782bab8f"
+  },
+  "m08": {
+   "columns": [
+    "refund_rate"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     0.0631279303415941
+    ]
+   ],
+   "sql_sha256": "78a4e902878d485dd551b9922c929917f369b10340cc7d7cd9c28d57ee0e15b2"
+  },
+  "m09": {
+   "columns": [
+    "active_customers"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     78
+    ]
+   ],
+   "sql_sha256": "1649746c322f3e261af88a2d7c3db8965822b075c722f75fb5cd0eabfcfd2156"
+  },
+  "m10": {
+   "columns": [
+    "avg_order_value"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     777.0432753164556
+    ]
+   ],
+   "sql_sha256": "6807eeb2878378a6d11a8a773aded35831ec975b87f8277ed8405d9872239841"
+  },
+  "m11": {
+   "columns": [
+    "segment",
+    "revenue"
+   ],
+   "ordered": false,
+   "row_count": 3,
+   "rows": [
+    [
+     "consumer",
+     4282565.81
+    ],
+    [
+     "corporate",
+     378598.88
+    ],
+    [
+     "small_business",
+     1124532.86
+    ]
+   ],
+   "sql_sha256": "7fc29fa65e0c7c9ff082151f6ae846f3693a46f44e373f173e5d54480d699429"
+  },
+  "m12": {
+   "columns": [
+    "order_count"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     632
+    ]
+   ],
+   "sql_sha256": "086b7dc964ecbb70550c7b40573ced2d6e7316821861e1924dcce3ef27c252b8"
+  },
+  "m13": {
+   "columns": [
+    "refund_rate"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     0.05862646566164154
+    ]
+   ],
+   "sql_sha256": "dbf9eb99b3d2a207e1881b510b061f95d1fe725ab5ff7326120905bf4fcd7d91"
+  },
+  "m14": {
+   "columns": [
+    "active_customers"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     634
+    ]
+   ],
+   "sql_sha256": "e0672e6c1097b0bc2378f24a5003a460c578c154637d991feb50cb5fd0aa5de4"
+  },
+  "m15": {
+   "columns": [
+    "revenue"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     797391.82
+    ]
+   ],
+   "sql_sha256": "30319338d3469a9be3a8af2351ccd8a7c383b09abac572b15d78d9c11862b184"
+  },
+  "n01": {
+   "columns": [
+    "revenue"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     4066977.19
+    ]
+   ],
+   "sql_sha256": "4adc03fd49986b3a7c553618b957735b07fe3178bd3afa61f7fab8d51cbcbe90"
+  },
+  "n02": {
+   "columns": [
+    "revenue"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     1718720.36
+    ]
+   ],
+   "sql_sha256": "d86cc9490a0c15d5c69aeea5aa9654d67fc4aadaf931e9d9487729b210d6970f"
+  },
+  "n03": {
+   "columns": [
+    "revenue"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     246347.12
+    ]
+   ],
+   "sql_sha256": "1d99252df1c68f48073ad1c148e494279b868b5ee5cf510441d3a7a594a2c8f5"
+  },
+  "n04": {
+   "columns": [
+    "revenue"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     1533663.1
+    ]
+   ],
+   "sql_sha256": "15dcac9dd94fdc826ee56cba871e69f33073f2bc6c801f98d390908685aad46b"
+  },
+  "n05": {
+   "columns": [
+    "month",
+    "revenue"
+   ],
+   "ordered": true,
+   "row_count": 12,
+   "rows": [
+    [
+     "2025-01",
+     225647.92
+    ],
+    [
+     "2025-02",
+     214076.29
+    ],
+    [
+     "2025-03",
+     246347.12
+    ],
+    [
+     "2025-04",
+     250459.78
+    ],
+    [
+     "2025-05",
+     281467.37
+    ],
+    [
+     "2025-06",
+     315664.62
+    ],
+    [
+     "2025-07",
+     309987.14
+    ],
+    [
+     "2025-08",
+     383439.66
+    ],
+    [
+     "2025-09",
+     416099.27
+    ],
+    [
+     "2025-10",
+     471158.14
+    ],
+    [
+     "2025-11",
+     461538.53
+    ],
+    [
+     "2025-12",
+     491091.35
+    ]
+   ],
+   "sql_sha256": "6b6664b9d701e766ddf16d2acd7cf8cdbaedf5d0e3c71375efd4077cdfdc667a"
+  },
+  "n06": {
+   "columns": [
+    "city"
+   ],
+   "ordered": true,
+   "row_count": 1,
+   "rows": [
+    [
+     "Barcelona"
+    ]
+   ],
+   "sql_sha256": "486563e43544eb6e9877cc9e1fb9f2ca09bfa6fb81ab1e713dfedfc9153d54a4"
+  },
+  "n07": {
+   "columns": [
+    "segment",
+    "revenue"
+   ],
+   "ordered": false,
+   "row_count": 3,
+   "rows": [
+    [
+     "consumer",
+     1276568.43
+    ],
+    [
+     "corporate",
+     115010.89
+    ],
+    [
+     "small_business",
+     327141.04
+    ]
+   ],
+   "sql_sha256": "4dc740e222fed1dc88203df58d1c754e77bb02b141c16c5beb91c8eb90a175f7"
+  },
+  "n08": {
+   "columns": [
+    "order_count"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     5595
+    ]
+   ],
+   "sql_sha256": "32e1a6b84be239ce58f7e809e6ba43f79aeeeeef57a3ed76b95c199c9342fb7c"
+  },
+  "n09": {
+   "columns": [
+    "month",
+    "order_count"
+   ],
+   "ordered": true,
+   "row_count": 12,
+   "rows": [
+    [
+     "2024-01",
+     143
+    ],
+    [
+     "2024-02",
+     137
+    ],
+    [
+     "2024-03",
+     160
+    ],
+    [
+     "2024-04",
+     150
+    ],
+    [
+     "2024-05",
+     176
+    ],
+    [
+     "2024-06",
+     175
+    ],
+    [
+     "2024-07",
+     210
+    ],
+    [
+     "2024-08",
+     221
+    ],
+    [
+     "2024-09",
+     239
+    ],
+    [
+     "2024-10",
+     240
+    ],
+    [
+     "2024-11",
+     238
+    ],
+    [
+     "2024-12",
+     262
+    ]
+   ],
+   "sql_sha256": "af53b4e28eb169a229bb384551d368869a1e157d128a33f8772fa09b51f3985a"
+  },
+  "n10": {
+   "columns": [
+    "avg_order_value"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     726.8949401251117
+    ]
+   ],
+   "sql_sha256": "f08b111a6e2680cedea105d5ceb9998211a668fe503a700dc9dc731a1e214169"
+  },
+  "n11": {
+   "columns": [
+    "avg_order_value"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     673.663487544484
+    ]
+   ],
+   "sql_sha256": "00ed04c4f4c8e582cff1373563ea269a7e499ac096dc8852aebcf783e3fbb200"
+  },
+  "n12": {
+   "columns": [
+    "active_customers"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     900
+    ]
+   ],
+   "sql_sha256": "6c8e9e80ada993192c43cf016792397a61a1c6d2054ae43e7ffe98506e329aa4"
+  },
+  "n13": {
+   "columns": [
+    "city",
+    "active_customers"
+   ],
+   "ordered": false,
+   "row_count": 10,
+   "rows": [
+    [
+     "Amsterdam",
+     88
+    ],
+    [
+     "Barcelona",
+     106
+    ],
+    [
+     "Berlin",
+     89
+    ],
+    [
+     "Hamburg",
+     81
+    ],
+    [
+     "Lyon",
+     93
+    ],
+    [
+     "Madrid",
+     78
+    ],
+    [
+     "Munich",
+     98
+    ],
+    [
+     "Paris",
+     91
+    ],
+    [
+     "Rotterdam",
+     84
+    ],
+    [
+     "Utrecht",
+     92
+    ]
+   ],
+   "sql_sha256": "f00992849db875c41292b486562753bb119c5d3f2108d643d9b43d64fc95e56e"
+  },
+  "n14": {
+   "columns": [
+    "refund_rate"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     0.060978492082250056
+    ]
+   ],
+   "sql_sha256": "6323b11e12f408c6072913527203ccf4a0bceafde9cb3d6a5f7852905199381f"
+  },
+  "n15": {
+   "columns": [
+    "year",
+    "refund_rate"
+   ],
+   "ordered": false,
+   "row_count": 2,
+   "rows": [
+    [
+     "2024",
+     0.05582329317269076
+    ],
+    [
+     "2025",
+     0.0631279303415941
+    ]
+   ],
+   "sql_sha256": "94ab8188980a721fbefe0198d2b1795ab8ba653753f39922a3cfaee2588c930c"
+  },
+  "n16": {
+   "columns": [
+    "refund_rate"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     0.06567164179104477
+    ]
+   ],
+   "sql_sha256": "e1c44fba6d5de7b45d0fec66668372a14592104acf3b77904d36741db13d0595"
+  },
+  "n17": {
+   "columns": [
+    "customers"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     2000
+    ]
+   ],
+   "sql_sha256": "c973aee158d9acb9ea7f71d87807a2c2b1f304852abcb2728e258762b92ce8c9"
+  },
+  "n18": {
+   "columns": [
+    "signups"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     670
+    ]
+   ],
+   "sql_sha256": "353905fe1c3f8dd16f320ded053f268cf4e7a73586bb020e5f54dff14e97ff16"
+  },
+  "n19": {
+   "columns": [
+    "city",
+    "customers"
+   ],
+   "ordered": false,
+   "row_count": 10,
+   "rows": [
+    [
+     "Amsterdam",
+     200
+    ],
+    [
+     "Barcelona",
+     216
+    ],
+    [
+     "Berlin",
+     196
+    ],
+    [
+     "Hamburg",
+     207
+    ],
+    [
+     "Lyon",
+     201
+    ],
+    [
+     "Madrid",
+     182
+    ],
+    [
+     "Munich",
+     210
+    ],
+    [
+     "Paris",
+     216
+    ],
+    [
+     "Rotterdam",
+     189
+    ],
+    [
+     "Utrecht",
+     183
+    ]
+   ],
+   "sql_sha256": "b0157afbaace50a363c7e5ed9d1fd4bdb2567e35a31d5fd0d5bcc6fd97bad607"
+  },
+  "n20": {
+   "columns": [
+    "category",
+    "products"
+   ],
+   "ordered": false,
+   "row_count": 6,
+   "rows": [
+    [
+     "Books",
+     50
+    ],
+    [
+     "Electronics",
+     50
+    ],
+    [
+     "Garden",
+     50
+    ],
+    [
+     "Home",
+     50
+    ],
+    [
+     "Sports",
+     50
+    ],
+    [
+     "Toys",
+     50
+    ]
+   ],
+   "sql_sha256": "4632a0eb9f694ed0754f05995ee99d21fcb6a5002480b957dc4a6ac9a1ed10f9"
+  },
+  "n21": {
+   "columns": [
+    "name"
+   ],
+   "ordered": true,
+   "row_count": 1,
+   "rows": [
+    [
+     "Mini Monitor 175"
+    ]
+   ],
+   "sql_sha256": "9cefcdef61b462cc355e34a20c028a84970e45cf3f9c043ada7b58122ca17620"
+  },
+  "n22": {
+   "columns": [
+    "avg_price"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     433.717
+    ]
+   ],
+   "sql_sha256": "c526627e66ca7cb8518051e411b3e3af3b361b4517c918365ae934d934814193"
+  },
+  "n23": {
+   "columns": [
+    "refunds"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     384
+    ]
+   ],
+   "sql_sha256": "ba95cdda9332c33cb0d18dab6b7444efae459240b4c82c5a1bb927461b05bcfa"
+  },
+  "n24": {
+   "columns": [
+    "refunded"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     104763.77
+    ]
+   ],
+   "sql_sha256": "d4e9049ab9d05680bc67eaf12c245dbd05ca396ec432b1c788f93dcb9529757a"
+  },
+  "n25": {
+   "columns": [
+    "cancelled"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     559
+    ]
+   ],
+   "sql_sha256": "17003a389c9edc7862dc0ce065841ef39083bc220e098632419e6b22026f2ac4"
+  },
+  "n26": {
+   "columns": [
+    "pending"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     725
+    ]
+   ],
+   "sql_sha256": "7849214dce2b0497e18ad13a87c6b6528e7e2a7c81e659ab85646fc99fc73345"
+  },
+  "n27": {
+   "columns": [
+    "freight"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     7127.2
+    ]
+   ],
+   "sql_sha256": "53b58d0a2035a4c79be9998f0db0bf3c0a9479b5207163081d9e30e416b5f112"
+  },
+  "n28": {
+   "columns": [
+    "segment"
+   ],
+   "ordered": true,
+   "row_count": 1,
+   "rows": [
+    [
+     "consumer"
+    ]
+   ],
+   "sql_sha256": "c92309060f5cb8d84ad9e41439230dd03ab7f258904f99c4ee44222032aea307"
+  },
+  "n29": {
+   "columns": [
+    "units"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     4858
+    ]
+   ],
+   "sql_sha256": "41d9007bcb47980ed48e719d094229df30ab5d2fa28742841e7882d7e54e1cc2"
+  },
+  "n30": {
+   "columns": [
+    "name"
+   ],
+   "ordered": true,
+   "row_count": 3,
+   "rows": [
+    [
+     "Ultra Guide 082"
+    ],
+    [
+     "Smart Vase 110"
+    ],
+    [
+     "Smart Blanket 146"
+    ]
+   ],
+   "sql_sha256": "3d03b27a5cbd1f9bc821efa69e3d37d5911c22aa34287597be3faef826d02cc7"
+  },
+  "n31": {
+   "columns": [
+    "buyers"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     934
+    ]
+   ],
+   "sql_sha256": "8777f94dd4ae4616393a7b344321459fdc1f729070f4f90bbb7135a370f21e5b"
+  },
+  "n32": {
+   "columns": [
+    "revenue"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     466479.83
+    ]
+   ],
+   "sql_sha256": "419605f868ab84e8a212384d3bcf30186b68b20b4f6df3b434024c6a3349e7a9"
+  },
+  "n33": {
+   "columns": [
+    "year",
+    "revenue"
+   ],
+   "ordered": false,
+   "row_count": 2,
+   "rows": [
+    [
+     "2024",
+     1718720.36
+    ],
+    [
+     "2025",
+     4066977.19
+    ]
+   ],
+   "sql_sha256": "1f72a78592daf2ff270c9221c5dd4bd029315a39a672e9ae4e6eb79fa4d3fa79"
+  },
+  "n34": {
+   "columns": [
+    "revenue"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     1423788.02
+    ]
+   ],
+   "sql_sha256": "8b3348bb4a280055ddd29146d9f05567776a599644d53b5d55432ace11f35742"
+  },
+  "n35": {
+   "columns": [
+    "order_count"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     501
+    ]
+   ],
+   "sql_sha256": "fcd2a132a4f06b2e954878adffde580fe01d770d1c51cd5c304ef904e90ce723"
+  },
+  "n36": {
+   "columns": [
+    "city",
+    "avg_order_value"
+   ],
+   "ordered": false,
+   "row_count": 10,
+   "rows": [
+    [
+     "Amsterdam",
+     727.7376443057723
+    ],
+    [
+     "Barcelona",
+     734.2997379912664
+    ],
+    [
+     "Berlin",
+     749.3938123752495
+    ],
+    [
+     "Hamburg",
+     733.6742756183746
+    ],
+    [
+     "Lyon",
+     759.6571206896551
+    ],
+    [
+     "Madrid",
+     767.0630021141649
+    ],
+    [
+     "Munich",
+     703.197474892396
+    ],
+    [
+     "Paris",
+     657.1335849056603
+    ],
+    [
+     "Rotterdam",
+     750.526738197425
+    ],
+    [
+     "Utrecht",
+     691.0807709251101
+    ]
+   ],
+   "sql_sha256": "504d173b6032bb626c547df747ef9946528a8326e1873d2f97784bf4d226d460"
+  },
+  "n37": {
+   "columns": [
+    "customers"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     103
+    ]
+   ],
+   "sql_sha256": "5f64b8a1305ea15fe29aaa9a7945c832c0fb3a35236c99019f1e863395795e3a"
+  },
+  "n38": {
+   "columns": [
+    "avg_discount"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     36.82392650390133
+    ]
+   ],
+   "sql_sha256": "add25883a10895bb84b1f166e02f0d00b84934af06e46d8e0bdcd3184e5d6085"
+  },
+  "n39": {
+   "columns": [
+    "discounted"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     2254
+    ]
+   ],
+   "sql_sha256": "97d3cdbf2e63171536636abdbe9a4196cf2a358e3f4f17dc811fd62c3aa9af00"
+  },
+  "n40": {
+   "columns": [
+    "month"
+   ],
+   "ordered": true,
+   "row_count": 1,
+   "rows": [
+    [
+     "2025-12"
+    ]
+   ],
+   "sql_sha256": "a5ddaa8a444fb92ed3ca552c3d9c85a12663c7bff8dd9ed55b7d7070b15f59c0"
+  },
+  "t01": {
+   "columns": [
+    "category",
+    "item_sales"
+   ],
+   "ordered": false,
+   "row_count": 6,
+   "rows": [
+    [
+     "Books",
+     112483.42
+    ],
+    [
+     "Electronics",
+     2055016.01
+    ],
+    [
+     "Garden",
+     449338.12
+    ],
+    [
+     "Home",
+     598987.72
+    ],
+    [
+     "Sports",
+     765274.57
+    ],
+    [
+     "Toys",
+     293817.15
+    ]
+   ],
+   "sql_sha256": "f076b2efd6575be6004c89acaf6952305de456ecd4e49bbb29378f63fc9965ba"
+  },
+  "t02": {
+   "columns": [
+    "orders"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     2002
+    ]
+   ],
+   "sql_sha256": "d44d1b71b44535072262af43d6da981a4a169e7ae2267e73c4c4488bc08d76b0"
+  },
+  "t03": {
+   "columns": [
+    "customers"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     512
+    ]
+   ],
+   "sql_sha256": "7f78ca52f0a32fc06392e18d00c70ea09a0e59c80e9f46cd874f728c8e29cd1b"
+  },
+  "t04": {
+   "columns": [
+    "lines_per_order"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     2.63742763654669
+    ]
+   ],
+   "sql_sha256": "9d76188ed64b4e9b84c844d5a0b6af2f01a6531da6c02478771399cd93d49f51"
+  },
+  "t05": {
+   "columns": [
+    "revenue"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     1640943.18
+    ]
+   ],
+   "sql_sha256": "33859e574de942be7e6b14b987a302b44049be2863c366564ebe4b3890869afc"
+  },
+  "t06": {
+   "columns": [
+    "city",
+    "refunded"
+   ],
+   "ordered": false,
+   "row_count": 10,
+   "rows": [
+    [
+     "Amsterdam",
+     34464.22
+    ],
+    [
+     "Barcelona",
+     25357.94
+    ],
+    [
+     "Berlin",
+     24963.97
+    ],
+    [
+     "Hamburg",
+     41823.79
+    ],
+    [
+     "Lyon",
+     24103.56
+    ],
+    [
+     "Madrid",
+     25840.11
+    ],
+    [
+     "Munich",
+     35630.340000000004
+    ],
+    [
+     "Paris",
+     30557.37
+    ],
+    [
+     "Rotterdam",
+     18434.96
+    ],
+    [
+     "Utrecht",
+     23365.45
+    ]
+   ],
+   "sql_sha256": "9a2cf928fbeb4a72d50b1ffe17c6b4ba72c731202fee060c1f1d44b2f9bd34c7"
+  },
+  "t07": {
+   "columns": [
+    "segment",
+    "revenue"
+   ],
+   "ordered": false,
+   "row_count": 3,
+   "rows": [
+    [
+     "consumer",
+     1453285.09
+    ],
+    [
+     "corporate",
+     120137.24
+    ],
+    [
+     "small_business",
+     348692.91
+    ]
+   ],
+   "sql_sha256": "11e6acc01ff961e708cec3909b0d76c7b48be5280346acfe0bafac65ef94ff82"
+  },
+  "t08": {
+   "columns": [
+    "category",
+    "units"
+   ],
+   "ordered": false,
+   "row_count": 6,
+   "rows": [
+    [
+     "Books",
+     4858
+    ],
+    [
+     "Electronics",
+     4779
+    ],
+    [
+     "Garden",
+     4778
+    ],
+    [
+     "Home",
+     4948
+    ],
+    [
+     "Sports",
+     4973
+    ],
+    [
+     "Toys",
+     5025
+    ]
+   ],
+   "sql_sha256": "f5547075f354d427260932644b85982c49beceecb5bf8e4ea37af634421cbaf9"
+  },
+  "t09": {
+   "columns": [
+    "city"
+   ],
+   "ordered": true,
+   "row_count": 1,
+   "rows": [
+    [
+     "Hamburg"
+    ]
+   ],
+   "sql_sha256": "2e2b116d0367d78955c22c85fbbc84dc285629434d14fd125ba5a9973f0658c9"
+  },
+  "t10": {
+   "columns": [
+    "category",
+    "units"
+   ],
+   "ordered": false,
+   "row_count": 6,
+   "rows": [
+    [
+     "Books",
+     365
+    ],
+    [
+     "Electronics",
+     284
+    ],
+    [
+     "Garden",
+     348
+    ],
+    [
+     "Home",
+     344
+    ],
+    [
+     "Sports",
+     374
+    ],
+    [
+     "Toys",
+     345
+    ]
+   ],
+   "sql_sha256": "b0687f3c6e6e58ea4c23b8e20a7613b8dabc88bf2c20fe159b21497e0f3d2b4c"
+  },
+  "t11": {
+   "columns": [
+    "category",
+    "orders"
+   ],
+   "ordered": false,
+   "row_count": 6,
+   "rows": [
+    [
+     "Books",
+     2010
+    ],
+    [
+     "Electronics",
+     2002
+    ],
+    [
+     "Garden",
+     2050
+    ],
+    [
+     "Home",
+     2049
+    ],
+    [
+     "Sports",
+     2062
+    ],
+    [
+     "Toys",
+     2088
+    ]
+   ],
+   "sql_sha256": "ea0b259f176a489b550c30fa4ade32972ec8352d47e1fb27e67bf23dfc4ab787"
+  },
+  "t12": {
+   "columns": [
+    "orders"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     1420
+    ]
+   ],
+   "sql_sha256": "3e990d6dccb1f844b9598f0c117c0384371936948a2e723568375b9049120ac0"
+  },
+  "t13": {
+   "columns": [
+    "avg_order_value"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     677.9071592039801
+    ]
+   ],
+   "sql_sha256": "96054a6159607bf28f41fd5c44c9e10b485143888038985763d14a1da3c32dff"
+  },
+  "t14": {
+   "columns": [
+    "customers"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     734
+    ]
+   ],
+   "sql_sha256": "493233c1fe1de9e1cbcdc50ea5a74ad8311d9e6881f81547e4474340185ca8c9"
+  },
+  "t15": {
+   "columns": [
+    "discount"
+   ],
+   "ordered": false,
+   "row_count": 1,
+   "rows": [
+    [
+     133301.95
+    ]
+   ],
+   "sql_sha256": "c458bf50dd15ff8e77f6237c69ba5e9c8ac97fb14506af2e9b5f848c98506178"
+  }
+ },
+ "data_sha256": "40460a2d778a16680955adce9eb926a4c4d522fda2db2982675e4012706bcc65",
+ "suite": "demo_shop_v1"
+}

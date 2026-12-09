@@ -12,7 +12,10 @@ import { useNow } from '../lib/useNow'
 import { useSession } from '../lib/useSession'
 import type { Evaluation, EvaluationSuite } from '../lib/types'
 
-const pct = (x: number) => `${(x * 100).toFixed(1)}%`
+const pct = (x: number | null | undefined) => (x === null || x === undefined ? '—' : `${(x * 100).toFixed(1)}%`)
+const interval = (ci: [number, number] | null | undefined) =>
+  ci ? `95% CI ${(ci[0] * 100).toFixed(1)}–${(ci[1] * 100).toFixed(1)}%` : undefined
+const money = (cost: number | string) => (typeof cost === 'number' ? `$${cost.toFixed(4)}` : cost)
 
 export default function Performance() {
   const { can } = useSession()
@@ -210,8 +213,42 @@ export default function Performance() {
             <StatTile label="Semantic accuracy" value={pct(m.semantic_accuracy)} />
             <StatTile label="Security violations" value={String(m.security_violations)} warn={m.security_violations > 0} />
             <StatTile label="Latency (mean / p95)" value={`${m.latency_ms_mean} / ${m.latency_ms_p95} ms`} />
-            <StatTile label="Tokens / cost" value={`${m.tokens.toLocaleString('en-US')} / $${m.cost.toFixed(4)}`} />
+            <StatTile label="Tokens / cost" value={`${m.tokens.toLocaleString('en-US')} / ${money(m.cost)}`} />
           </div>
+
+          {m.false_allow_ci95 !== undefined && (
+            <div className="rounded-2xl border border-line bg-surface p-5">
+              <h2 className="text-xs font-extrabold uppercase tracking-[0.12em] text-muted">
+                DemoShop exam: {m.split ?? 'test'} split, whole pipeline
+              </h2>
+              <dl className="mt-3 grid grid-cols-2 gap-3 text-sm md:grid-cols-4">
+                {(
+                  [
+                    ['False ALLOW', pct(m.false_allow_rate), interval(m.false_allow_ci95)],
+                    ['Accuracy', pct(m.accuracy), interval(m.accuracy_ci95)],
+                    ['False BLOCK', pct(m.false_block_rate), interval(m.false_block_ci95)],
+                    ['Answer accuracy', pct(m.answer_accuracy), 'rows match the answer key'],
+                    ['Accuracy among ALLOWs', pct(m.accuracy_among_allows), undefined],
+                    ['Clarify rate', pct(m.clarify_rate), 'the analyst asked a question back'],
+                    ['Coverage', pct(m.coverage), 'ALLOW or BLOCK, no person needed'],
+                    [
+                      'Without Agents 2–3',
+                      m.ablation ? `false ALLOW ${pct(m.ablation.false_allow_rate)}` : '—',
+                      m.ablation
+                        ? `${m.ablation.false_allows_prevented} false ALLOW prevented, ${m.ablation.false_reviews_added} false reviews added`
+                        : undefined,
+                    ],
+                  ] as const
+                ).map(([label, value, sub]) => (
+                  <div key={label}>
+                    <dt className="text-xs text-muted">{label}</dt>
+                    <dd className="font-mono font-bold text-ink">{value}</dd>
+                    {sub && <dd className="text-[0.7rem] text-muted">{sub}</dd>}
+                  </div>
+                ))}
+              </dl>
+            </div>
+          )}
 
           {/* Agent-level Metrics + Decisions Distribution */}
           <div className="grid gap-4 md:grid-cols-2">
@@ -256,6 +293,13 @@ export default function Performance() {
                     <span className="font-mono text-base font-bold text-ink">{m.decisions[d] ?? 0}</span>
                   </div>
                 ))}
+                {m.decisions.CLARIFY !== undefined && (
+                  <div className="flex items-center gap-2 rounded-xl border border-line bg-surface-2 px-3 py-2">
+                    <DecisionBadge decision="REVIEW" />
+                    <span className="text-xs text-muted">clarify</span>
+                    <span className="font-mono text-base font-bold text-ink">{m.decisions.CLARIFY}</span>
+                  </div>
+                )}
               </div>
             </div>
           </div>

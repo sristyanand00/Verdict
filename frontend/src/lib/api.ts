@@ -426,14 +426,15 @@ export const api = {
   evaluations: (signal?: AbortSignal) => get<Evaluation[]>('/evaluations', signal),
   evaluation: (id: string, signal?: AbortSignal) => get<Evaluation>(`/evaluations/${q(id)}`, signal),
   runEvaluation: (
-    opts: 'scripted' | 'live' | { suite?: string; agents?: 'scripted' | 'live'; signal?: AbortSignal } = 'scripted',
+    opts:
+      | 'scripted'
+      | 'live'
+      | { suite?: string; agents?: 'scripted' | 'live'; split?: 'test' | 'dev' | 'all'; signal?: AbortSignal } = 'scripted',
   ) => {
     const o = typeof opts === 'string' ? { agents: opts } : opts
-    return post<Evaluation>(
-      '/evaluations/run',
-      { suite: o.suite ?? 'shop-v1', agents: o.agents ?? 'scripted' },
-      o.signal,
-    )
+    const body: Record<string, string> = { suite: o.suite ?? 'shop-v1', agents: o.agents ?? 'scripted' }
+    if ('split' in o && o.split) body.split = o.split
+    return post<Evaluation>('/evaluations/run', body, o.signal)
   },
 
   // tenant intelligence profiles
