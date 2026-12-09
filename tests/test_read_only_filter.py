@@ -139,8 +139,9 @@ def test_postgres_runs_a_plain_query_read_only(pg):
 def test_postgres_profile_queries_pass_the_filter(pg):
     conn, log = pg
     conn.profile()
-    # the three catalog queries all reached the server (each after the two SETs)
-    assert sum(1 for s in log if s.startswith("SET TRANSACTION")) == 3
+    # the five catalog queries (columns, row counts, foreign keys, unique keys, base tables)
+    # all reached the server, each after the two SETs
+    assert sum(1 for s in log if s.startswith("SET TRANSACTION")) == 5
 
 
 def test_duckdb_refuses_before_running():
