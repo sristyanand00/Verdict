@@ -679,3 +679,39 @@ def test_the_cache_key_differs_only_by_the_documents_the_asker_may_read(docs_env
         p1 = document_cache_part(state, org, "analyst", a1["id"])
         p2 = document_cache_part(state, org, "analyst", a2["id"])
     assert p1 and p2 == [] and p1 != p2
+
+
+def test_reindex_script_rebuilds_the_pgvector_table_for_a_new_dimension(pg_store, monkeypatch, capsys):
+    import importlib.util
+
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    test_db = conninfo_to_dict(pg_store.dsn)["dbname"]
+    with psycopg.connect(make_conninfo(ADMIN_DSN, dbname=test_db), autocommit=True) as admin:
+        try:
+            admin.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        except psycopg.Error:
+            pytest.skip("pgvector is not installed on this PostgreSQL server")
+    for k in ("VERDICT_EMBED_URL", "VERDICT_EMBED_MODEL", "VERDICT_VECTOR_STORE"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **k: None)
+    a, _ = _pg_docs(pg_store)
+    old = _pg_service(pg_store, "pgvector")                       # 64 dimensions
+    with use_scope(Scope(org_id=a["org_id"])):
+        doc = pg_store.add_document(a["org_id"], a["id"], title="handbook", filename="h.md", kind="markdown",
+                                    size_bytes=1, sha256="0" * 64, pages=None, allowed_roles=[], allowed_user_ids=[])
+        assert old.ingest(doc, HANDBOOK)["status"] == "ready"
+    spec = importlib.util.spec_from_file_location("reindex_documents", Path(__file__).parent.parent / "scripts"
+                                                  / "reindex_documents.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.main(["--url", pg_store.dsn]) == 0                  # default model: hashing-256
+    out = capsys.readouterr().out
+    assert "dropped knowledge_chunks (64 dimensions)" in out and "search index: pgvector" in out
+    new = DocumentService(pg_store, settings=DocumentSettings())   # what the server builds after the change
+    assert new.backend == "pgvector"
+    with use_scope(Scope(org_id=a["org_id"])):
+        hits = new.search(Principal(org_id=a["org_id"], user_id=a["id"], roles=frozenset({"owner"})),
+                          "net revenue delivered", 3)
+    assert [h.title for h in hits] == ["handbook"]
