@@ -36,7 +36,8 @@ may be released, needs a person, or must be refused, and shows why.
 
 **What the current system has been measured on.** The offline benchmark (`python -m
 verdict.eval.benchmark`: 31 cases on a synthetic shop database with scripted agents) and the mutation
-suite (29 injected defects) show the deterministic engine's behaviour: 100% expected decisions,
+suite (31 injected defects across 9 operators, including a one-to-many join that overcounts a
+metric) show the deterministic engine's behaviour: 100% expected decisions,
 0 false ALLOW, 100% of mutants detected. With scripted agents the agent-level metrics only reflect
 the scripts (challenger detection 18%, shared-error rate 69%), and every decision there was made by
 the deterministic checks. **No measurement yet shows that independent agents improve accuracy**;
