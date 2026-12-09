@@ -1,8 +1,8 @@
 """The product verdict (Trusted / Review / Reject) and the check list."""
 
-from verdict.engine.checks import build_checks
-from verdict.engine.group import AnswerGroup, Grouping
-from verdict.engine.trust import final_verdict, needed_for_green
+from verdict.eval.legacy.agreement import final_verdict, needed_for_green
+from verdict.eval.legacy.checks import build_checks
+from verdict.eval.legacy.group import AnswerGroup, Grouping
 from verdict.verifier.types import ExecutionResult
 
 T = {"green": 0.75, "yellow": 0.5, "cannot_answer": 0.5}
@@ -100,7 +100,7 @@ def by_key(checks):
 
 def test_checks_for_a_trusted_answer():
     c = by_key(build_checks(grouping(grp(1, 7), grp(2, 1)), T, None, None, 0, ("off", "Off.")))
-    assert [k for k in c] == ["safe", "ran", "agreement", "not_empty", "no_split",
+    assert list(c) == ["safe", "ran", "agreement", "not_empty", "no_split",
                               "known_numbers", "second_model"]
     # Only real evidence is a tick: safe and no_split are information here,
     # and nothing was compared with approved answers.
@@ -153,7 +153,7 @@ def test_checks_show_split_and_conflict_as_fail():
 
 
 def test_checks_include_sanity_and_suppress_ticks_on_not_in_data():
-    from verdict.engine.sanity import SanityCheck, SanityReport
+    from verdict.eval.legacy.sanity import SanityCheck, SanityReport
 
     bad_sanity = SanityReport(
         ok=False,

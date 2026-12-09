@@ -3,30 +3,34 @@
 from __future__ import annotations
 
 import importlib
+import logging
 import threading
 import time
 from pathlib import Path
 
 import sqlglot
 
+from verdict.engine.sqltext import SQL_PARSE_ERRORS
 from verdict.verifier.execute import MAX_ROWS
 from verdict.verifier.safety import read_only_problem
-from verdict.verifier.types import ExecutionResult
+from verdict.verifier.types import ExecutionResult, Status
+
+log = logging.getLogger(__name__)
 
 
 def duckdb_available() -> bool:
     try:
         importlib.import_module("duckdb")
-        return True
-    except Exception:
+    except (ImportError, OSError):   # not installed, or a broken native library
         return False
+    return True
 
 
 def _transpile_to_duckdb(sql: str) -> str | None:
     """The query in DuckDB syntax, or None if it cannot be translated."""
     try:
         out = sqlglot.transpile(sql, read="sqlite", write="duckdb")
-    except Exception:
+    except SQL_PARSE_ERRORS:
         return None
     return out[0] if len(out) == 1 else None
 
@@ -77,7 +81,7 @@ class DuckDBConnector:
 
         try:
             duckdb_mod = importlib.import_module("duckdb")
-        except Exception:
+        except (ImportError, OSError):
             return ExecutionResult(
                 status="error",
                 error="duckdb is not installed; install duckdb to query Parquet or .duckdb files directly.",
@@ -100,9 +104,9 @@ class DuckDBConnector:
             finally:
                 timer.cancel()
                 con.close()
-        except Exception as e:
+        except (duckdb_mod.Error, OSError) as e:
             msg = f"{type(e).__name__}: {e}"
-            status = "timeout" if "interrupt" in msg.lower() else "error"
+            status: Status = "timeout" if "interrupt" in msg.lower() else "error"
             return ExecutionResult(status=status, error=msg, elapsed_ms=ms())
 
     def _table_names(self) -> list[str]:
@@ -118,7 +122,11 @@ class DuckDBConnector:
                 con.close()
             names = [str(r[0]) for r in rows if r and r[0]]
             return names or [self.table_name]
-        except Exception:
+        except (ImportError, OSError) as e:
+            log.debug("duckdb table list unavailable: %s", type(e).__name__)
+            return [self.table_name]
+        except Exception as e:  # noqa: BLE001  (duckdb.Error when duckdb is importable; it may not be)
+            log.debug("duckdb table list failed: %s", type(e).__name__)
             return [self.table_name]
 
     def describe_schema(self, sample_rows: int = 0) -> str:

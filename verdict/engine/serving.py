@@ -21,9 +21,10 @@ Decoding, in short:
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from verdict.config import REPO_ROOT
 from verdict.engine.prompts import get_version
@@ -40,7 +41,7 @@ class Decoding:
 #: Prompt the trained Qwen is served with: the prompt it was trained on, so
 #: users get the input the model learned from. VERDICT_QWEN_PROMPT_VERSION
 #: overrides it. Measured on 300 BIRD dev questions, same model and greedy
-#: decoding (results/prompt_ab/report.json, 30 Nov 2026): qwen_v1 115/300
+#: decoding (prompt A/B report, 30 Nov 2026, in git history): qwen_v1 115/300
 #: correct (38.3%) vs standard_v1 72/300 (24.0%), exact McNemar p < 0.0001.
 PRODUCTION_PROMPT_VERSION = "qwen_v1"
 
@@ -75,16 +76,20 @@ def qwen_prompt_version() -> str:
 
 def git_commit() -> str:
     """Current commit, with "-dirty" when tracked files have uncommitted changes."""
+    git = shutil.which("git")
+    if git is None:
+        return "unknown"
     try:
-        sha = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True, timeout=10,
+        sha = subprocess.run(  # noqa: S603  (fixed argv; program found by shutil.which)
+            [git, "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True, timeout=10,
+            check=False,
         ).stdout.strip()
-        dirty = subprocess.run(
-            ["git", "status", "--porcelain", "--untracked-files=no"], cwd=REPO_ROOT,
-            capture_output=True, text=True, timeout=10,
+        dirty = subprocess.run(  # noqa: S603  (fixed argv; program found by shutil.which)
+            [git, "status", "--porcelain", "--untracked-files=no"], cwd=REPO_ROOT,
+            capture_output=True, text=True, timeout=10, check=False,
         ).stdout.strip()
         return (sha or "unknown") + ("-dirty" if dirty else "")
-    except Exception:
+    except (OSError, subprocess.SubprocessError):  # no git, or not a checkout
         return "unknown"
 
 
@@ -105,10 +110,10 @@ def run_metadata(
         "checkpoint": checkpoint,
         "prompt_version": v.name,
         "prompt_fingerprint": v.fingerprint(),
-        **{k: val for k, val in asdict(decoding).items()},
+        **asdict(decoding),
         "dataset": dataset,
         "scorer_version": scorer_version,
-        "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
         "git_commit": git_commit(),
         **extra,
     }

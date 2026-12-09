@@ -11,11 +11,12 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("transformers")
 pytest.importorskip("peft")
 
-from tests.fixtures import make_tiny_db  # noqa: E402
-from tests.test_grpo import _tiny_model, _tiny_tokenizer  # noqa: E402
 from verdict.data.loaders import BirdTask  # noqa: E402
 from verdict.train import modeling  # noqa: E402
 from verdict.train.sft import SFTConfig, SFTTrainer  # noqa: E402
+
+from tests.fixtures import make_tiny_db  # noqa: E402
+from tests.test_grpo import _tiny_model, _tiny_tokenizer  # noqa: E402
 
 
 def _task(qid, db_id="tiny"):

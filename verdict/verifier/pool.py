@@ -9,7 +9,10 @@ alive, removed with kill(). The SQLite connection is opened inside the child
 because connections can be neither pickled nor shared between processes.
 """
 
+import contextlib
 import multiprocessing as mp
+import pickle
+import queue
 import time
 from pathlib import Path
 
@@ -28,7 +31,7 @@ def _worker(sql: str, db_path: str, timeout_s: float, out) -> None:
 
     try:
         out.put(execute_query(sql, db_path, timeout_s=timeout_s))
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001  (top of the worker process: reported as status "crashed")
         out.put(ExecutionResult(status="crashed", error=f"{type(e).__name__}: {e}"))
 
 
@@ -54,12 +57,14 @@ def execute_isolated(
             if attempt == START_RETRIES - 1:
                 return ExecutionResult(status="crashed", error=f"could not start worker: {e}")
             time.sleep(0.2 * (attempt + 1))
+    if proc is None:   # START_RETRIES < 1: nothing was started
+        return ExecutionResult(status="crashed", error="could not start worker")
     try:
         # Wait on the queue rather than the process: the result can be ready
         # while the child is still shutting down.
         try:
             result = out.get(timeout=timeout_s + grace_s)
-        except Exception:
+        except (queue.Empty, EOFError, OSError, pickle.UnpicklingError):  # no result in time, or the child died mid-write
             result = None
 
         if result is not None:
@@ -80,9 +85,7 @@ def execute_isolated(
             # After kill the child always exits, so waiting without a limit is
             # safe. A short wait could end first on a busy machine.
             proc.join()
-        try:
+        # ValueError: still shutting down; the OS reaps it. The result is already
+        # in hand, and this function promises never to raise.
+        with contextlib.suppress(ValueError):
             proc.close()
-        except ValueError:
-            # Still shutting down; the OS reaps it. The result is already in
-            # hand, and this function promises never to raise.
-            pass

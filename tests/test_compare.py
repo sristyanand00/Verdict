@@ -1,7 +1,6 @@
 """Adversarial tests for result comparison."""
 
 import pytest
-
 from verdict.verifier.compare import compare_results, gold_has_order_by
 from verdict.verifier.types import ExecutionResult
 

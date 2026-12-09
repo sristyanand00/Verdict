@@ -16,7 +16,7 @@ from pathlib import Path
 from verdict.data.loaders import BirdTask
 from verdict.data.schema import get_schema_cached
 from verdict.engine import prompts
-from verdict.engine.prompts import create_table_schema, shorten_schema  # noqa: F401 (shorten_schema re-exported)
+from verdict.engine.prompts import create_table_schema, shorten_schema
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +66,7 @@ class SchemaStore:
         db_root: Path | str | None = None,
         schemas_file: Path | str | None = None,
         sample_rows: int = _TRAINING.sample_rows,
-        max_chars: int = _TRAINING.max_schema_chars,
+        max_chars: int | None = _TRAINING.max_schema_chars,
     ):
         self.db_root = Path(db_root) if db_root else None
         self.sample_rows = sample_rows
@@ -89,6 +89,8 @@ class SchemaStore:
         if db_id in self._saved:
             saved = self._saved[db_id]
             first = saved["with_rows"] if self.sample_rows > 0 else saved["no_rows"]
+            if self.max_chars is None:
+                return first
             return shorten_schema(first, saved["no_rows"], self.max_chars)
         raise FileNotFoundError(f"no database and no saved schema for {db_id!r} (looked in {db})")
 

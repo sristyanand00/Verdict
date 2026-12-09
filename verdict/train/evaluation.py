@@ -35,7 +35,7 @@ class EvalResult:
 
     def failure_counts(self) -> Counter:
         """How many failed answers had each reason, most common first."""
-        return Counter(r for r, o in zip(self.reasons, self.outcomes) if o == OUTCOME["failed"] and r)
+        return Counter(r for r, o in zip(self.reasons, self.outcomes, strict=False) if o == OUTCOME["failed"] and r)
 
     def failure_summary(self, top: int = 4) -> str:
         counts = self.failure_counts()
@@ -64,7 +64,7 @@ class EvalResult:
             }
             for t, text, o, reason, error in zip(
                 tasks, self.texts, self.outcomes,
-                self.reasons or [""] * len(tasks), self.errors or [""] * len(tasks),
+                self.reasons or [""] * len(tasks), self.errors or [""] * len(tasks), strict=False,
             )
         ]
 
@@ -128,7 +128,7 @@ def score_texts(
         reasons, errors = [""] * len(tasks), [""] * len(tasks)
 
     by_difficulty: dict[str, Counter] = {}
-    for t, o in zip(tasks, outcomes):
+    for t, o in zip(tasks, outcomes, strict=False):
         by_difficulty.setdefault(t.difficulty, Counter())[o] += 1
     return EvalResult(
         texts=texts,

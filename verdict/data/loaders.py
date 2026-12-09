@@ -21,7 +21,7 @@ from verdict import config
 #: BIRD train has no difficulty labels; its tasks are marked "unknown".
 Difficulty = Literal["simple", "moderate", "challenging", "unknown"]
 DIFFICULTIES: tuple[str, ...] = ("simple", "moderate", "challenging")
-UNKNOWN_DIFFICULTY = "unknown"
+UNKNOWN_DIFFICULTY: Difficulty = "unknown"
 _REQUIRED = ("question_id", "db_id", "question", "evidence", "SQL", "difficulty")
 
 

@@ -10,7 +10,7 @@ model asked "how happy are our customers?" about a sales table will still
 write some SQL, and the SQL will return some number.
 
 SQL is pulled out of the reply with the same rule used in training
-(verdict.train.reward.extract_sql), so the product and the research read model
+(verdict.engine.sqltext.extract_sql), so the product and the research read model
 output the same way.
 """
 
@@ -20,15 +20,11 @@ import inspect
 import re
 import threading
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from verdict.engine.llm import SQLWriter
-from verdict.engine.prompts import CANNOT_ANSWER, QWEN_V1_SYSTEM, STANDARD_V1_TEMPLATE, user_prompt
-from verdict.train.reward import extract_sql
-
-# The prompt texts live in verdict.engine.prompts; these names stay for old imports.
-QWEN_SYSTEM_INSTRUCTION = QWEN_V1_SYSTEM
-PROMPT_TEMPLATE = STANDARD_V1_TEMPLATE
+from verdict.engine.prompts import CANNOT_ANSWER, user_prompt
+from verdict.engine.sqltext import extract_sql
 
 _CANNOT_RE = re.compile(rf"\b{CANNOT_ANSWER}\b")
 
@@ -192,13 +188,13 @@ def generate_attempts(
     deadline: float | None = None,
 ) -> list[Attempt]:
     """Ask ``writer`` for ``n`` independent replies and parse each one."""
-    base_kwargs = dict(
-        knowledge=knowledge,
-        style=style,
-        profile_context=profile_context,
-        conversation_context=conversation_context,
-        allow_cannot_answer=allow_cannot_answer,
-    )
+    base_kwargs: dict[str, Any] = {
+        "knowledge": knowledge,
+        "style": style,
+        "profile_context": profile_context,
+        "conversation_context": conversation_context,
+        "allow_cannot_answer": allow_cannot_answer,
+    }
     if diverse_prompts and n >= 4 and callable(getattr(writer, "write_batch", None)):
         prompts: list[str] = []
         for i in range(n):

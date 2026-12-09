@@ -2,10 +2,10 @@ import sqlite3
 
 import pandas as pd
 import pytest
+from verdict.engine.ingest import MAX_BYTES, IngestError, clean_name, ingest
+from verdict.verifier.execute import execute_query
 
 from tests.fixtures import make_tiny_db
-from verdict.engine.ingest import IngestError, MAX_BYTES, clean_name, ingest
-from verdict.verifier.execute import execute_query
 
 
 def write_csv(path, text, encoding="utf-8"):

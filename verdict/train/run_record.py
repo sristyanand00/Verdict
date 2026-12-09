@@ -23,7 +23,7 @@ import hashlib
 import json
 import platform
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 RECORD_FILE = "run_record.json"
@@ -43,17 +43,17 @@ def file_fingerprint(path: str | Path) -> dict:
 
 def environment() -> dict:
     """Library versions and the GPU, as far as they can be read."""
-    env = {"python": sys.version.split()[0], "platform": platform.platform()}
+    env: dict[str, str | None] = {"python": sys.version.split()[0], "platform": platform.platform()}
     for name in ("torch", "transformers", "peft"):
         try:
             env[name] = __import__(name).__version__
-        except Exception:
+        except (ImportError, AttributeError):
             env[name] = None
     try:
         import torch
 
         env["gpu"] = torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
-    except Exception:
+    except (ImportError, RuntimeError, OSError):
         env["gpu"] = None
     return env
 
@@ -75,7 +75,7 @@ def training_record(
     settings = {k: (str(val) if isinstance(val, Path) else val) for k, val in vars(args).items()}
     return {
         "kind": kind,
-        "started": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "started": datetime.now(UTC).isoformat(timespec="seconds"),
         "git_commit": git_commit(),
         "prompt_version": v.name,
         "prompt_fingerprint": v.fingerprint(),

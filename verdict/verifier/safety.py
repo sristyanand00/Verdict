@@ -8,6 +8,8 @@ literals like ``'delete'`` / ``'drop'`` are never blocked, while writes, DDL,
 and admin commands are rejected before opening a connection.
 """
 
+from __future__ import annotations
+
 import sqlite3
 import time
 from pathlib import Path
@@ -15,6 +17,8 @@ from urllib.parse import quote
 
 import sqlglot
 from sqlglot import exp
+
+from verdict.engine.sqltext import SQL_PARSE_ERRORS
 
 _DISALLOWED_NODES = tuple(
     cls for cls in (
@@ -61,7 +65,7 @@ def looks_dangerous(sql: str) -> bool:
         return False
     try:
         trees = sqlglot.parse(text, read="sqlite")
-    except Exception:
+    except SQL_PARSE_ERRORS:
         return False
     non_empty = [t for t in trees if t is not None]
     if not non_empty:
@@ -109,7 +113,7 @@ _BLOCKED_FUNCTIONS = frozenset({
 })
 
 
-def _function_names(tree: exp.Expression) -> set[str]:
+def _function_names(tree: exp.Expr) -> set[str]:
     names = set()
     for node in tree.find_all(exp.Func):
         name = node.name if isinstance(node, exp.Anonymous) else node.sql_name()
@@ -132,7 +136,7 @@ def read_only_problem(sql: str, read: str = "sqlite") -> str | None:
         return "empty query"
     try:
         trees = [t for t in sqlglot.parse(text, read=read) if t is not None]
-    except Exception:
+    except SQL_PARSE_ERRORS:
         return "the query could not be parsed, so it is not run"
     if len(trees) != 1:
         return "only one statement is allowed" if trees else "empty query"

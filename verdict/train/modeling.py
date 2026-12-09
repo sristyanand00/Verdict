@@ -210,7 +210,9 @@ def completion_token_logprobs(
     width = max(len(s) for s in seqs)
     input_ids = torch.full((len(seqs), width), pad_id, dtype=torch.long)
     attention = torch.zeros((len(seqs), width), dtype=torch.long)
-    rows, cols, targets = [], [], []
+    rows: list[int] = []
+    cols: list[int] = []
+    targets: list[int] = []
     for j, (p, c) in enumerate(pairs):
         input_ids[j, : len(p) + len(c)] = torch.tensor(seqs[j])
         attention[j, : len(p) + len(c)] = 1

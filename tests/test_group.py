@@ -1,6 +1,7 @@
-from tests.fixtures import make_tiny_db
 from verdict.engine.generate import Attempt
-from verdict.engine.group import run_and_group
+from verdict.eval.legacy.group import run_and_group
+
+from tests.fixtures import make_tiny_db
 
 
 def sql(q):

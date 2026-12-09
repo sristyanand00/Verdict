@@ -1,8 +1,9 @@
 import sqlite3
 
-from tests.fixtures import make_tiny_db
 from verdict.data.loaders import BirdTask
 from verdict.data.unanswerable import gold_tables, make_unanswerable
+
+from tests.fixtures import make_tiny_db
 
 
 def task(db, qid, sql):

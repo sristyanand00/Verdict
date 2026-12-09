@@ -1,9 +1,9 @@
 import sqlite3
 
 import pytest
+from verdict.data.schema import get_schema, get_schema_cached
 
 from tests.fixtures import make_tiny_db
-from verdict.data.schema import get_schema, get_schema_cached
 
 
 def test_schema_has_tables_and_samples(tmp_path):

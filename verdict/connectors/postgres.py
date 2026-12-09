@@ -12,30 +12,32 @@ with a role that can only SELECT (see docs/DEPLOYMENT.md).
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import os
 import time
 
 import sqlglot
 
+from verdict.engine.sqltext import SQL_PARSE_ERRORS
 from verdict.verifier.execute import MAX_ROWS
 from verdict.verifier.safety import read_only_problem
-from verdict.verifier.types import ExecutionResult
+from verdict.verifier.types import ExecutionResult, Status
 
 
 def postgres_available() -> bool:
     try:
         importlib.import_module("psycopg")
-        return True
-    except Exception:
+    except (ImportError, OSError):   # not installed, or a broken native library
         return False
+    return True
 
 
 def _transpile_to_postgres(sql: str) -> str | None:
     """The query in Postgres syntax, or None if it cannot be translated."""
     try:
         out = sqlglot.transpile(sql, read="sqlite", write="postgres")
-    except Exception:
+    except SQL_PARSE_ERRORS:
         return None
     return out[0] if len(out) == 1 else None
 
@@ -71,7 +73,7 @@ class PostgresConnector:
 
         try:
             psycopg_mod = importlib.import_module("psycopg")
-        except Exception:
+        except (ImportError, OSError):
             return ExecutionResult(
                 status="error",
                 error="psycopg is not installed; install psycopg to query PostgreSQL.",
@@ -92,11 +94,11 @@ class PostgresConnector:
                     truncated = len(rows) == MAX_ROWS and cur.fetchone() is not None
                 con.rollback()
             return ExecutionResult(status="ok", columns=cols, rows=rows, truncated=truncated, elapsed_ms=ms())
-        except Exception as e:
+        except (psycopg_mod.Error, OSError) as e:
             msg = str(e)
             denied = "read-only" in msg.lower() or "permission denied" in msg.lower()
             timed = "statement timeout" in msg.lower() or "canceling statement" in msg.lower()
-            status = "blocked" if denied else ("timeout" if timed else "error")
+            status: Status = "blocked" if denied else ("timeout" if timed else "error")
             return ExecutionResult(status=status, error=f"{type(e).__name__}: {msg}", elapsed_ms=ms())
 
     def describe_schema(self, sample_rows: int = 0) -> str:
@@ -133,10 +135,8 @@ class PostgresConnector:
         if cnt_res.ok:
             for row in cnt_res.rows:
                 if len(row) >= 2:
-                    try:
+                    with contextlib.suppress(TypeError, ValueError):
                         row_counts[str(row[0])] = max(0, int(row[1]))
-                    except (TypeError, ValueError):
-                        pass
 
         relationships: list[dict] = []
         fk_res = self.execute(

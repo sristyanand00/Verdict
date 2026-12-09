@@ -6,18 +6,14 @@ Three kinds of knowledge, all saved per database in data/app.db:
     examples       an approved question with its SQL and answer
     known numbers  an approved answer that later answers must not contradict
 
-Two uses:
+Used as a check: if a near-identical question was approved before and the new
+answer is different, the new answer goes to review (find_conflict). "This
+quarter" and "last quarter" look similar but must not share an answer, so only
+near-identical questions count, and a difference can only lower trust.
 
-  1. Prompt help. Meanings whose term appears in the question, and the 3 most
-     similar approved examples, are added to the prompt. This makes a right
-     answer more likely. It never makes an answer trusted by itself: the
-     checks still decide the level (plan section 2, "learning loop never
-     skips checks").
-
-  2. A check. If a near-identical question was approved before and the new
-     answer is different, the new answer goes to review. "This quarter" and
-     "last quarter" look similar but must not share an answer, so only
-     near-identical questions count, and a difference can only lower trust.
+The live agents receive meanings and approved examples as delimited passages
+(verdict.api.trustflow.knowledge_passages). The retired engine's prompt help
+lives in verdict.eval.legacy.prompt_knowledge.
 
 Similarity is TF-IDF over words and word pairs. It needs no model and works
 offline. Word pairs make "last quarter" and "this quarter" differ more.
@@ -31,41 +27,8 @@ from dataclasses import dataclass
 from verdict.verifier.compare import compare_results, gold_has_order_by
 from verdict.verifier.types import ExecutionResult
 
-#: Similar enough to show as a prompt example.
-EXAMPLE_MIN_SIMILARITY = 0.2
-TOP_EXAMPLES = 3
-
 #: Similar enough that the approved answer should be the same answer.
 NEAR_IDENTICAL = 0.9
-
-_TIME_RELATIVE_RE = re.compile(
-    r"\b("
-    r"today|yesterday|tomorrow|now|current|currently|"
-    r"this\s+(week|month|quarter|year)|"
-    r"last\s+(week|month|quarter|year|day|\d+\s+(days?|weeks?|months?|years?))|"
-    r"past\s+(week|month|quarter|year|\d+\s+(days?|weeks?|months?|years?))|"
-    r"previous\s+(week|month|quarter|year)|"
-    r"next\s+(week|month|quarter|year)|"
-    r"ytd|mtd|qtd|wtd|"
-    r"(year|month|quarter)\s+to\s+date|"
-    r"recent|recently|latest|so\s+far|to\s+date"
-    r")\b",
-    re.IGNORECASE,
-)
-
-_DYNAMIC_SQL_TIME_RE = re.compile(
-    r"(\bcurrent_(date|time|timestamp)\b|\b(date|datetime|time|julianday|strftime)\s*\([^)]*'now')",
-    re.IGNORECASE,
-)
-
-
-def is_time_relative(question: str) -> bool:
-    """True if ``question`` uses relative-time wording whose answer changes over time."""
-    return bool(_TIME_RELATIVE_RE.search(question or ""))
-
-
-def _uses_dynamic_time(sql: str) -> bool:
-    return bool(_DYNAMIC_SQL_TIME_RE.search(sql or ""))
 
 
 def normalize(question: str) -> str:
@@ -119,77 +82,13 @@ def similarities(question: str, others: list[str], *, use_synonyms: bool = False
         from sklearn.feature_extraction.text import TfidfVectorizer
         from sklearn.metrics.pairwise import cosine_similarity
 
-        vec = TfidfVectorizer(ngram_range=(1, 2), token_pattern=r"(?u)\b\w+\b", sublinear_tf=True)
-        m = vec.fit_transform(docs + [q])
+        vec = TfidfVectorizer(ngram_range=(1, 2), token_pattern=r"(?u)\b\w+\b", sublinear_tf=True)  # noqa: S106  (a regex, not a password)
+        m = vec.fit_transform([*docs, q])
         sims = cosine_similarity(m[-1], m[:-1])[0]
     except ValueError:  # every text was empty
         sims = [0.0] * len(docs)
     # An exact match is 1.0 even if rounding says 0.9999.
-    return [1.0 if d == q else float(s) for d, s in zip(docs, sims)]
-
-
-def similar_examples(
-    question: str, examples: list[dict], top_k: int = TOP_EXAMPLES,
-    min_similarity: float = EXAMPLE_MIN_SIMILARITY,
-) -> list[tuple[dict, float]]:
-    """The approved examples most like ``question``, most similar first."""
-    sims = similarities(question, [e["question"] for e in examples], use_synonyms=True)
-    ranked = sorted(zip(examples, sims), key=lambda p: -p[1])
-    return [(e, s) for e, s in ranked if s >= min_similarity][:top_k]
-
-
-def matching_meanings(question: str, meanings: list[dict]) -> list[dict]:
-    """Meanings whose term appears in the question (plural or domain synonym allowed)."""
-    q = normalize(question)
-    q_syn = _normalize_with_synonyms(question)
-    out = []
-    for m in meanings:
-        term = normalize(m["term"])
-        term_syn = _normalize_with_synonyms(m["term"])
-        if not term:
-            continue
-        if re.search(rf"\b{re.escape(term)}(s|es)?\b", q) or (
-            term_syn and re.search(rf"\b{re.escape(term_syn)}(s|es)?\b", q_syn)
-        ):
-            out.append(m)
-    return out
-
-
-def meaning_text(m: dict) -> str:
-    return f"{m['term']} = {m['definition']}"
-
-
-@dataclass
-class PromptKnowledge:
-    """Knowledge picked for one question."""
-
-    meanings: list[dict]
-    examples: list[tuple[dict, float]]
-
-    @property
-    def used(self) -> list[str]:
-        """Plain lines for the evidence view: what was added to the prompt."""
-        lines = [meaning_text(m) for m in self.meanings]
-        lines += [f'Approved example: "{e["question"]}"' for e, _ in self.examples]
-        return lines
-
-    def prompt_block(self) -> str:
-        """Text added to the prompt; "" when there is nothing to add."""
-        parts = []
-        if self.meanings:
-            parts.append("Meanings agreed with the analyst:\n" + "\n".join(
-                f"- {meaning_text(m)}" + (f" (SQL hint: {m['sql_hint']})" if m.get("sql_hint") else "")
-                for m in self.meanings
-            ))
-        if self.examples:
-            parts.append("Approved examples for this database:\n" + "\n".join(
-                f"Q: {e['question']}\nSQL: {e['sql']}" for e, _ in self.examples
-            ))
-        return "\n\n".join(parts)
-
-
-def pick_knowledge(question: str, meanings: list[dict], examples: list[dict]) -> PromptKnowledge:
-    return PromptKnowledge(matching_meanings(question, meanings), similar_examples(question, examples))
+    return [1.0 if d == q else float(s) for d, s in zip(docs, sims, strict=False)]
 
 
 def _as_result(columns: list, rows: list) -> ExecutionResult:
@@ -234,7 +133,7 @@ def find_conflict(
     items += [("known_number", k, k["columns"], k["value"]) for k in known_numbers]
     sims = similarities(question, [it[1]["question"] for it in items])
     compared = 0
-    for (kind, item, cols, rows), s in sorted(zip(items, sims), key=lambda p: -p[1]):
+    for (kind, item, cols, rows), s in sorted(zip(items, sims, strict=False), key=lambda p: -p[1]):
         if s < near:
             break
         compared += 1

@@ -41,10 +41,10 @@ class SlowToExit:
 
 
 class Ctx:
-    def Queue(self):
+    def Queue(self):  # noqa: N802  (mirrors multiprocessing's API)
         return queue.Queue()
 
-    def Process(self, target, args):
+    def Process(self, target, args):  # noqa: N802  (mirrors multiprocessing's API)
         return SlowToExit(target, args)
 
 
@@ -60,7 +60,7 @@ def test_close_error_is_never_raised(monkeypatch):
             pass
 
     class Ctx2(Ctx):
-        def Process(self, target, args):
+        def Process(self, target, args):  # noqa: N802  (mirrors multiprocessing's API)
             return NeverDies(target, args)
 
     monkeypatch.setattr(pool, "_CTX", Ctx2())

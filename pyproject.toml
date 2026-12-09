@@ -6,7 +6,13 @@ requires-python = ">=3.11,<3.13"
 # so tests and CI do not have to install torch.
 dependencies = [
     "sqlglot>=25.0",
+    # Agent outputs, semantic contracts and API schemas are pydantic v2 models.
+    "pydantic>=2.0",
 ]
+
+[project.scripts]
+# Apply app-database migrations as the table owner (verdict/store/migrate.py).
+verdict-migrate = "verdict.store.migrate:main"
 
 [project.optional-dependencies]
 # The product engine: file uploads (pandas, openpyxl), the Gemini SQL writer,
@@ -27,6 +33,8 @@ app = [
     "bcrypt>=4.1",
     # CPU, memory and disk figures for the provider's statistics page.
     "psutil>=5.9",
+    # Semantic contracts export and import as YAML.
+    "pyyaml>=6.0",
 ]
 train = [
     "torch>=2.0.0",
@@ -41,12 +49,19 @@ dev = [
     "pytest>=8.0",
     # FastAPI's TestClient runs on httpx.
     "httpx>=0.27",
+    # Lint and static types (CI pins the same ruff version).
+    "ruff==0.17.6",
+    "mypy>=1.10",
+    "types-PyYAML>=6.0",
+    "types-psutil>=5.9",
 ]
 duckdb = [
     "duckdb>=1.0",
 ]
 postgres = [
     "psycopg[binary]>=3.1",
+    # Pooled connections for the PostgreSQL app store (verdict/store/postgres.py).
+    "psycopg_pool>=3.2",
 ]
 
 [build-system]
@@ -55,3 +70,64 @@ build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["verdict", "scripts", "tests"]
+extend-exclude = ["frontend"]
+
+[tool.ruff.lint]
+# An explicit list, so a ruff upgrade cannot change what CI enforces.
+select = [
+    "E", "W", "F", "I", "N", "B", "UP", "S", "BLE", "SIM", "RUF", "C4", "PERF",
+    "DTZ", "PLE", "PLW", "ISC", "EXE", "PIE", "RET", "ASYNC", "T10", "G", "LOG",
+]
+ignore = [
+    # Long lines are fixed by the separate `ruff format` pass; enabled after it.
+    "E501",
+    # SQL here is built from fixed fragments, allowlisted table names and quoted
+    # identifiers, with values bound as parameters; model-written SQL goes through
+    # the sqlglot policy and a read-only connection instead.
+    "S608",
+    # Domain exceptions (EmailTaken, NotEnoughCredits, ...) are named for what happened.
+    "N818",
+    # An explicit loop with append often reads better than a comprehension; not a hot path.
+    "PERF401",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests assert, use fixed passwords and fake secrets, pickle on purpose and run fixed commands.
+"tests/**" = ["S101", "S105", "S106", "S107", "S301", "S311", "S603"]
+# Training and evaluation sample data with a seeded RNG; nothing security-related.
+"verdict/train/**" = ["S311"]
+"verdict/eval/**" = ["S311"]
+"verdict/data/**" = ["S311"]
+# Scripts put the repo on sys.path before importing it, call the local server or
+# model at the URL given on the command line, and start fixed local programs.
+"scripts/**" = ["E402", "S310", "S603"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's dependency markers are meant to be called in defaults.
+extend-immutable-calls = [
+    "fastapi.Depends", "fastapi.Query", "fastapi.Path", "fastapi.Body",
+    "fastapi.File", "fastapi.Form", "fastapi.Header", "fastapi.Cookie", "fastapi.Security",
+]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["verdict"]
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+check_untyped_defs = true
+show_error_codes = true
+pretty = false
+
+[[tool.mypy.overrides]]
+# Libraries without type information.
+module = ["sklearn.*", "scipy.*", "openpyxl.*", "duckdb.*", "torch.*", "transformers.*",
+          "trl.*", "peft.*", "accelerate.*", "datasets.*", "matplotlib.*", "google.*", "pandas.*",
+          "pyarrow.*"]
+ignore_missing_imports = true
+

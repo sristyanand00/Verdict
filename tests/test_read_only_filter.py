@@ -9,7 +9,6 @@ import sys
 import types
 
 import pytest
-
 from verdict.api.state import Database
 from verdict.connectors.duckdb import DuckDBConnector
 from verdict.connectors.postgres import PostgresConnector

@@ -1,5 +1,4 @@
 import pytest
-
 from verdict.engine import llm
 from verdict.engine.llm import FixedWriter, GeminiWriter, LLMError
 
@@ -43,13 +42,12 @@ def test_fixed_writer_cycles():
 
 def test_gemini_retry_sleep_respects_deadline(monkeypatch):
     import sys
-    import time
     import types
 
     sleeps: list[float] = []
 
     class DummyClient:
-        class models:
+        class models:  # noqa: N801  (mirrors the genai client's attribute)
             @staticmethod
             def generate_content(**kw):
                 raise RuntimeError("429 quota exceeded")

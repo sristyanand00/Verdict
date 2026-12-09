@@ -6,12 +6,13 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("transformers")
 pytest.importorskip("tokenizers")
 
-from tests.fixtures import make_tiny_db  # noqa: E402
-from tests.test_grpo import _tiny_model, _tiny_tokenizer  # noqa: E402
 from verdict.data.loaders import BirdTask  # noqa: E402
 from verdict.train.evaluation import OUTCOME, score_texts  # noqa: E402
 from verdict.train.reward import SQLRewardFunction  # noqa: E402
 from verdict.train.rollout import GenerationConfig, generate_ids  # noqa: E402
+
+from tests.fixtures import make_tiny_db  # noqa: E402
+from tests.test_grpo import _tiny_model, _tiny_tokenizer  # noqa: E402
 
 PROMPTS = [
     "Question Schema",
@@ -45,7 +46,7 @@ def test_batched_sampling_keeps_prompt_order_and_group_size(model_and_tok):
     config = GenerationConfig(temperature=0.9, max_tokens=4)
     rollouts = generate_ids(model, tok, PROMPTS, n_completions=3, config=config, amp=False, batch_size=2)
     assert len(rollouts) == len(PROMPTS)
-    for prompt, r in zip(PROMPTS, rollouts):
+    for prompt, r in zip(PROMPTS, rollouts, strict=False):
         assert r.prompt_ids == tok(prompt, add_special_tokens=False)["input_ids"]
         assert len(r.completion_ids) == len(r.texts) == 3
         assert tok.pad_token_id not in r.completion_ids[0]
@@ -84,7 +85,7 @@ def test_out_of_memory_retries_in_smaller_pieces(model_and_tok, monkeypatch):
     config = GenerationConfig(temperature=0.9, max_tokens=4)
     rollouts = generate_ids(model, tok, PROMPTS, n_completions=4, config=config, amp=False, batch_size=2)
     assert len(rollouts) == len(PROMPTS)
-    for prompt, r in zip(PROMPTS, rollouts):
+    for prompt, r in zip(PROMPTS, rollouts, strict=False):
         assert r.prompt_ids == tok(prompt, add_special_tokens=False)["input_ids"]
         assert len(r.completion_ids) == len(r.texts) == 4
     assert max(c for c in calls if c <= 2) == 2

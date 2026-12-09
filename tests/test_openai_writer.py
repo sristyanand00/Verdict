@@ -5,7 +5,6 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
-
 from verdict.engine.llm import LLMError, OpenAICompatWriter
 
 
@@ -124,7 +123,7 @@ def test_local_qwen_uses_the_production_prompt_version_by_default(monkeypatch):
 
 def test_local_qwen_training_prompt_and_low_parallelism_are_opt_in(monkeypatch):
     from verdict.api.state import default_models, make_writer
-    from verdict.engine.generate import QWEN_SYSTEM_INSTRUCTION
+    from verdict.engine.prompts import QWEN_V1_SYSTEM as QWEN_SYSTEM_INSTRUCTION
 
     monkeypatch.setenv("VERDICT_QWEN_MAX_PARALLEL", "1")
     monkeypatch.delenv("VERDICT_QWEN_PROMPT_VERSION", raising=False)
