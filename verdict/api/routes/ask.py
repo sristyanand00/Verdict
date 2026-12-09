@@ -26,6 +26,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from verdict.agents.roster import RosterError
 from verdict.api.auth import current_user, is_admin, require
 from verdict.api.deps import get_database, state, tested_trust
 from verdict.api.present import trust_ask_response
@@ -59,7 +60,20 @@ def cache_key(s, db_id: str, question: str, model_id: str, second_id: str, versi
     # knowledge version, so answers made under the old rules are not served either.
     parts = [ENGINE, current_org_id(), role, db_id, normalize(question), model_id, second_id, str(v)]
     parts += prompt_key_part(s, model_id)
+    parts += roster_key_part(s)
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+
+
+def roster_key_part(s) -> list[str]:
+    """The agent setup an answer was made under: the org's active profile (by its config hash)
+    and the deployment roster and policy. Activating, rolling back or changing either means a
+    cached answer from the old setup is never served (it could have passed a weaker policy)."""
+    org = current_org_id()
+    profile = s.store.active_profile(org) if org else None
+    p = s.agent_policy
+    return [(profile or {}).get("config_sha256") or "no-profile",
+            ",".join(f"{k}={v}" for k, v in sorted(s.agent_models.items())),
+            f"{p.independence}:{','.join(sorted(p.allowed_vendors or ()))}:{p.rows_to_private_only}"]
 
 
 def prompt_key_part(s, model_id: str) -> list[str]:
@@ -96,10 +110,13 @@ def _prepare_ask(
     """Validate ask inputs, build thread context, enforce limits, and reserve credits."""
     settings = s.settings()
     db = get_database(s, database_id or settings["database_id"], user)
-    if db.engine != "sqlite":
+    # The org's own connections run the full trust flow through their read-only connector.
+    # The provider's legacy VERDICT_POSTGRES_DSN database has no tenant policy, so it stays out.
+    if db.engine != "sqlite" and db.source != "connection":
         raise HTTPException(
             400,
-            "Ask currently supports SQLite and uploaded files; use /api/sql/run for external PostgreSQL databases.",
+            "Ask supports SQLite, uploaded files and your organization's connections; "
+            "use /api/sql/run for the provider's PostgreSQL database.",
         )
     model = s.model(model_id or settings["model"])
     if model is None:
@@ -437,6 +454,9 @@ def _pipeline(
         raise HTTPException(503, MODEL_DOWN) from None
     except HTTPException:
         raise
+    except RosterError as e:
+        # The agent configuration breaks the org's policy: refused, never run on a weaker setup.
+        raise HTTPException(409, f"Agent configuration refused: {e}. You were not charged.") from None
     except Exception:
         # Any other failure is the server's, not the question's.
         log.exception("ask failed")
@@ -444,6 +464,9 @@ def _pipeline(
     analyst = run.result.call("primary_analyst")
     if run.result.plan is None and analyst is not None and (analyst.error or "").startswith("LLMError"):
         raise HTTPException(503, MODEL_DOWN)
+    if run.result.plan is None and analyst is not None and (analyst.error or "").startswith("timed out"):
+        # No plan because the model ran out of time: the question was never answered, so not charged.
+        raise HTTPException(504, TOO_SLOW)
     stage("verifying", f"Trust decision: {run.result.final_decision().decision}")
     options = alternative_options(run, db)
     resp = trust_ask_response(

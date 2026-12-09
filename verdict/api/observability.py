@@ -112,6 +112,11 @@ COUNTERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "verdict_trust_decisions_total": ("Trust-engine decisions (ALLOW, REVIEW, BLOCK).", ("decision",)),
     "verdict_agent_calls_total": ("Agent (LLM) calls, by agent and outcome (ok, error, timeout).",
                                   ("agent", "outcome")),
+    "verdict_agent_seconds_total": ("Time spent in agent calls, by agent (divide by calls for the mean).",
+                                    ("agent",)),
+    "verdict_db_queries_total": ("Queries run on customer databases, by engine and outcome.", ("engine", "outcome")),
+    "verdict_db_query_seconds_total": ("Time spent running customer-database queries, by engine.", ("engine",)),
+    "verdict_audit_write_failures_total": ("Audit events that could not be written.", ()),
 }
 
 #: psycopg_pool get_stats() key -> (gauge, help). PostgreSQL only.
@@ -140,6 +145,18 @@ def record_trust_run(decision: str, calls: Iterable[object]) -> None:
         outcome = "ok" if not error else ("timeout" if "timeout" in error.lower() or "timed out" in error.lower()
                                           else "error")
         METRICS.inc("verdict_agent_calls_total", (agent if agent in _AGENTS else "other", outcome))
+        started, finished = getattr(c, "started_at", None), getattr(c, "finished_at", None)
+        if isinstance(started, (int, float)) and isinstance(finished, (int, float)) and finished >= started:
+            METRICS.inc("verdict_agent_seconds_total", (agent if agent in _AGENTS else "other",), finished - started)
+
+
+def record_db_query(engine: str, status: str, elapsed_ms: float | None) -> None:
+    """Count one query on a customer database (engine is a fixed name, status ok/blocked/timeout/error)."""
+    engine = engine if engine in ("sqlite", "duckdb", "postgres", "snowflake", "bigquery", "databricks") else "other"
+    METRICS.inc("verdict_db_queries_total", (engine, status if status in ("ok", "blocked", "timeout", "error",
+                                                                        "crashed") else "other"))
+    if elapsed_ms:
+        METRICS.inc("verdict_db_query_seconds_total", (engine,), elapsed_ms / 1000)
 
 
 def _status_class(code: int) -> str:

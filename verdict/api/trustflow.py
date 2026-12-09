@@ -19,7 +19,9 @@ from fastapi import HTTPException
 from verdict.agents.context import AgentContext, build_context
 from verdict.agents.pipeline import PipelineResult, Providers, run_pipeline
 from verdict.agents.provider import WriterProvider
+from verdict.agents.roster import Roster, independence_check, resolve_roster
 from verdict.agents.schemas import AnalystPlan
+from verdict.api.audit_log import audit
 from verdict.api.deps import run_sql
 from verdict.api.observability import record_trust_run
 from verdict.api.routes.data import database_tables
@@ -39,6 +41,7 @@ class TrustRun:
     receipt: dict
     contract_rows: list[dict]
     knowledge: dict | None = None      # the database's approved knowledge used in the run
+    roster: Roster | None = None       # which model played each agent role (None: no agents)
 
 
 def s_knowledge(run: TrustRun) -> dict:
@@ -55,15 +58,15 @@ def relationships(db) -> list[str]:
             for r in profile_database(db.path).relationships]
 
 
-def knowledge_passages(s, db_id: str) -> list[Passage]:
+def knowledge_passages(s, db_id: str, limit: int = MAX_KNOWLEDGE) -> list[Passage]:
     """Approved knowledge of the database (meanings, approved examples) as passages:
     data for the agents, inside the prompt's data block, never instructions."""
     kn = s.store.knowledge(db_id)
-    out = []
-    for m in kn.get("meanings", [])[:MAX_KNOWLEDGE]:
+    out: list[Passage] = []
+    for m in kn.get("meanings", [])[:limit]:
         hint = f" (SQL hint: {m['sql_hint']})" if m.get("sql_hint") else ""
         out.append(Passage(id=m["id"], document_id="meaning", text=f"{m['term']}: {m['definition']}{hint}", score=1.0))
-    for e in kn.get("examples", [])[: MAX_KNOWLEDGE - len(out)]:
+    for e in kn.get("examples", [])[: max(0, limit - len(out))]:
         out.append(Passage(id=e["id"], document_id="approved_example",
                            text=f"Question: {e['question']}\nApproved SQL: {e['sql']}", score=1.0))
     return out
@@ -107,29 +110,50 @@ def build_trust_context(s, user: dict, db, question: str, conversation: str | No
     tables = {t["name"]: [c["name"] for c in t["columns"]] for t in database_tables(db)}
     stored = s.store.get_data_policy(org, db.id)
     rows = s.store.approved_contracts(org, db.id)
+    # The org's active profile decides whether approved knowledge is retrieved, and how much.
+    from verdict.intelligence.profiles import active_profile
+
+    profile = active_profile(s.store, org)
+    retrieval = (profile or {}).get("config", {}).get("retrieval") or {}
+    limit = 0 if retrieval.get("enabled") is False else int(retrieval.get("max_passages") or MAX_KNOWLEDGE)
     ctx = build_context(
         question=question, database_id=db.id, dialect=db.engine,
         principal=Principal(org_id=org, user_id=user["id"], roles=frozenset({org_role(user)})),
         tables=tables, contract_rows=rows,
-        passages=knowledge_passages(s, db.id) + (
+        passages=(knowledge_passages(s, db.id, limit) if limit else []) + (
             [Passage(id="turns", document_id="previous_turns", text=conversation, score=1.0)] if conversation else []),
         policy=DataPolicy.model_validate(stored) if stored else None, relationships=relationships(db),
     )
     return ctx, rows
 
 
-def providers_for(s, model, second=None, wrap=None) -> Providers:
-    """One writer per role (no state shared between Agent 1 and Agent 2). Agent 2
-    uses ``second`` only if it is a private model; otherwise the main model.
+def roster_for(s, user: dict | None, model, second=None) -> Roster:
+    """Which model plays each agent role (verdict/agents/roster.py): the org's active
+    intelligence profile, else the deployment defaults, else ``model``. ``second``
+    (the user's second-model setting) becomes the challenger only if it is private
+    and no profile or default names one. Raises RosterError when the choice breaks policy."""
+    from verdict.intelligence.profiles import active_profile, policy_of
+
+    profile = active_profile(s.store, (user or {}).get("org_id")) if user else None
+    if profile is not None:
+        cfg = profile["config"]
+        return resolve_roster(s.model, model, cfg.get("agents") or {}, policy_of(cfg), f"profile v{profile['version']}")
+    configured = dict(s.agent_models)
+    if second is not None and getattr(second, "private", False) and "challenger" not in configured:
+        configured["challenger"] = second.id
+    source = "deployment" if s.agent_models else "request"
+    return resolve_roster(s.model, model, configured, s.agent_policy, source)
+
+
+def providers_for(s, roster: Roster, wrap=None) -> Providers:
+    """One writer per role, from the roster (no state shared between agents).
     ``wrap``: applied to each writer (usage metering)."""
-    if second is not None and not getattr(second, "private", False):
-        second = None
 
     def make(m) -> WriterProvider:
         w = s.writer_factory(m)
         return WriterProvider(wrap(w) if wrap else w, name=m.id)
 
-    return Providers(make(model), make(second or model), make(model))
+    return Providers(make(roster.analyst), make(roster.challenger), make(roster.verifier))
 
 
 def write_receipt(s, user: dict, run_ctx: AgentContext, result: PipelineResult, contract_rows: list[dict],
@@ -156,17 +180,29 @@ def run_trust(
     """The whole run; call from a worker thread (it starts its own event loop).
     ``conversation``: earlier turns of the thread, given to the agents as data."""
     ctx, rows = build_trust_context(s, user, db, question, conversation)
-    providers = providers_for(s, model, second, wrap) if use_agents else None
+    roster = roster_for(s, user, model, second) if use_agents else None
+    providers = providers_for(s, roster, wrap) if roster is not None else None
     kwargs = {} if agent_timeout_s is None else {"agent_timeout_s": agent_timeout_s}
     kn = s.store.knowledge(db.id)
     result = asyncio.run(run_pipeline(ctx, providers, lambda sql: run_sql(db, sql),
                                       candidate=candidate, use_agents=use_agents,
                                       result_checks=lambda r, sql: knowledge_checks(
                                           question, r, kn, {t.name: t.columns for t in ctx.tables}, sql),
+                                      extra_checks=[independence_check(roster)] if roster else [],
                                       **kwargs))
+    extra = {**(extra or {}), "agent_roster": roster.describe() if roster else None}
     receipt = write_receipt(s, user, ctx, result, rows, ask_id=ask_id, extra=extra)
     record_trust_run(result.final_decision().decision, result.calls)   # /metrics
-    return TrustRun(ctx, result, receipt, rows, kn)
+    ex = result.execution
+    audit(s.store, user, "trust.run", receipt["id"], {      # model calls and database access, no content
+        "decision": result.final_decision().decision, "database_id": db.id, "engine": db.engine,
+        "rows": len(ex.rows) if ex is not None and ex.ok else None,
+        "elapsed_ms": ex.elapsed_ms if ex is not None else None,
+        "roster_source": roster.source if roster else "deterministic",
+        "agents": [{"agent": c.agent, "model": c.provider, "ok": c.ok, "retries": c.transient_retries,
+                    "ms": round((c.finished_at - c.started_at) * 1000)} for c in result.calls],
+    })
+    return TrustRun(ctx, result, receipt, rows, kn, roster)
 
 
 def alternative_options(run: TrustRun, db) -> list[dict] | None:
