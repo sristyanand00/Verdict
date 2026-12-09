@@ -97,3 +97,26 @@ def test_server_errors_do_not_show_internals(env, monkeypatch):
     monkeypatch.setattr(ask_route, "run_trust", explode)
     r = client.post("/api/ask", json={"question": "q", "database_id": "tiny", "model": "fixed"})
     assert r.status_code == 500 and "dbpass" not in r.text and "postgresql" not in r.text
+
+
+def _access_record(*args):
+    """A record shaped like uvicorn's access log: five positional args."""
+    return logging.getLogger("uvicorn.access").makeRecord(
+        "uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d', args, None)
+
+
+def test_uvicorn_access_lines_format_without_traceback():
+    from uvicorn.logging import AccessFormatter
+
+    install_logging()
+    record = _access_record("127.0.0.1:5000", "GET", "/api/health", "1.1", 200)
+    assert len(record.args) == 5   # kept intact for AccessFormatter to unpack
+    line = AccessFormatter(fmt='%(client_addr)s - "%(request_line)s" %(status_code)s',
+                           use_colors=False).format(record)
+    assert line == '127.0.0.1:5000 - "GET /api/health HTTP/1.1" 200 OK'
+
+
+def test_secret_in_args_is_still_redacted():
+    install_logging()
+    record = _access_record("127.0.0.1:5000", "GET", "/cb?access_token=abc123xyz", "1.1", 200)
+    assert record.args == () and "abc123xyz" not in record.getMessage() and "***" in record.getMessage()

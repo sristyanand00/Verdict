@@ -37,7 +37,14 @@ def _redacting_factory(old: Any):
             message = record.getMessage()
         except Exception:  # noqa: BLE001  (a bad format string must not lose the record)
             message = str(record.msg)
-        record.msg, record.args = redact(message), ()
+        # getMessage() has already merged args into the text, so a secret that only
+        # appears after formatting (e.g. a DSN passed as an arg) is caught here.
+        # Rewrite msg/args only when redaction changed something: formatters that
+        # read record.args themselves (uvicorn's AccessFormatter unpacks exactly
+        # five) must keep them, or every request logs a traceback.
+        redacted = redact(message)
+        if redacted != message:
+            record.msg, record.args = redacted, ()
         record.request_id = REQUEST_ID.get()   # "" outside a request
         if record.exc_info and record.exc_info[0] is not None:
             record.exc_text = redact("".join(traceback.format_exception(*record.exc_info)).rstrip())
