@@ -14,7 +14,7 @@ PG_APP_TESTS := tests/test_api.py tests/test_cache.py tests/test_accounts.py tes
 	tests/test_connections.py tests/test_audit_and_ops.py tests/test_security_regressions.py
 COMPOSE_PG  := docker compose -f docker-compose.yml -f docker-compose.postgres.yml
 
-.PHONY: help install dev dev-web test test-pg lint typecheck build migrate migrate-status \
+.PHONY: help install dev dev-web test test-pg test-web lint typecheck build migrate migrate-status \
 	pg-start pg-stop docker-pg docker-pg-down check
 
 help:            ## list the targets
@@ -32,6 +32,9 @@ dev-web:         ## the frontend dev server on :5173 (calls the API on :8000)
 
 test:            ## full test suite (PostgreSQL tests run if a server is up, else skip)
 	uv run pytest -q
+
+test-web:        ## frontend unit and UI rendering tests
+	cd frontend && npm test
 
 test-pg:         ## the app-store suites on PostgreSQL (needs a local server: make pg-start)
 	VERDICT_TEST_APP_DB=postgres uv run pytest -q -rs -p no:cacheprovider $(PG_APP_TESTS)
@@ -65,4 +68,4 @@ docker-pg:       ## the image on PostgreSQL 16 + pgvector (needs the three passw
 docker-pg-down:  ## stop it and remove its volumes
 	$(COMPOSE_PG) down -v
 
-check: lint typecheck test build  ## everything CI checks, except the PostgreSQL and Docker jobs
+check: lint typecheck test test-web build  ## everything CI checks, except the PostgreSQL and Docker jobs

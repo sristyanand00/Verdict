@@ -4,7 +4,7 @@ Describe the changes in this pull request and link any related issue.
 ## Verification Checklist
 - [ ] `.venv/bin/pytest -q` passes completely
 - [ ] `.venv/bin/python scripts/eval_v1.py --mode offline --attempts 4 --out /tmp/v1_eval_report.json` exits `0` (24/24)
-- [ ] `cd frontend && npm run lint && npm run build` reports 0 errors and 0 warnings
+- [ ] `cd frontend && npm run lint && npm test && npm run build` reports 0 errors and 0 warnings
 - [ ] `.venv/bin/python scripts/e2e_browser_check.py` passes across all SPA routes
 
 ## Security & Hygiene Checklist

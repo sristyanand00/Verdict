@@ -34,8 +34,8 @@ Every pull request must pass all local checks and CI gates before merge:
 # Curated 24-case offline regression benchmark
 .venv/bin/python scripts/eval_v1.py --mode offline --attempts 4 --out /tmp/v1_eval_report.json
 
-# Frontend lint (0 errors, 0 warnings) and production build
-cd frontend && npm run lint && npm run build && cd ..
+# Frontend lint (0 errors, 0 warnings), unit tests, and production build
+cd frontend && npm run lint && npm test && npm run build && cd ..
 
 # Headless browser SPA smoke check
 .venv/bin/python scripts/e2e_browser_check.py

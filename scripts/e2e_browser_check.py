@@ -33,8 +33,16 @@ ROUTES = (
     "/knowledge",
     "/contracts",
     "/trust",
+    "/audit",
+    "/agents",
+    "/profiles",
     "/performance",
+    "/connections",
     "/organization",
+    "/organization/members",
+    "/organization/api-keys",
+    "/organization/policies",
+    "/usage",
 )
 
 
