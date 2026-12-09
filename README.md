@@ -28,6 +28,7 @@ may be released, needs a person, or must be refused, and shows why.
 | Tenant data sources: PostgreSQL (tested end to end), Snowflake, BigQuery, Databricks (adapters tested against driver fakes only) | `verdict/connectors/`, `/api/connections` | See [ARCHITECTURE.md](docs/ARCHITECTURE.md#4-enterprise-data-sources) |
 | Multi-tenancy: orgs, RBAC, PostgreSQL row-level security, encrypted credentials, audit log, retention | `verdict/store/`, `verdict/rbac.py` | Done, tested on SQLite and PostgreSQL 16 |
 | External verification API for other agents and apps | `POST /v1/verify` | Done, tested |
+| Python client (`verdict-client`): `verify`, `ask`, `receipt`, `databases`; sync and async; typed models, error classes, retries on 429/503 | [`clients/python/`](clients/python/README.md) | Done, tested with mocked HTTP and against a local server in deterministic mode; not on PyPI |
 | Operations: migrations, pooled connections, `/health`, `/ready`, `/metrics`, request ids, Docker | `verdict/store/migrate.py`, `verdict/api/` | Done; image smoke test runs in CI |
 | Web app: Ask, Trust Center, Contracts, Agents, Profiles, Connections, Audit Log, Performance, Organization | `frontend/` | Done |
 | DemoShop: a deterministic demo database (10,000 orders) with five approved contracts, a data policy and planted traps | `examples/demo_shop/`, `verdict/demo_shop.py`, `make demo` | Done, tested (data, seeding, trust decisions on hand-written SQL); not yet run with live models |
@@ -92,6 +93,7 @@ verdict/
   eval/          benchmark, mutation suite, trust run, DemoShop exam (questions/, pipeline_eval.py);
                  legacy/ = the retired agreement engine
   train/         SFT and GRPO (optional extra, not in the image)
+clients/python/  verdict-client, the Python SDK for /v1/verify (separate package)
 frontend/        React + TypeScript web app
 docs/            architecture, API, deployment, trust run, load test
 docker/          PostgreSQL init (roles, pgvector)

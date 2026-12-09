@@ -238,6 +238,7 @@ tuned on `dev` only. Rules and the review checklist: `verdict/eval/questions/REA
 | A fixed question set with an answer key, and a runner through the whole pipeline (Agent 1 included) with honest metrics | done, tested offline with scripted agents (scripted test split: 0 false ALLOW, 95.9% accuracy); **not yet run live**; questions not yet human-reviewed | `eval/questions/`, `eval/pipeline_eval.py`, `scripts/build_answer_key.py`, `results/pipeline_eval/` |
 | Demo data on a fresh clone: database, approved contracts, policy, demo logins | done, tested; built on server start if missing; not yet run with live models | `examples/demo_shop/`, `demo_shop.py`, `scripts/seed_demo.py` |
 | Clean server logs (credential redaction without breaking uvicorn access lines) | done, tested | `api/logs.py` |
+| Python SDK for `/v1/verify` (and ask, receipt, databases), sync and async | done: unit tests with mocked HTTP; quickstart and opt-in live test run against a local server in deterministic mode; `full` mode not run live; not published to PyPI | `clients/python/` |
 
 ## 11. Remaining gaps
 
@@ -277,6 +278,10 @@ tuned on `dev` only. Rules and the review checklist: `verdict/eval/questions/REA
   reported as a tautology (t12). A live `/api/evaluations/run` of the whole split runs inside the HTTP
   request (no background job), and the run's receipts live in a temporary store: the CLI copies the
   worst cases' receipts next to its report, the API does not keep them.
+- **Python SDK** (`clients/python/`): installed from the repository only (not on PyPI). The server
+  sends no `Retry-After` on 429 (rate limit) or on the 503 "busy" of `/v1/verify` and `/api/ask`,
+  so the client falls back to short backoff (1 s, 2 s) that rarely outlasts a per-minute limit.
+  `mode="full"` verification through the SDK has not been run against a live model.
 - **Tenant fine-tuning pipeline** (data export with consent, training, evaluation, serving) is
   outside this codebase; profiles only reference authorized adapters.
 - **From the security review, not yet done** (each bounded, none a tenant-isolation hole):
