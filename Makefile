@@ -10,7 +10,8 @@ PG_APP_TESTS := tests/test_api.py tests/test_cache.py tests/test_accounts.py tes
 	tests/test_upload_limits.py tests/test_contracts.py tests/test_agents.py tests/test_receipts.py \
 	tests/test_store_postgres.py tests/test_trust_engine.py tests/test_mutations.py tests/test_vectors.py \
 	tests/test_verify_and_org.py tests/test_logs.py tests/test_pool_and_migrations.py \
-	tests/test_observability.py tests/test_e2e_flows.py
+	tests/test_observability.py tests/test_e2e_flows.py tests/test_agent_roster.py tests/test_profiles.py \
+	tests/test_connections.py tests/test_audit_and_ops.py tests/test_security_regressions.py
 COMPOSE_PG  := docker compose -f docker-compose.yml -f docker-compose.postgres.yml
 
 .PHONY: help install dev dev-web test test-pg lint typecheck build migrate migrate-status \

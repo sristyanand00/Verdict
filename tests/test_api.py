@@ -183,7 +183,10 @@ def test_trusted_answer(env):
     assert r["approval_status"] == "not_required"
     assert {c["key"] for c in r["checks"]} >= {"read_only_sql", "authorized_columns", "execution_ok",
                                               "challenger_review", "verifier_supported"}
-    assert all(c["status"] == "pass" for c in r["checks"])
+    # Every check passed, except that agent independence is shown as not required (off), naming the shared model.
+    indep = next(c for c in r["checks"] if c["key"] == "agent_independence")
+    assert indep["status"] == "off" and "fixed" in indep["detail"]
+    assert all(c["status"] == "pass" for c in r["checks"] if c["key"] != "agent_independence")
     assert r["groups"] == [] and r["n_attempts"] == 1 and r["agreement_level"] is None
     assert r["trust"]["challenger_view"]["interpretation"] and r["tested_trust"] is None
 
