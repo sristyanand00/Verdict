@@ -120,6 +120,7 @@ describe('API client integration, SSE streaming, cancellation, and error handlin
       await apiMod.api.runAgents('Count orders', 'olist')
       await apiMod.api.verifyCandidate({ question: 'Count orders', database_id: 'olist', sql: 'SELECT COUNT(*) FROM orders' })
       await apiMod.api.adminStats()
+      await apiMod.api.runEvaluation({ suite: 'demo_shop_v1', agents: 'scripted', split: 'dev' })
 
       assert.equal(mock.calls[1].url, '/api/connections')
       assert.equal(mock.calls[1].method, 'POST')
@@ -133,6 +134,7 @@ describe('API client integration, SSE streaming, cancellation, and error handlin
       assert.equal(mock.calls[10].url, '/api/agents/run')
       assert.equal(mock.calls[11].url, '/v1/verify')
       assert.equal(mock.calls[12].url, '/api/admin/stats')
+      assert.deepEqual(mock.calls[13].json, { suite: 'demo_shop_v1', agents: 'scripted', split: 'dev' })
     } finally {
       mock.restore()
       apiMod.setToken(null)

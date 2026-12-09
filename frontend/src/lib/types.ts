@@ -848,7 +848,13 @@ export type EvaluationSuite = {
   id: string
   cases: number
   categories: string[]
+  /** demo_shop_v1: all items, and items per split (dev for tuning, test for reported numbers) */
+  items?: number
+  splits?: Record<string, number>
 }
+
+/** A Wilson 95% confidence interval [low, high]; null when there were no items. */
+export type Interval = [number, number] | null
 
 export type EvaluationSummary = {
   agents: string
@@ -857,18 +863,39 @@ export type EvaluationSummary = {
   false_allow_rate: number
   false_block_rate: number
   review_rate: number
-  semantic_accuracy: number
+  /** shop-v1 only */
+  semantic_accuracy?: number | null
   security_violations: number
   latency_ms_mean: number
   latency_ms_p95: number
   tokens: number
-  cost: number
-  by_category: Record<string, { cases: number; accuracy: number }>
+  /** "n/a" when a model has no configured price */
+  cost: number | string
+  by_category: Record<string, { cases: number; accuracy: number; false_allow_rate?: number | null }>
   decisions: Record<string, number>
   challenger_detection_rate?: number
   evidence_verification_accuracy?: number
   shared_error_rate?: number
   pipeline_reliability?: number
+  // demo_shop_v1 (the DemoShop exam through the whole pipeline)
+  suite?: string
+  split?: string
+  clarify_rate?: number
+  coverage?: number
+  answer_accuracy?: number | null
+  accuracy_among_allows?: number | null
+  false_allow_ci95?: Interval
+  false_block_ci95?: Interval
+  accuracy_ci95?: Interval
+  ablation?: {
+    false_allow_rate: number
+    accuracy: number
+    review_rate: number
+    coverage: number
+    moved_to_review: number
+    false_allows_prevented: number
+    false_reviews_added: number
+  }
 }
 
 export type EvaluationCase = {
