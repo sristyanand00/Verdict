@@ -70,13 +70,15 @@ class Remote:
         self.ask_limit_s = None          # not known from outside
 
     def call(self, path: str, body: dict | None = None) -> tuple[int, dict]:
-        req = urllib.request.Request(
+        if not self.base.startswith(("http://", "https://")):
+            raise ValueError(f"VERDICT_LIVE_URL must be http(s), not {self.base!r}")
+        req = urllib.request.Request(  # noqa: S310  (http/https: checked above)
             self.base + path, data=None if body is None else json.dumps(body).encode("utf-8"),
             headers={"Content-Type": "application/json",
                      **({"Authorization": f"Bearer {self.token}"} if self.token else {})},
             method="GET" if body is None else "POST")
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:   # noqa: S310 (a URL the tester set)
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:  # noqa: S310  (http/https: checked above)
                 return r.status, json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             try:
@@ -90,7 +92,6 @@ class Local:
 
     def __init__(self, tmp: Path, monkeypatch: pytest.MonkeyPatch):
         from fastapi.testclient import TestClient
-
         from verdict import demo_shop
         from verdict.api.main import create_app
         from verdict.api.state import AppState

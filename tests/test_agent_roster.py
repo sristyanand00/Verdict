@@ -302,7 +302,7 @@ def test_the_agent_call_timeout_comes_from_the_environment():
     from verdict.agents.roster import AgentDecoding, agent_provider
 
     env = {"VERDICT_AGENT_CALL_TIMEOUT_S": "900"}
-    d = AgentDecoding.from_env(lambda k, default: env.get(k, default))
+    d = AgentDecoding.from_env(env.get)
     assert d.call_timeout_s == 900.0
     m = ModelEntry("q", "Q", "openai", True, base_url="http://127.0.0.1:11434/v1", model="x")
     p = agent_provider(m, "analyst", decoding=d, writer_factory=lambda _: None)

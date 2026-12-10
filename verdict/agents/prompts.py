@@ -145,8 +145,8 @@ def context_payload(ctx: AgentContext) -> dict:
 
 #: Marks around the v2 worked examples. They are not data markers: the example is part of the
 #: instructions (written here), and the data block keeps its own nonce.
-EXAMPLE_START = "=== EXAMPLE START (an invented car rental company, NOT this company: do not reuse its tables, " \
-    "names or numbers) ==="
+EXAMPLE_START = ("=== EXAMPLE START (an invented car rental company, NOT this company: do not reuse its tables, "
+                 "names or numbers) ===")
 EXAMPLE_END = "=== EXAMPLE END ==="
 
 #: The invented company of every v2 example: two tables and one contract.
