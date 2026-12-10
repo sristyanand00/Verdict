@@ -7,7 +7,20 @@ from environment variables, so the same code runs everywhere:
     VERDICT_OLIST_PATH      path of the Olist SQLite file
     VERDICT_DATABASES       databases offered, comma-separated ids (see KNOWN_DATABASES)
     VERDICT_QWEN_URL        OpenAI-compatible server, e.g. http://127.0.0.1:11434/v1
-    VERDICT_QWEN_MODEL      model name on that server, e.g. verdict-qwen
+    VERDICT_QWEN_MODEL      model name on that server, e.g. verdict-qwen (old engine, SQL-only)
+    VERDICT_AGENT_QWEN_MODEL
+                            pinned Ollama tag of the 7B agent model (model id "qwen-coder-7b",
+                            default qwen2.5-coder:7b-instruct-q4_K_M)
+    VERDICT_AGENT_QWEN_JSON_MODE
+                            how the agents ask it for JSON: object | schema | none (default schema)
+    VERDICT_AGENT_LLAMA_MODEL
+                            pinned Ollama tag of Llama 3.1 8B (model id "llama31-8b"); empty
+                            (default) leaves it out. The server roster's challenger.
+    VERDICT_AGENT_LLAMA_JSON_MODE
+                            object | schema | none (default schema)
+    VERDICT_AGENT_OLLAMA_URL
+                            Ollama server of the agent models (default VERDICT_QWEN_URL); per model:
+                            VERDICT_AGENT_QWEN_URL, VERDICT_AGENT_LLAMA_URL
     VERDICT_MODELS_FILE     optional JSON file listing models (replaces the defaults)
     VERDICT_ATTEMPTS        Arena: attempts per question for the own models (default 8)
     VERDICT_CORS_ORIGINS    comma-separated website addresses allowed to call the API
@@ -284,6 +297,10 @@ class ModelEntry:
     #: how the agents ask this model for JSON (kind "openai" only): "object"
     #: (response_format json_object), "schema" (the reply's JSON schema) or "none"
     json_mode: str = "object"
+    #: True for a model that only writes SQL (the fine-tuned verdict-qwen 1.5B of the old
+    #: engine): it cannot fill in the agents' JSON forms, so no agent role may use it
+    #: (verdict/agents/roster.py refuses it).
+    sql_only: bool = False
 
     @property
     def prompt_style(self) -> str:
@@ -328,6 +345,42 @@ def _qwen_prompt_style() -> str:
     return qwen_prompt_version()
 
 
+#: Open-weight agent models served by Ollama: id -> (label, variable prefix, default tag).
+#: <prefix>_MODEL is the tag, <prefix>_JSON_MODE the JSON mode, <prefix>_URL the server
+#: (else VERDICT_AGENT_OLLAMA_URL, else VERDICT_QWEN_URL), e.g. an SSH tunnel to a GPU server. Tags are pinned to a quantization (``ollama show`` gives the digest,
+#: recorded in docs/DEPLOYMENT.md); a "latest" alias would change under a running deployment.
+#: An empty default tag leaves the model out unless its variable is set.
+AGENT_OLLAMA_MODELS = {
+    "qwen-coder-7b": ("Qwen2.5-Coder 7B (agents), private", "VERDICT_AGENT_QWEN",
+                      "qwen2.5-coder:7b-instruct-q4_K_M"),
+    "llama31-8b": ("Llama 3.1 8B (agents), private", "VERDICT_AGENT_LLAMA", ""),
+}
+#: JSON mode verified on Ollama for these models (docs/DEPLOYMENT.md, "Agent models").
+DEFAULT_AGENT_JSON_MODE = "schema"
+
+
+def agent_models(base_url: str) -> list[ModelEntry]:
+    """The open-weight models that play agent roles (one request at a time: Ollama on a
+    laptop or a single-GPU server runs one generation per model at once anyway)."""
+    out = []
+    shared_url = os.environ.get("VERDICT_AGENT_OLLAMA_URL", "").strip() or base_url
+    for mid, (label, prefix, default_tag) in AGENT_OLLAMA_MODELS.items():
+        tag_env, json_env = f"{prefix}_MODEL", f"{prefix}_JSON_MODE"
+        url = os.environ.get(f"{prefix}_URL", "").strip() or shared_url
+        tag = os.environ.get(tag_env, default_tag).strip()
+        if not tag or tag.lower() == "off":
+            continue
+        json_mode = os.environ.get(json_env, DEFAULT_AGENT_JSON_MODE).strip().lower()
+        if json_mode not in JSON_MODES:
+            raise ValueError(f"{json_env} must be one of {', '.join(JSON_MODES)}, not {json_mode!r}")
+        out.append(ModelEntry(
+            mid, label, "openai", True, base_url=url, model=tag,
+            max_parallel=max(1, int(os.environ.get("VERDICT_AGENT_MAX_PARALLEL", "1"))),
+            json_mode=json_mode,
+        ))
+    return out
+
+
 def default_models() -> list[ModelEntry]:
     """The trained Qwen (answers analysts), the base Qwen and outside models (Arena only)."""
     qwen_url = os.environ.get("VERDICT_QWEN_URL", "http://127.0.0.1:11434/v1")
@@ -337,9 +390,10 @@ def default_models() -> list[ModelEntry]:
         ModelEntry(
             "qwen", "Qwen 1.5B (trained), private", "openai", True,
             base_url=qwen_url, model=os.environ.get("VERDICT_QWEN_MODEL", "verdict-qwen"),
-            max_parallel=local_parallel, prompt_version=qwen_style,
+            max_parallel=local_parallel, prompt_version=qwen_style, sql_only=True,
         ),
     ]
+    out += agent_models(qwen_url)
     base = os.environ.get("VERDICT_QWEN_BASE_MODEL", "qwen2.5-coder:1.5b")
     if base.lower() != "off":
         out.append(ModelEntry(
@@ -365,7 +419,7 @@ def load_models() -> list[ModelEntry]:
     """Models from VERDICT_MODELS_FILE if set, else the two defaults.
 
     File format: a JSON list of {"id", "label", "kind", "private", "base_url", "model", "own",
-    "arena_only", "api_key_env", "max_parallel", "prompt_version", "json_mode"} ("prompt_style" is
+    "arena_only", "api_key_env", "max_parallel", "prompt_version", "json_mode", "sql_only"} ("prompt_style" is
     read as an old name for "prompt_version"; "json_mode" is object, schema or none, default object). "own" defaults to true for
     kind "openai" (vLLM or Ollama serving Qwen) and false for kind "gemini".
     """
@@ -389,7 +443,7 @@ def load_models() -> list[ModelEntry]:
             arena_only=bool(m.get("arena_only", False)), api_key_env=m.get("api_key_env", ""),
             max_parallel=int(m["max_parallel"]) if m.get("max_parallel") is not None else default_mp,
             prompt_version=get_version(m.get("prompt_version") or m.get("prompt_style") or default_style).name,
-            json_mode=json_mode,
+            json_mode=json_mode, sql_only=bool(m.get("sql_only", False)),
         ))
     return out
 
@@ -656,7 +710,10 @@ class AppState:
         fallback_db = self.preloaded[0].id if self.preloaded else ""
         first_db = next((d.id for d in self.preloaded if d.available), fallback_db)
         s.setdefault("database_id", first_db)
-        s.setdefault("model", self.models[0].id if self.models else "")
+        # The default for Ask: the first model that can play every agent role (not Arena-only,
+        # not SQL-only), else the first model.
+        usable = [m for m in self.models if not m.arena_only and not getattr(m, "sql_only", False)]
+        s.setdefault("model", (usable or self.models)[0].id if self.models else "")
         s.setdefault("second_model", False)
         s.setdefault("second_model_id", next((m.id for m in self.models if m.kind == "gemini"), ""))
         return s

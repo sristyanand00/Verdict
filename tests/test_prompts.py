@@ -244,3 +244,81 @@ def test_run_metadata_has_every_field():
                 "top_p", "max_tokens", "dataset", "scorer_version", "timestamp", "git_commit"):
         assert key in meta
     assert meta["prompt_fingerprint"] == PINNED_FINGERPRINTS["qwen_v1"]
+
+
+# -- the agents' prompts (verdict/agents/prompts.py): v2 worked examples, v1 kept ---------------
+
+def _agent_ctx():
+    from tests.test_agents import ctx
+
+    return ctx()
+
+
+def _agent_prompts(ctx):
+    from verdict.agents import prompts as ap
+    from verdict.agents.schemas import AnalystPlan, ChallengerReview, ChallengerView
+
+    view = ChallengerView.model_validate_json(json.dumps(ap._EX_VIEW))
+    plan = AnalystPlan.model_validate_json(json.dumps(ap._EX_PLAN))
+    review = ChallengerReview.model_validate_json(json.dumps(ap._EX_REVIEW))
+    return [ap.analyst_prompt(ctx), ap.challenger_view_prompt(ctx), ap.challenger_review_prompt(ctx, view, plan),
+            ap.verifier_prompt(ctx, plan, review, [], {"ok": True, "columns": ["n"], "rows": [[1]], "row_count": 1})]
+
+
+def test_agent_prompts_are_v2_by_default_and_v1_stays_available():
+    from verdict.agents import prompts as ap
+    from verdict.intelligence.profiles import prompt_versions
+
+    assert ap.DEFAULT_PROMPT_SET == "v2"
+    assert {v for _, v in ap.PROMPT_SETS["v2"].values()} == {
+        "analyst-v2", "challenger-view-v2", "challenger-review-v2", "verifier-v2"}
+    assert {v for _, v in ap.PROMPT_SETS["v1"].values()} == {
+        "analyst-v1", "challenger-view-v1", "challenger-review-v1", "verifier-v1"}
+    assert set(prompt_versions().values()) == {v for _, v in ap.PROMPT_SETS[ap.PROMPT_SET].values()}
+
+
+def test_prompt_set_is_chosen_by_environment(monkeypatch):
+    from verdict.agents import prompts as ap
+
+    monkeypatch.setenv("VERDICT_AGENT_PROMPTS", "v1")
+    assert ap.prompt_set_from_env() == "v1"
+    monkeypatch.setenv("VERDICT_AGENT_PROMPTS", "v9")
+    with pytest.raises(ValueError, match="VERDICT_AGENT_PROMPTS"):
+        ap.prompt_set_from_env()
+
+
+def test_v2_prompts_carry_one_marked_example_from_another_database(monkeypatch):
+    from verdict.agents import prompts as ap
+
+    for name, pair in ap.PROMPT_SETS["v2"].items():
+        monkeypatch.setattr(ap, name.upper(), pair)
+    for p in _agent_prompts(_agent_ctx()):
+        assert p.version.endswith("-v2")
+        assert p.text.count(ap.EXAMPLE_START) == 1 and p.text.count(ap.EXAMPLE_END) == 1
+        # the example comes before the real data block, and the reminder after it
+        assert p.text.index(ap.EXAMPLE_END) < p.text.rindex(f"<<<DATA {p.nonce}>>>")
+        assert p.text.rstrip().endswith("reply with one JSON object only.")
+        example = p.text[p.text.index(ap.EXAMPLE_START):p.text.index(ap.EXAMPLE_END)]
+        # an invented car rental company: none of the DemoShop's tables or metrics
+        for word in ("orders", "customers", "order_items", "revenue", "demo"):
+            assert word not in example.lower().replace("rental_income", ""), (p.version, word)
+
+
+def test_v2_example_replies_are_valid_agent_outputs():
+    from verdict.agents import prompts as ap
+    from verdict.agents.schemas import AnalystPlan, ChallengerReview, ChallengerView, VerifierReport
+
+    for reply, model in ((ap._EX_PLAN, AnalystPlan), (ap._EX_VIEW, ChallengerView),
+                         (ap._EX_REVIEW, ChallengerReview), (ap._EX_REPORT, VerifierReport)):
+        model.model_validate_json(json.dumps(reply))
+
+
+def test_v1_prompts_are_unchanged_without_an_example(monkeypatch):
+    from verdict.agents import prompts as ap
+
+    for name, pair in ap.PROMPT_SETS["v1"].items():
+        monkeypatch.setattr(ap, name.upper(), pair)
+    for p in _agent_prompts(_agent_ctx()):
+        assert p.version.endswith("-v1") and ap.EXAMPLE_START not in p.text
+        assert p.text.endswith("Do the TASK and reply with the JSON object only.")
+        assert f"<<<DATA {p.nonce}>>>\n{{\n" in p.text          # v1 kept the indented data block
