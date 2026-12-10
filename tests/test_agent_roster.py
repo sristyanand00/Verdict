@@ -263,7 +263,7 @@ def test_a_sql_only_model_cannot_play_any_agent_role():
 def test_verdict_qwen_is_sql_only_and_the_agent_models_come_from_the_environment(monkeypatch):
     from verdict.api.state import default_models
 
-    for k in ("VERDICT_AGENT_QWEN_MODEL", "VERDICT_AGENT_LLAMA_MODEL", "VERDICT_AGENT_OLLAMA_URL",
+    for k in ("VERDICT_AGENT_QWEN_MODEL", "VERDICT_AGENT_LLAMA_MODEL", "VERDICT_AGENT_MISTRAL_MODEL", "VERDICT_AGENT_OLLAMA_URL",
               "VERDICT_AGENT_QWEN_URL", "VERDICT_AGENT_LLAMA_URL", "VERDICT_AGENT_QWEN_JSON_MODE",
               "VERDICT_QWEN_URL", "VERDICT_MODELS_FILE"):
         monkeypatch.delenv(k, raising=False)

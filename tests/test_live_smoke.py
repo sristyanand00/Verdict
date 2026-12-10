@@ -173,6 +173,9 @@ def run_one(server, q: dict, database_id: str = "demo_shop") -> dict:
         "sql": r.get("sql") if status == 200 else None,
         "answer_text": r.get("answer_text") if status == 200 else None,
         "clarification_question": r.get("clarification_question") if status == 200 else None,
+        "reasons": [x.get("text") for x in r.get("reasons") or []] if status == 200 else [],
+        "challenger_findings": ((r.get("trust") or {}).get("challenger_review") or {}).get("findings") or []
+        if status == 200 else [],
     }
 
 

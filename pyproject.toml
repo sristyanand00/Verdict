@@ -93,7 +93,7 @@ testpaths = ["tests"]
 target-version = "py311"
 line-length = 100
 src = ["verdict", "scripts", "tests"]
-extend-exclude = ["frontend"]
+extend-exclude = ["frontend", "scripts/kaggle"]  # kaggle: notebook cells run on Kaggle, not app code
 
 [tool.ruff.lint]
 # An explicit list, so a ruff upgrade cannot change what CI enforces.

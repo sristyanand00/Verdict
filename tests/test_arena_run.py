@@ -127,7 +127,8 @@ def test_models_list_kinds(arena):
 
 def test_default_models(monkeypatch):
     for k in ("OPENAI_API_KEY", "GROQ_API_KEY", "VERDICT_QWEN_BASE_MODEL", "VERDICT_MODELS_FILE",
-              "VERDICT_AGENT_QWEN_MODEL", "VERDICT_AGENT_LLAMA_MODEL"):
+              "VERDICT_AGENT_QWEN_MODEL", "VERDICT_AGENT_LLAMA_MODEL",
+              "VERDICT_AGENT_MISTRAL_MODEL"):
         monkeypatch.delenv(k, raising=False)
     ids = {m.id: m for m in default_models()}
     assert list(ids) == ["qwen", "qwen-coder-7b", "qwen-base", "gemini"]

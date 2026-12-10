@@ -18,9 +18,13 @@ from environment variables, so the same code runs everywhere:
                             (default) leaves it out. The server roster's challenger.
     VERDICT_AGENT_LLAMA_JSON_MODE
                             object | schema | none (default schema)
+    VERDICT_AGENT_MISTRAL_MODEL
+                            pinned Ollama tag of Mistral NeMo 12B (model id "mistral-nemo-12b");
+                            empty (default) leaves it out. VERDICT_AGENT_MISTRAL_JSON_MODE likewise.
     VERDICT_AGENT_OLLAMA_URL
                             Ollama server of the agent models (default VERDICT_QWEN_URL); per model:
-                            VERDICT_AGENT_QWEN_URL, VERDICT_AGENT_LLAMA_URL
+                            VERDICT_AGENT_QWEN_URL, VERDICT_AGENT_LLAMA_URL,
+                            VERDICT_AGENT_MISTRAL_URL
     VERDICT_MODELS_FILE     optional JSON file listing models (replaces the defaults)
     VERDICT_ATTEMPTS        Arena: attempts per question for the own models (default 8)
     VERDICT_CORS_ORIGINS    comma-separated website addresses allowed to call the API
@@ -354,6 +358,7 @@ AGENT_OLLAMA_MODELS = {
     "qwen-coder-7b": ("Qwen2.5-Coder 7B (agents), private", "VERDICT_AGENT_QWEN",
                       "qwen2.5-coder:7b-instruct-q4_K_M"),
     "llama31-8b": ("Llama 3.1 8B (agents), private", "VERDICT_AGENT_LLAMA", ""),
+    "mistral-nemo-12b": ("Mistral NeMo 12B (agents), private", "VERDICT_AGENT_MISTRAL", ""),
 }
 #: JSON mode verified on Ollama for these models (docs/DEPLOYMENT.md, "Agent models").
 DEFAULT_AGENT_JSON_MODE = "schema"

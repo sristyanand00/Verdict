@@ -245,6 +245,11 @@ def analyst_prompt(ctx: AgentContext) -> Prompt:
         "\n- If the question needs data that is not in schema (a column you are not shown, a table that "
         "does not exist), do not substitute something else: set needs_clarification to true and say in "
         "clarification_question what is missing.\n"
+        "- Never answer a different question: do not swap the columns that were asked for for other columns "
+        "(for example names instead of email addresses). Query exactly what is asked, or set "
+        "needs_clarification to true.\n"
+        "- Add GROUP BY columns only when the question asks for a breakdown (by city, per month, for each "
+        "product). A question about one total or one average returns one row.\n"
         "- Write dates as text ranges, e.g. order_date >= '2025-01-01' AND order_date < '2026-01-01' for 2025.\n"
         "- Join a table with several rows per order (such as line items) only when the question needs its "
         "columns, and then do not sum an order-level amount across those rows.\n"
@@ -290,7 +295,12 @@ def challenger_review_prompt(ctx: AgentContext, own_view: ChallengerView, plan: 
         return _prompt(CHALLENGER_REVIEW, task, ChallengerReview, payload)
     task += ("\n- kind is one of ambiguity, missing_filter, conflicting_definition, suspicious_join, "
              "unsupported_assumption, other; severity is one of info, warning, critical. "
-             "findings is [] when you find nothing.")
+             "findings is [] when you find nothing.\n"
+             "- A plain period such as 'in 2025' or 'in Q3 2024' means that calendar period; reading it by the "
+             "date column of the contract is not a finding. Using an approved contract's expression and "
+             "required filters is not an assumption either.\n"
+             "- Use critical only when the plan would give a wrong number or answer a different question. A "
+             "reasonable choice the question leaves open is info.")
     ex = _example({**_EX_CONTEXT, "question": _EX_QUESTION, "your_recorded_view": _EX_VIEW,
                    "analyst_plan": _EX_PLAN}, _EX_REVIEW)
     return _prompt(CHALLENGER_REVIEW, task, ChallengerReview, payload, ex)

@@ -33,7 +33,12 @@ How Verdict runs in each of its three setups. The same code runs in all of them.
 | `VERDICT_LOG_LEVEL` | Log level | `INFO` |
 | `VERDICT_METRICS` | `off` removes `/metrics` | `on` |
 | `VERDICT_METRICS_TOKEN` | If set, `/metrics` needs `Authorization: Bearer <token>`. Set it, or block `/metrics` at the proxy, on a public server. | not set |
-| `VERDICT_AGENT_ANALYST_MODEL`, `VERDICT_AGENT_CHALLENGER_MODEL`, `VERDICT_AGENT_VERIFIER_MODEL` | Model id (from `/api/models`) per agent role, for orgs without an active profile. A role left unset uses the model the request asked for. The server will not start if one names an unknown model. | not set |
+| `VERDICT_AGENT_ANALYST_MODEL`, `VERDICT_AGENT_CHALLENGER_MODEL`, `VERDICT_AGENT_VERIFIER_MODEL` | Model id (from `/api/models`) per agent role, for orgs without an active profile. A role left unset uses the model the request asked for. A SQL-only model (`qwen`) is refused for every role. See "Agent models" below for the laptop and server rosters. | not set |
+| `VERDICT_AGENT_QWEN_MODEL`, `VERDICT_AGENT_LLAMA_MODEL` | Pinned Ollama tags of the agent models `qwen-coder-7b` and `llama31-8b` (Llama is offered only when set; `off` hides Qwen) | `qwen2.5-coder:7b-instruct-q4_K_M`, not set |
+| `VERDICT_AGENT_QWEN_JSON_MODE`, `VERDICT_AGENT_LLAMA_JSON_MODE` | How the agents ask each model for JSON: `schema`, `object` or `none` | `schema` |
+| `VERDICT_AGENT_OLLAMA_URL`, `VERDICT_AGENT_QWEN_URL`, `VERDICT_AGENT_LLAMA_URL` | Ollama address of the agent models (all, or per model), e.g. an SSH tunnel to a GPU server | `VERDICT_QWEN_URL` |
+| `VERDICT_AGENT_CALL_TIMEOUT_S` | Longest wait for one agent model call (the ask's stage budget can cut it shorter) | `120` |
+| `VERDICT_AGENT_PROMPTS` | Agent prompt set: `v2` or `v1` | `v2` |
 | `VERDICT_AGENT_INDEPENDENCE` | `off`, `challenger` (Agent 2 on a different model from Agent 1) or `all` (three different models). When required and not met, answers go to REVIEW; the server will not start if the configured roster itself breaks it. | `off` |
 | `VERDICT_AGENT_ALLOWED_VENDORS` | Comma-separated vendors agents may use (`openai`, `google`, `groq`, `anthropic`, `self-hosted`, or a model's `vendor`). Empty allows any. A run that would use another vendor is refused (409). | empty |
 | `VERDICT_AGENT_ROWS_PRIVATE_ONLY` | `on`: the verifier (which sees result rows) must be a private model | `off` |
@@ -86,6 +91,106 @@ Example `VERDICT_MODELS_FILE`, with vLLM serving three versions of Qwen:
   {"id": "gemini", "label": "Gemini (cloud)", "kind": "gemini", "private": false}
 ]
 ```
+
+## Agent models (open-weight, Ollama; no API keys)
+
+Every agent role runs on an open-weight model behind Ollama's OpenAI-compatible endpoint
+(`/v1/chat/completions`). There is no vendor code: a model is an id, a pinned tag, a JSON mode
+and an address (`verdict/api/state.py`, `agent_models`). The rosters are chosen by environment
+variables only (`.env.example`, "Agent models").
+
+| Model id | Ollama tag (pinned quantization) | Digest | RAM (loaded, 4k context) | Licence |
+|---|---|---|---|---|
+| `qwen-coder-7b` | `qwen2.5-coder:7b-instruct-q4_K_M` (same blob as `qwen2.5-coder:7b`) | `dae161e27b0e` | 5.1 GB | Apache 2.0 |
+| `llama31-8b` | `llama3.1:8b-instruct-q4_K_M` (set `VERDICT_AGENT_LLAMA_MODEL` to offer it) | check with `ollama list` after the pull | about 5.5 GB | Llama 3.1 Community Licence |
+| `qwen` (verdict-qwen 1.5B, fine-tuned) | `verdict-qwen` | `6225e8b19087` | 1.6 GB | Apache 2.0 (base model) |
+
+`qwen` is the old engine's SQL-only model (`sql_only`): it writes a SQL block and cannot fill in
+the agents' JSON forms, so the roster refuses it for every role (409 "Agent configuration
+refused"), whether it is configured or requested. It stays available for the Model Arena and
+the research code.
+
+### Rosters
+
+| | Analyst | Challenger | Verifier | Independence |
+|---|---|---|---|---|
+| **Laptop** (CPU, 8 GB RAM) | `qwen-coder-7b` | `qwen-coder-7b` | `qwen-coder-7b` | `off` by design: one model fits in memory |
+| **Server** (Vultr, S13) | `qwen-coder-7b` | `llama31-8b` (another model family, on purpose) | `qwen-coder-7b` | `challenger` |
+
+Both rosters keep result rows on the machine: every model is self-hosted, so set
+`VERDICT_AGENT_ALLOWED_VENDORS=self-hosted` and `VERDICT_AGENT_ROWS_PRIVATE_ONLY=on`.
+
+Laptop:
+
+```
+ollama pull qwen2.5-coder:7b-instruct-q4_K_M
+# Ollama app settings: OLLAMA_MAX_LOADED_MODELS=1
+VERDICT_AGENT_ANALYST_MODEL=qwen-coder-7b
+VERDICT_AGENT_CHALLENGER_MODEL=qwen-coder-7b
+VERDICT_AGENT_VERIFIER_MODEL=qwen-coder-7b
+VERDICT_ASK_TIMEOUT_S=2400
+VERDICT_AGENT_CALL_TIMEOUT_S=1200
+VERDICT_QUEUE_WAIT_S=2400
+VERDICT_MAX_CONCURRENT_ASKS=1
+```
+
+Server:
+
+```
+ollama pull qwen2.5-coder:7b-instruct-q4_K_M
+ollama pull llama3.1:8b-instruct-q4_K_M
+VERDICT_AGENT_LLAMA_MODEL=llama3.1:8b-instruct-q4_K_M
+VERDICT_AGENT_ANALYST_MODEL=qwen-coder-7b
+VERDICT_AGENT_CHALLENGER_MODEL=llama31-8b
+VERDICT_AGENT_VERIFIER_MODEL=qwen-coder-7b
+VERDICT_AGENT_INDEPENDENCE=challenger
+VERDICT_AGENT_OLLAMA_URL=http://ollama:11434/v1      # the compose service
+```
+
+To use a remote GPU from the laptop before the server app is deployed, tunnel to its Ollama
+(never expose port 11434 publicly) and point the agent models at the tunnel:
+
+```
+ssh -N -L 11435:127.0.0.1:11434 root@<server-ip>
+VERDICT_AGENT_OLLAMA_URL=http://127.0.0.1:11435/v1
+```
+
+`VERDICT_AGENT_QWEN_URL` and `VERDICT_AGENT_LLAMA_URL` override the address per model.
+
+### JSON mode (verified, not assumed)
+
+| Model | `schema` | `object` | `none` | Setting |
+|---|---|---|---|---|
+| `qwen-coder-7b` on Ollama | works: valid analyst plan | works: valid analyst plan | not needed | `schema` (decoding is held to the exact form) |
+| `llama31-8b` on Ollama | not run on the laptop (RAM) | not run | | `schema` by default: Ollama enforces a JSON schema with a grammar for any model. Verify with the smoke test on the server. |
+
+Every reply is still validated strictly by code (`verdict/agents/provider.py`, `structured`);
+JSON mode only makes a valid reply more likely.
+
+### Prompts
+
+The agents' prompts are `v2` (`verdict/agents/prompts.py`): one short worked example per prompt,
+about an invented car rental company (not the customer's database), fenced by
+`=== EXAMPLE START ... ===` / `=== EXAMPLE END ===`, and a compact data block.
+`VERDICT_AGENT_PROMPTS=v1` brings back the first version, to reproduce old receipts. Changing the
+version invalidates cached answers and profile evaluations (they record the versions).
+
+### Hardware and latency
+
+AGENT_LATENCY_PLACEHOLDER
+
+### Licences (open-weight models)
+
+- **Qwen2.5-Coder 7B**: Apache 2.0. Commercial use allowed; keep the licence and notice.
+  (Not every Qwen2.5 size is Apache: the 3B and 72B use other Qwen licences. Check before
+  swapping sizes.)
+- **Llama 3.1 8B**: Llama 3.1 Community Licence. Commercial use allowed under its conditions:
+  show "Built with Llama" prominently in the product or its documentation, include the licence
+  with any distribution, follow the Acceptable Use Policy, a model built from Llama output must
+  carry "Llama" at the start of its name, and services with more than 700 million monthly users
+  need a separate licence from Meta.
+- To do (S13): when the server roster with Llama is live, add "Built with Llama" to the app's
+  footer or about page and to the README. Nothing shows it yet.
 
 ## Install (once per machine)
 
