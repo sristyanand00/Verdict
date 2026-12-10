@@ -21,7 +21,7 @@ may be released, needs a person, or must be refused, and shows why.
 
 | Part | Where | State |
 |---|---|---|
-| Three agents with per-role models, vendor policy, stage time budget, retries, cancellation (an abandoned stream or a passed deadline stops every agent call; not charged); their own model calls (no system prompt, temperature 0, per-role token limits, JSON mode); credits charged only for an answer | `verdict/agents/`, `verdict/api/routes/ask.py` | Done, tested with scripted models and a fake OpenAI-compatible server; **not yet run against a live model** |
+| Three agents with per-role models, vendor policy, stage time budget, retries, cancellation (an abandoned stream or a passed deadline stops every agent call; not charged); their own model calls (no system prompt, temperature 0, per-role token limits, JSON mode); credits charged only for an answer | `verdict/agents/`, `verdict/api/routes/ask.py` | Done, tested with scripted models and a fake OpenAI-compatible server, and **run live on DemoShop** (10 Dec 2026): Qwen2.5-Coder 7B on Ollama in every role, laptop CPU and a Kaggle T4 GPU; see [`docs/DEMO-SCRIPT.md`](docs/DEMO-SCRIPT.md) |
 | Deterministic trust engine: SQL policy, permissions, semantic contracts, invariants, ALLOW/REVIEW/BLOCK | `verdict/trust/`, `verdict/engine/trust.py` | Done, tested, mutation suite |
 | Semantic contracts: drafts, versions, four-eyes approval, import/export | `verdict/engine/contracts.py`, `/api/contracts` | Done, tested |
 | Tenant intelligence profiles: agents per role, policy, retrieval, adapters; evaluated before approval; rollback | `verdict/intelligence/`, `/api/profiles` | Done, tested |
@@ -34,7 +34,7 @@ may be released, needs a person, or must be refused, and shows why.
 | Operations: migrations, pooled connections, `/health`, `/ready`, `/metrics`, request ids, Docker | `verdict/store/migrate.py`, `verdict/api/` | Done; image smoke test runs in CI |
 | Monitoring (Prometheus, alert rules, Grafana dashboard), backup and restore runbook with a restore test, managed-container deployment guide, CI regression gate | [`docs/OPERATIONS.md`](docs/OPERATIONS.md), `docker/monitoring/`, `scripts/restore_check.sh`, `verdict/eval/regression_gate.py` | Monitoring started locally with live metrics; restore tested on PostgreSQL 16 + pgvector in Docker; deployment guide not yet used on a cloud; gate passes locally, not yet run on GitHub |
 | Web app: Ask, Trust Center, Contracts, Agents, Profiles, Connections, Audit Log, Performance, Organization | `frontend/` | Done |
-| DemoShop: a deterministic demo database (10,000 orders) with five approved contracts, a data policy and planted traps | `examples/demo_shop/`, `verdict/demo_shop.py`, `make demo` | Done, tested (data, seeding, trust decisions on hand-written SQL); not yet run with live models |
+| DemoShop: a deterministic demo database (10,000 orders) with five approved contracts, a data policy and planted traps | `examples/demo_shop/`, `verdict/demo_shop.py`, `make demo` | Done, tested (data, seeding, trust decisions on hand-written SQL); run with live agents: the 10 smoke questions (`tests/test_live_smoke.py`) and the 8 demo questions |
 | Fine-tuned model: Qwen2.5-Coder-1.5B (LoRA SFT, then GRPO) | `verdict/train/` (optional extra) | Done; research results below |
 
 ## Measured results
@@ -54,7 +54,18 @@ whole pipeline, Agent 1 included: `python -m verdict.eval.pipeline_eval --split 
 `--live`. With scripted agents answering with the reference queries, the test split gives 0 false
 ALLOW (0/73, 95% CI 0-5.0%) and 95.9% accuracy: three correct queries are held at REVIEW by the
 engine (`results/pipeline_eval/2026-12-09_scripted/report.md`). That checks the harness and the
-engine, not a model. **No live run yet.**
+engine, not a model. **The full live exam has not been run yet** (planned on the GPU server).
+
+**Live agents on DemoShop (10 Dec 2026).** Roster: `qwen2.5-coder:7b-instruct-q4_K_M` on Ollama in
+every agent role, prompts v2, cache off. Smoke test (`VERDICT_LIVE=1 pytest
+tests/test_live_smoke.py`): 10/10 asks completed, 9/10 with SQL and rows, 9/10 at the expected
+decision (the tenth, "Who are our best customers?", went to REVIEW instead of a clarifying
+question); the email question was blocked; only answers were charged. The 8 demo questions gave
+the same decision on every run (2 runs each, the email question 6). Time per ask: 13 to 28 s on a
+Kaggle T4 GPU, 9 to 30 min on an 8 GB laptop CPU. Llama 3.1 8B and Mistral NeMo 12B were tried as
+a separate challenger and rejected: they flagged the normal calendar-year reading as a critical
+error on most questions (`docs/DEPLOYMENT.md`, "Rosters"). This is a smoke test and a demo
+rehearsal, not an accuracy measurement.
 
 **Research history (the retired agreement engine).** Before the three-agent design, Verdict wrote
 the SQL 8 times and trusted answers when attempts agreed. On BIRD dev with the project's scorer:

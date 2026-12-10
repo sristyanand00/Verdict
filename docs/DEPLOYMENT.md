@@ -102,7 +102,8 @@ variables only (`.env.example`, "Agent models").
 | Model id | Ollama tag (pinned quantization) | Digest | RAM (loaded, 4k context) | Licence |
 |---|---|---|---|---|
 | `qwen-coder-7b` | `qwen2.5-coder:7b-instruct-q4_K_M` (same blob as `qwen2.5-coder:7b`) | `dae161e27b0e` | 5.1 GB | Apache 2.0 |
-| `llama31-8b` | `llama3.1:8b-instruct-q4_K_M` (set `VERDICT_AGENT_LLAMA_MODEL` to offer it) | check with `ollama list` after the pull | about 5.5 GB | Llama 3.1 Community Licence |
+| `llama31-8b` | `llama3.1:8b-instruct-q4_K_M` (set `VERDICT_AGENT_LLAMA_MODEL` to offer it) | `46e0c10c039e` | 7.0 GB (8k context, GPU) | Llama 3.1 Community Licence |
+| `mistral-nemo-12b` | `mistral-nemo:12b-instruct-2407-q4_K_M` (set `VERDICT_AGENT_MISTRAL_MODEL` to offer it) | `daf673741712` | 10 GB (8k context, GPU) | Apache 2.0 |
 | `qwen` (verdict-qwen 1.5B, fine-tuned) | `verdict-qwen` | `6225e8b19087` | 1.6 GB | Apache 2.0 (base model) |
 
 `qwen` is the old engine's SQL-only model (`sql_only`): it writes a SQL block and cannot fill in
@@ -112,10 +113,35 @@ the research code.
 
 ### Rosters
 
+Three challengers were tried live on DemoShop on 10 Dec 2026 (Kaggle T4 GPU, prompts v2, the
+10 smoke questions plus the demo questions, each at least twice). Only one gave reliable
+decisions, so **both rosters use `qwen-coder-7b` for every role**:
+
+| Challenger tried | Expected decisions | What went wrong |
+|---|---|---|
+| `qwen-coder-7b` (same model as the analyst) | 9 of 10 smoke questions, every demo question the same twice | "Who are our best customers?" goes to REVIEW (not wrong, not the expected clarification) |
+| `llama31-8b` (Llama 3.1 8B) | 0 of 6 expected ALLOWs, two runs | calls the plain reading "2025 = calendar year by order date" a critical unsupported assumption on every dated question, even when told it is not; the verifier then repeats it |
+| `mistral-nemo-12b` (Mistral NeMo 12B) | 4 of 6 ALLOWs on one run, 1 of 6 on the next | the same date objection, unstable between runs; it did catch one real error (the analyst read "last quarter" as Q4 2023) |
+
 | | Analyst | Challenger | Verifier | Independence |
 |---|---|---|---|---|
-| **Laptop** (CPU, 8 GB RAM) | `qwen-coder-7b` | `qwen-coder-7b` | `qwen-coder-7b` | `off` by design: one model fits in memory |
-| **Server** (Vultr, S13) | `qwen-coder-7b` | `llama31-8b` (another model family, on purpose) | `qwen-coder-7b` | `challenger` |
+| **Laptop** (CPU, 8 GB RAM) | `qwen-coder-7b` | `qwen-coder-7b` | `qwen-coder-7b` | `off` |
+| **Server** (Vultr GPU, S13) | `qwen-coder-7b` | `qwen-coder-7b` | `qwen-coder-7b` | `off` |
+
+Independence `off` is honest, not hidden: every receipt records that the challenger is the same
+model as the analyst, so the challenger is a second reading with its own prompt and no view of
+the analyst's plan, not a second opinion from another model. The deterministic checks (policy,
+contracts, the grain check) are what catch the demo's traps; they do not depend on the model.
+To try another challenger later, offer it and switch one variable:
+
+```
+VERDICT_AGENT_LLAMA_MODEL=llama3.1:8b-instruct-q4_K_M          # offers model id llama31-8b
+VERDICT_AGENT_MISTRAL_MODEL=mistral-nemo:12b-instruct-2407-q4_K_M  # offers mistral-nemo-12b
+VERDICT_AGENT_CHALLENGER_MODEL=llama31-8b                       # or mistral-nemo-12b
+VERDICT_AGENT_INDEPENDENCE=challenger
+```
+
+and rerun `VERDICT_LIVE=1 uv run pytest tests/test_live_smoke.py -s` before trusting it.
 
 Both rosters keep result rows on the machine: every model is self-hosted, so set
 `VERDICT_AGENT_ALLOWED_VENDORS=self-hosted` and `VERDICT_AGENT_ROWS_PRIVATE_ONLY=on`.
@@ -134,16 +160,17 @@ VERDICT_QUEUE_WAIT_S=2400
 VERDICT_MAX_CONCURRENT_ASKS=1
 ```
 
-Server:
+Server (GPU):
 
 ```
 ollama pull qwen2.5-coder:7b-instruct-q4_K_M
-ollama pull llama3.1:8b-instruct-q4_K_M
-VERDICT_AGENT_LLAMA_MODEL=llama3.1:8b-instruct-q4_K_M
+# Ollama: OLLAMA_NUM_PARALLEL=2 (analyst and challenger view run at the same time), OLLAMA_KEEP_ALIVE=-1
 VERDICT_AGENT_ANALYST_MODEL=qwen-coder-7b
-VERDICT_AGENT_CHALLENGER_MODEL=llama31-8b
+VERDICT_AGENT_CHALLENGER_MODEL=qwen-coder-7b
 VERDICT_AGENT_VERIFIER_MODEL=qwen-coder-7b
-VERDICT_AGENT_INDEPENDENCE=challenger
+VERDICT_AGENT_MAX_PARALLEL=2
+VERDICT_ASK_TIMEOUT_S=300
+VERDICT_AGENT_CALL_TIMEOUT_S=180
 VERDICT_AGENT_OLLAMA_URL=http://ollama:11434/v1      # the compose service
 ```
 
@@ -155,42 +182,75 @@ ssh -N -L 11435:127.0.0.1:11434 root@<server-ip>
 VERDICT_AGENT_OLLAMA_URL=http://127.0.0.1:11435/v1
 ```
 
-`VERDICT_AGENT_QWEN_URL` and `VERDICT_AGENT_LLAMA_URL` override the address per model.
+`VERDICT_AGENT_QWEN_URL`, `VERDICT_AGENT_LLAMA_URL` and `VERDICT_AGENT_MISTRAL_URL` override the
+address per model.
+
+**Kaggle (free GPU, for testing only).** `scripts/kaggle/verdict_ollama_gpu.ipynb` runs Ollama on
+a Kaggle T4 and opens a Cloudflare quick tunnel; `scripts/kaggle/kaggle.env.example` has the
+laptop settings. The tunnel URL has no password and changes every session, and Kaggle sessions
+end after 12 hours or when idle: use it to measure and rehearse, not on stage.
 
 ### JSON mode (verified, not assumed)
 
-| Model | `schema` | `object` | `none` | Setting |
-|---|---|---|---|---|
-| `qwen-coder-7b` on Ollama | works: valid analyst plan | works: valid analyst plan | not needed | `schema` (decoding is held to the exact form) |
-| `llama31-8b` on Ollama | not run on the laptop (RAM) | not run | | `schema` by default: Ollama enforces a JSON schema with a grammar for any model. Verify with the smoke test on the server. |
+Checked on Ollama with a small fixed form (object and schema), and on the agents' real forms
+through the smoke test.
 
-Every reply is still validated strictly by code (`verdict/agents/provider.py`, `structured`);
-JSON mode only makes a valid reply more likely.
+| Model | `schema` | `object` | Setting |
+|---|---|---|---|
+| `qwen-coder-7b` | valid (laptop CPU and Kaggle T4; real analyst and challenger forms) | valid | `schema` |
+| `llama31-8b` | valid (Kaggle T4; real challenger forms in the smoke test) | valid | `schema` |
+| `mistral-nemo-12b` | valid (Kaggle T4; real challenger forms in the smoke test) | valid | `schema` |
+
+`schema` cost nothing measurable: on the laptop the challenger form took 147 s with `schema`
+and 217 s with `object` (same prompt, cold). Every reply is still validated strictly by code
+(`verdict/agents/provider.py`, `structured`); JSON mode only makes a valid reply more likely.
 
 ### Prompts
 
 The agents' prompts are `v2` (`verdict/agents/prompts.py`): one short worked example per prompt,
 about an invented car rental company (not the customer's database), fenced by
-`=== EXAMPLE START ... ===` / `=== EXAMPLE END ===`, and a compact data block.
-`VERDICT_AGENT_PROMPTS=v1` brings back the first version, to reproduce old receipts. Changing the
-version invalidates cached answers and profile evaluations (they record the versions).
+`=== EXAMPLE START ... ===` / `=== EXAMPLE END ===`, and a compact data block. v2 also adds
+rules found on live runs: query exactly the columns asked for (never swap names in for email
+addresses), group only when a breakdown is asked for, and (challenger) a plain calendar period
+read by the metric's date column is not a finding. `VERDICT_AGENT_PROMPTS=v1` brings back the
+first version, to reproduce old receipts. Changing the version invalidates cached answers and
+profile evaluations (they record the versions).
 
 ### Hardware and latency
 
-AGENT_LATENCY_PLACEHOLDER
+Measured 10 Dec 2026, roster `qwen-coder-7b` for every role, DemoShop, cache off, one ask at a
+time. Raw results: `results/live_smoke/`.
+
+| Machine | One agent call | One ask (4 calls; clarify and block stop after 3) |
+|---|---|---|
+| Laptop: 4-core CPU, 8 GB RAM, Ollama on CPU, 4k context | 2 min 40 s to 17 min 20 s, median about 5 min 20 s (26 calls) | 9 to 30 min (6 asks) |
+| Kaggle T4 GPU (16 GB), 8k context, reached over a Cloudflare tunnel | analyst 7 to 11 s, challenger view 8 to 9 s, challenger review 3 to 5 s, verifier 3 to 10 s | 13 to 28 s (66 asks) |
+
+On the laptop, prompt reading ran at about 17 tokens/s and writing at about 4.6 tokens/s (warm).
+The prompts are 1,600 to 2,300 tokens, so reading the prompt is most of each call. With 8 GB
+RAM the 7B model leaves under 1 GB free: anything else heavy (Docker/WSL, a browser with many
+tabs, a test run) makes Windows swap and calls slow down 10 to 20 times. Ollama on CPU serves
+one request at a time, so the analyst and the challenger view queue behind each other.
+
+Memory per model (Ollama `ps`): `qwen-coder-7b` 5.1 GB at 4k context (CPU), 5.6 GB at 8k (GPU);
+`llama31-8b` 7.0 GB at 8k; `mistral-nemo-12b` 10 GB at 8k. Two loaded at once need the sum.
+
+Recommended settings: GPU `VERDICT_ASK_TIMEOUT_S=300`, `VERDICT_AGENT_CALL_TIMEOUT_S=180`;
+laptop CPU `2400` and `1200`. Keep the stage shares at 0.55 / 0.20 / 0.25: on the GPU stage 1
+(analyst and challenger view in parallel) takes about half of each ask, the review and the
+verifier about a quarter each, and no stage came close to its share.
 
 ### Licences (open-weight models)
 
-- **Qwen2.5-Coder 7B**: Apache 2.0. Commercial use allowed; keep the licence and notice.
-  (Not every Qwen2.5 size is Apache: the 3B and 72B use other Qwen licences. Check before
-  swapping sizes.)
-- **Llama 3.1 8B**: Llama 3.1 Community Licence. Commercial use allowed under its conditions:
-  show "Built with Llama" prominently in the product or its documentation, include the licence
-  with any distribution, follow the Acceptable Use Policy, a model built from Llama output must
-  carry "Llama" at the start of its name, and services with more than 700 million monthly users
-  need a separate licence from Meta.
-- To do (S13): when the server roster with Llama is live, add "Built with Llama" to the app's
-  footer or about page and to the README. Nothing shows it yet.
+- **Qwen2.5-Coder 7B** (the model in use): Apache 2.0. Commercial use allowed; keep the licence
+  and notice. (Not every Qwen2.5 size is Apache: the 3B and 72B use other Qwen licences. Check
+  before swapping sizes.)
+- **Llama 3.1 8B** (tested, not in use): Llama 3.1 Community Licence. If it is ever used, show
+  "Built with Llama" prominently in the product or its documentation, include the licence with
+  any distribution, follow the Acceptable Use Policy, give any model built from Llama output a
+  name starting with "Llama", and note that services with more than 700 million monthly users
+  need a separate licence from Meta. With the current roster nothing needs "Built with Llama".
+- **Mistral NeMo 12B** (tested, not in use): Apache 2.0.
 
 ## Install (once per machine)
 

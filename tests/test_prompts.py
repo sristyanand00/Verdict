@@ -322,3 +322,20 @@ def test_v1_prompts_are_unchanged_without_an_example(monkeypatch):
         assert p.version.endswith("-v1") and ap.EXAMPLE_START not in p.text
         assert p.text.endswith("Do the TASK and reply with the JSON object only.")
         assert f"<<<DATA {p.nonce}>>>\n{{\n" in p.text          # v1 kept the indented data block
+
+
+def test_v2_carries_the_rules_found_on_live_runs_and_v1_does_not(monkeypatch):
+    # Live DemoShop runs (docs/DEPLOYMENT.md, "Prompts"): the analyst swapped names in for the
+    # email addresses asked for, added breakdowns nobody asked for, and challengers flagged the
+    # plain calendar-year reading as critical.
+    from verdict.agents import prompts as ap
+
+    rules = {"analyst": ("your SELECT must include that column", "Add GROUP BY columns only when"),
+             "challenger_review": ("not a finding, not even info", "the contract is the agreed definition")}
+    for version in ("v2", "v1"):
+        for name, pair in ap.PROMPT_SETS[version].items():
+            monkeypatch.setattr(ap, name.upper(), pair)
+        analyst, _, review, _ = _agent_prompts(_agent_ctx())
+        for p, key in ((analyst, "analyst"), (review, "challenger_review")):
+            for rule in rules[key]:
+                assert (rule in p.text) == (version == "v2"), (version, key, rule)

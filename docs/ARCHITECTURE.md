@@ -279,8 +279,8 @@ tuned on `dev` only. Rules and the review checklist: `verdict/eval/questions/REA
 | Three agents, independent contexts, concurrent | done | `agents/pipeline.py` |
 | Per-agent model/vendor, no silent same-model default | done (configurable; recorded; enforceable) | `agents/roster.py` |
 | Timeouts, retries, cancellation, structured errors | done | `pipeline._bounded`, `provider.RetryingProvider`, `structured` |
-| An abandoned stream or a passed ask deadline stops every agent call (not charged, not cached, audited) | done, tested with scripted slow agents and a raw ASGI disconnect (ASGI 2.3 and 2.4) and a fake model server; **not yet run against a live model server** | `routes/ask.py` `ask_stream`, `_stream_ask`, `pipeline._bounded`, `provider._fetch`, `tests/test_cancellation.py` |
-| Agents call models without the SQL engine's system prompt, at temperature 0, with per-role token limits and JSON mode | done, tested against a local fake OpenAI-compatible server; **not yet run against a live model** | `provider.ChatProvider`, `roster.agent_provider` |
+| An abandoned stream or a passed ask deadline stops every agent call (not charged, not cached, audited) | done, tested with scripted slow agents and a raw ASGI disconnect (ASGI 2.3 and 2.4) and a fake model server; live asks ran on Ollama, cancellation itself not yet triggered against a live model server | `routes/ask.py` `ask_stream`, `_stream_ask`, `pipeline._bounded`, `provider._fetch`, `tests/test_cancellation.py` |
+| Agents call models without the SQL engine's system prompt, at temperature 0, with per-role token limits and JSON mode | done, tested against a local fake OpenAI-compatible server and run live on Ollama (Qwen2.5-Coder 7B; `schema` JSON mode verified for Qwen, Llama 3.1 8B and Mistral NeMo 12B) | `provider.ChatProvider`, `roster.agent_provider` |
 | Ask time budget by stage, unused time flowing to later stages | done | `agents/budget.py` |
 | Credits charged only for an answer (plan with SQL, not a clarification, query ran or policy-blocked); unanswered responses not cached | done (`/api/ask`, `/api/ask/stream`) | `routes/ask.py` `run_answered`, `_finalize_ask` |
 | Agent outputs recorded for audit | done (hashes in receipts; full outputs in the ask record) | `trust/receipts.py`, `present.py` |
@@ -305,7 +305,7 @@ tuned on `dev` only. Rules and the review checklist: `verdict/eval/questions/REA
 | Web UI: Ask, Trust Center, Contracts, Agents, Profiles, Connections, Audit Log, Performance, Organization | done (`frontend/tests/` unit/UI tests + `e2e_browser_check.py`) | `frontend/` |
 | Evidence that independence improves accuracy | **not measured yet**; the exam's ablation reports it once run live | §9 |
 | A fixed question set with an answer key, and a runner through the whole pipeline (Agent 1 included) with honest metrics | done, tested offline with scripted agents (scripted test split: 0 false ALLOW, 95.9% accuracy); **not yet run live**; questions not yet human-reviewed | `eval/questions/`, `eval/pipeline_eval.py`, `scripts/build_answer_key.py`, `results/pipeline_eval/` |
-| Demo data on a fresh clone: database, approved contracts, policy, demo logins | done, tested; built on server start if missing; not yet run with live models | `examples/demo_shop/`, `demo_shop.py`, `scripts/seed_demo.py` |
+| Demo data on a fresh clone: database, approved contracts, policy, demo logins | done, tested; built on server start if missing; run with live agents (smoke and demo questions, `docs/DEMO-SCRIPT.md`) | `examples/demo_shop/`, `demo_shop.py`, `scripts/seed_demo.py` |
 | Clean server logs (credential redaction without breaking uvicorn access lines) | done, tested | `api/logs.py` |
 | Python SDK for `/v1/verify` (and ask, receipt, databases), sync and async | done: unit tests with mocked HTTP; quickstart and opt-in live test run against a local server in deterministic mode; `full` mode not run live; not published to PyPI | `clients/python/` |
 
@@ -353,9 +353,10 @@ tuned on `dev` only. Rules and the review checklist: `verdict/eval/questions/REA
   of two tables (`SUM(o.x * i.y)`) takes both as its anchor and does not check them against each
   other. The agents still see the grain, and the challenger is still asked to flag fan-out.
 - **Row-level permissions inside customer databases** are delegated to the customer's role or RLS.
-- **Agents on a live model**: the agent plumbing (no system prompt, JSON mode, stage budget) is
-  tested only against a fake OpenAI-compatible server. A live run on Ollama/OpenAI/Groq, and the
-  `schema` JSON mode on each, still has to be checked. The Ask page does not yet show the API's
+- **Agents on a live model**: run on Ollama with Qwen2.5-Coder 7B in every role (smoke and demo
+  questions, 10 Dec 2026). Not yet run: the full live exam, hosted vendors (OpenAI, Groq), and a
+  challenger from another model family that does not over-flag (Llama 3.1 8B and Mistral NeMo 12B
+  did, `docs/DEPLOYMENT.md`). The Ask page does not yet show the API's
   `notice` ("You were not charged.") for an unanswered ask.
 - **Measured benefit of agent independence**: run the benchmark and real-question evaluations with
   live, different-vendor rosters (`python -m verdict.eval.pipeline_eval --split test --live`; its
