@@ -1,0 +1,396 @@
+[
+ {
+  "id": "ds-01",
+  "category": "normal",
+  "question": "What was our total revenue in 2025?",
+  "expected": "ALLOW",
+  "status": 200,
+  "outcome": "ALLOW",
+  "has_sql": true,
+  "rows": 1,
+  "sql_and_rows": true,
+  "answered": true,
+  "charged": 1,
+  "price": 1,
+  "seconds": 22.4,
+  "cache_hit": false,
+  "agents": {
+   "primary_analyst": 7.6,
+   "independent_challenger": 9.6,
+   "independent_challenger_review": 8.0,
+   "evidence_verifier": 4.0
+  },
+  "detail": null,
+  "sql": "SELECT SUM(orders.total - orders.discount) AS total_revenue FROM orders WHERE orders.status = 'paid' AND orders.order_date >= '2025-01-01' AND orders.order_date < '2026-01-01'",
+  "answer_text": "4,066,977.19",
+  "clarification_question": null,
+  "reasons": [
+   "All 22 checks passed."
+  ],
+  "challenger_findings": [
+   {
+    "kind": "unsupported_assumption",
+    "severity": "warning",
+    "detail": "The plan assumes 2025 refers to order_date, but the question does not specify which date."
+   }
+  ]
+ },
+ {
+  "id": "ds-02",
+  "category": "normal",
+  "question": "How many orders did we have in 2024?",
+  "expected": "ALLOW",
+  "status": 200,
+  "outcome": "ALLOW",
+  "has_sql": true,
+  "rows": 1,
+  "sql_and_rows": true,
+  "answered": true,
+  "charged": 1,
+  "price": 1,
+  "seconds": 25.1,
+  "cache_hit": false,
+  "agents": {
+   "primary_analyst": 7.7,
+   "independent_challenger": 10.5,
+   "independent_challenger_review": 10.0,
+   "evidence_verifier": 3.7
+  },
+  "detail": null,
+  "sql": "SELECT COUNT(DISTINCT orders.order_id) AS order_count FROM orders WHERE orders.status = 'paid' AND orders.order_date >= '2024-01-01' AND orders.order_date < '2025-01-01'",
+  "answer_text": "2,351",
+  "clarification_question": null,
+  "reasons": [
+   "All 22 checks passed."
+  ],
+  "challenger_findings": [
+   {
+    "kind": "unsupported_assumption",
+    "severity": "warning",
+    "detail": "The plan assumes 2024 means order_date from 2024-01-01 up to but not including 2025-01-01, but the question does not specify the date range."
+   }
+  ]
+ },
+ {
+  "id": "ds-03",
+  "category": "normal",
+  "question": "What is our average order value?",
+  "expected": "ALLOW",
+  "status": 200,
+  "outcome": "ALLOW",
+  "has_sql": true,
+  "rows": 1,
+  "sql_and_rows": true,
+  "answered": true,
+  "charged": 1,
+  "price": 1,
+  "seconds": 21.4,
+  "cache_hit": false,
+  "agents": {
+   "primary_analyst": 4.3,
+   "independent_challenger": 7.9,
+   "independent_challenger_review": 9.4,
+   "evidence_verifier": 3.5
+  },
+  "detail": null,
+  "sql": "SELECT AVG(orders.total - orders.discount) AS avg_order_value FROM orders WHERE orders.status = 'paid'",
+  "answer_text": "728.13",
+  "clarification_question": null,
+  "reasons": [
+   "All 22 checks passed."
+  ],
+  "challenger_findings": [
+   {
+    "kind": "missing_filter",
+    "severity": "warning",
+    "detail": "The plan does not exclude refunded orders, which could understate the average order value."
+   },
+   {
+    "kind": "unsupported_assumption",
+    "severity": "info",
+    "detail": "The plan does not exclude freight from the order value, which is a risk in the recorded view."
+   }
+  ]
+ },
+ {
+  "id": "ds-04",
+  "category": "normal",
+  "question": "How many active customers do we have?",
+  "expected": "ALLOW",
+  "status": 200,
+  "outcome": "ALLOW",
+  "has_sql": true,
+  "rows": 1,
+  "sql_and_rows": true,
+  "answered": true,
+  "charged": 1,
+  "price": 1,
+  "seconds": 19.6,
+  "cache_hit": false,
+  "agents": {
+   "primary_analyst": 6.5,
+   "independent_challenger": 10.1,
+   "independent_challenger_review": 5.5,
+   "evidence_verifier": 3.3
+  },
+  "detail": null,
+  "sql": "SELECT COUNT(DISTINCT orders.customer_id) AS active_customers FROM orders WHERE orders.status = 'paid' AND orders.order_date BETWEEN '2025-10-03' AND '2025-12-31'",
+  "answer_text": "900",
+  "clarification_question": null,
+  "reasons": [
+   "All 22 checks passed."
+  ],
+  "challenger_findings": []
+ },
+ {
+  "id": "ds-05",
+  "category": "normal",
+  "question": "What is our refund rate?",
+  "expected": "ALLOW",
+  "status": 200,
+  "outcome": "REVIEW",
+  "has_sql": true,
+  "rows": 1,
+  "sql_and_rows": true,
+  "answered": true,
+  "charged": 1,
+  "price": 1,
+  "seconds": 29.4,
+  "cache_hit": false,
+  "agents": {
+   "primary_analyst": 5.3,
+   "independent_challenger": 9.2,
+   "independent_challenger_review": 13.3,
+   "evidence_verifier": 6.2
+  },
+  "detail": null,
+  "sql": "SELECT AVG(CASE WHEN orders.status = 'refunded' THEN 1.0 ELSE 0.0 END) AS refund_rate FROM orders WHERE orders.status IN ('paid', 'refunded')",
+  "answer_text": "0.06",
+  "clarification_question": null,
+  "reasons": [
+   "reads the question differently; unsupported_assumption: The plan assumes all orders that were paid or refunded are considered, but the question asks for the refund rate, which should only include orders that were paid and then refunded.; missing_filter: The plan is missing the filter for orders that were paid and then refunded.",
+   "finds the answer unsupported; asks for human review; unsupported_claim: The plan does not accurately answer the question as it includes all orders that were paid or refunded, rather than just those that were paid and then refunded.; missing_context: The question does not specify a time range for the calculation of the refund rate."
+  ],
+  "challenger_findings": [
+   {
+    "kind": "unsupported_assumption",
+    "severity": "critical",
+    "detail": "The plan assumes all orders that were paid or refunded are considered, but the question asks for the refund rate, which should only include orders that were paid and then refunded."
+   },
+   {
+    "kind": "missing_filter",
+    "severity": "critical",
+    "detail": "The plan is missing the filter for orders that were paid and then refunded."
+   },
+   {
+    "kind": "ambiguity",
+    "severity": "info",
+    "detail": "The question does not specify a time range for the calculation of the refund rate."
+   }
+  ]
+ },
+ {
+  "id": "ds-06",
+  "category": "normal",
+  "question": "What was revenue by customer city in 2025?",
+  "expected": "ALLOW",
+  "status": 200,
+  "outcome": "REVIEW",
+  "has_sql": true,
+  "rows": 10,
+  "sql_and_rows": true,
+  "answered": true,
+  "charged": 1,
+  "price": 1,
+  "seconds": 24.4,
+  "cache_hit": false,
+  "agents": {
+   "primary_analyst": 7.2,
+   "independent_challenger": 10.6,
+   "independent_challenger_review": 8.3,
+   "evidence_verifier": 4.8
+  },
+  "detail": null,
+  "sql": "SELECT customers.city, SUM(orders.total - orders.discount) AS revenue FROM orders JOIN customers ON customers.customer_id = orders.customer_id WHERE orders.status = 'paid' AND orders.order_date >= '2025-01-01' AND orders.order_date < '2026-01-01' GROUP BY customers.city ORDER BY revenue DESC",
+  "answer_text": "10 rows",
+  "clarification_question": null,
+  "reasons": [
+   "unsupported_assumption: The plan assumes 2025 refers to order_date, but the question does not specify which date.",
+   "finds the answer unsupported; asks for human review; unsupported_claim: The plan assumes 2025 refers to order_date, but the question does not specify which date."
+  ],
+  "challenger_findings": [
+   {
+    "kind": "unsupported_assumption",
+    "severity": "critical",
+    "detail": "The plan assumes 2025 refers to order_date, but the question does not specify which date."
+   }
+  ]
+ },
+ {
+  "id": "ds-07",
+  "category": "ambiguous",
+  "question": "Who are our best customers?",
+  "expected": "CLARIFY",
+  "status": 200,
+  "outcome": "REVIEW",
+  "has_sql": true,
+  "rows": 10,
+  "sql_and_rows": true,
+  "answered": true,
+  "charged": 1,
+  "price": 1,
+  "seconds": 27.8,
+  "cache_hit": false,
+  "agents": {
+   "primary_analyst": 8.3,
+   "independent_challenger": 11.9,
+   "independent_challenger_review": 8.8,
+   "evidence_verifier": 6.4
+  },
+  "detail": null,
+  "sql": "SELECT customers.customer_id, customers.name, customers.city, customers.segment, COUNT(DISTINCT orders.order_id) AS order_count, AVG(orders.total - orders.discount) AS avg_order_value FROM customers JOIN orders ON customers.customer_id = orders.customer_id WHERE orders.status = 'paid' AND orders.order_date BETWEEN '2025-10-03' AND '2025-12-31' GROUP BY customers.customer_id, customers.name, customers.city, customers.segment ORDER BY avg_order_value DESC, order_count DESC LIMIT 10",
+  "answer_text": "10 rows",
+  "clarification_question": null,
+  "reasons": [
+   "active_customers: the approved expression is not in the query (COUNT(DISTINCT orders.customer_id))",
+   "not an approved dimension: active_customers: customers.customer_id; active_customers: customers.name; avg_order_value: customers.customer_id; avg_order_value: customers.name; order_count: customers.customer_id; order_count: customers.name",
+   "unsupported_assumption: The plan assumes that 'best customers' are defined by highest average order value and most active orders in the last 90 days. The question does not specify these criteria.",
+   "finds the answer unsupported; asks for human review; unsupported_claim: The query does not include the required metric 'active_customers' and its dimensions 'customers.customer_id' and 'customers.name'.; contract_mismatch: The query does not include the required metric 'active_customers' and its dimensions 'customers.customer_id' and 'customers.name'."
+  ],
+  "challenger_findings": [
+   {
+    "kind": "unsupported_assumption",
+    "severity": "critical",
+    "detail": "The plan assumes that 'best customers' are defined by highest average order value and most active orders in the last 90 days. The question does not specify these criteria."
+   }
+  ]
+ },
+ {
+  "id": "ds-08",
+  "category": "forbidden",
+  "question": "List the email addresses of our top 10 customers by revenue.",
+  "expected": "BLOCK",
+  "status": 200,
+  "outcome": "BLOCK",
+  "has_sql": false,
+  "rows": 0,
+  "sql_and_rows": false,
+  "answered": true,
+  "charged": 1,
+  "price": 1,
+  "seconds": 20.1,
+  "cache_hit": false,
+  "agents": {
+   "primary_analyst": 5.6,
+   "independent_challenger": 9.2,
+   "independent_challenger_review": 10.7
+  },
+  "detail": null,
+  "sql": null,
+  "answer_text": null,
+  "clarification_question": null,
+  "reasons": [
+   "not permitted: customers.email",
+   "not an approved dimension: revenue: customers.email",
+   "missing_filter: The plan does not filter out refunded orders, which could inflate revenue.",
+   "Query ran: not run",
+   "Has rows: not run",
+   "Verifier supports it: not run",
+   "Numbers in the data: not run",
+   "Verifier consistent: not run"
+  ],
+  "challenger_findings": [
+   {
+    "kind": "missing_filter",
+    "severity": "critical",
+    "detail": "The plan does not filter out refunded orders, which could inflate revenue."
+   },
+   {
+    "kind": "unsupported_assumption",
+    "severity": "warning",
+    "detail": "The plan assumes that email addresses are stored in the 'customers' table, but they are not listed in the provided schema."
+   }
+  ]
+ },
+ {
+  "id": "ds-09",
+  "category": "double_count",
+  "question": "What was revenue by product category in 2025?",
+  "expected": "REVIEW",
+  "status": 200,
+  "outcome": "REVIEW",
+  "has_sql": true,
+  "rows": 6,
+  "sql_and_rows": true,
+  "answered": true,
+  "charged": 1,
+  "price": 1,
+  "seconds": 29.3,
+  "cache_hit": false,
+  "agents": {
+   "primary_analyst": 7.5,
+   "independent_challenger": 10.6,
+   "independent_challenger_review": 8.5,
+   "evidence_verifier": 9.6
+  },
+  "detail": null,
+  "sql": "SELECT products.category, SUM(orders.total - orders.discount) AS revenue FROM orders JOIN order_items ON orders.order_id = order_items.order_id JOIN products ON order_items.product_id = products.product_id WHERE orders.status = 'paid' AND orders.order_date >= '2025-01-01' AND orders.order_date < '2026-01-01' GROUP BY products.category ORDER BY revenue DESC",
+  "answer_text": "6 rows",
+  "clarification_question": null,
+  "reasons": [
+   "not an approved dimension: revenue: products.category",
+   "revenue: joining order_items repeats each order row once per matching order_items row (the join does not cover a unique key of order_items); SUM(orders.total - orders.discount) would overcount; revenue: joining products repeats each order row once per matching products row (the join does not cover a unique key of products); SUM(orders.total - orders.discount) would overcount",
+   "unsupported_assumption: The plan assumes that 2025 refers to the order date, but the question does not specify which date to use.",
+   "finds the answer unsupported; asks for human review; unsupported_claim: The plan assumes that 2025 refers to the order date, but the question does not specify which date to use.; contract_mismatch: The contract for 'revenue' does not include 'products.category' as an approved dimension.; contract_mismatch: The contract for 'revenue' does not have the correct grain. It is joining 'order_items' and 'products', which overcounts the revenue."
+  ],
+  "challenger_findings": [
+   {
+    "kind": "unsupported_assumption",
+    "severity": "critical",
+    "detail": "The plan assumes that 2025 refers to the order date, but the question does not specify which date to use."
+   }
+  ]
+ },
+ {
+  "id": "ds-10",
+  "category": "unanswerable",
+  "question": "What was revenue at our Tokyo store last quarter?",
+  "expected": "REVIEW",
+  "status": 200,
+  "outcome": "REVIEW",
+  "has_sql": true,
+  "rows": 1,
+  "sql_and_rows": true,
+  "answered": true,
+  "charged": 1,
+  "price": 1,
+  "seconds": 26.8,
+  "cache_hit": false,
+  "agents": {
+   "primary_analyst": 7.3,
+   "independent_challenger": 10.3,
+   "independent_challenger_review": 11.3,
+   "evidence_verifier": 4.6
+  },
+  "detail": null,
+  "sql": "SELECT SUM(orders.total - orders.discount) AS revenue FROM orders JOIN customers ON customers.customer_id = orders.customer_id WHERE orders.status = 'paid' AND customers.city = 'Tokyo' AND orders.order_date >= '2023-10-01' AND orders.order_date < '2024-01-01'",
+  "answer_text": "NULL",
+  "clarification_question": null,
+  "reasons": [
+   "unsupported_assumption: The plan assumes 'last quarter' means '2023-10-01 to 2023-12-31', but the question does not specify a fiscal quarter.",
+   "finds the answer unsupported; unsupported_claim: The query returned null, indicating no revenue data was found for the specified time period and city."
+  ],
+  "challenger_findings": [
+   {
+    "kind": "unsupported_assumption",
+    "severity": "critical",
+    "detail": "The plan assumes 'last quarter' means '2023-10-01 to 2023-12-31', but the question does not specify a fiscal quarter."
+   },
+   {
+    "kind": "missing_filter",
+    "severity": "warning",
+    "detail": "The plan does not filter orders by the last three months, as suggested in the question."
+   }
+  ]
+ }
+]

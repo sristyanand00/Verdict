@@ -85,15 +85,20 @@ def cache_key(s, db_id: str, question: str, model_id: str, second_id: str, versi
 
 
 def roster_key_part(s) -> list[str]:
-    """The agent setup an answer was made under: the org's active profile (by its config hash)
-    and the deployment roster and policy. Activating, rolling back or changing either means a
+    """The agent setup an answer was made under: the org's active profile (by its config hash),
+    the deployment roster and policy, and the agents' prompt versions. Activating, rolling back or changing either means a
     cached answer from the old setup is never served (it could have passed a weaker policy)."""
     org = current_org_id()
     profile = s.store.active_profile(org) if org else None
     p = s.agent_policy
+    from verdict.agents import prompts
+
     return [(profile or {}).get("config_sha256") or "no-profile",
             ",".join(f"{k}={v}" for k, v in sorted(s.agent_models.items())),
-            f"{p.independence}:{','.join(sorted(p.allowed_vendors or ()))}:{p.rows_to_private_only}"]
+            f"{p.independence}:{','.join(sorted(p.allowed_vendors or ()))}:{p.rows_to_private_only}",
+            # the agents' prompt versions: an answer made with other prompts is never served
+            ",".join(v for _, v in (prompts.ANALYST, prompts.CHALLENGER_VIEW, prompts.CHALLENGER_REVIEW,
+                                    prompts.VERIFIER))]
 
 
 def prompt_key_part(s, model_id: str) -> list[str]:

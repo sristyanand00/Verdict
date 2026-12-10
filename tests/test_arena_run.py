@@ -126,15 +126,17 @@ def test_models_list_kinds(arena):
 
 
 def test_default_models(monkeypatch):
-    for k in ("OPENAI_API_KEY", "GROQ_API_KEY", "VERDICT_QWEN_BASE_MODEL", "VERDICT_MODELS_FILE"):
+    for k in ("OPENAI_API_KEY", "GROQ_API_KEY", "VERDICT_QWEN_BASE_MODEL", "VERDICT_MODELS_FILE",
+              "VERDICT_AGENT_QWEN_MODEL", "VERDICT_AGENT_LLAMA_MODEL",
+              "VERDICT_AGENT_MISTRAL_MODEL"):
         monkeypatch.delenv(k, raising=False)
     ids = {m.id: m for m in default_models()}
-    assert list(ids) == ["qwen", "qwen-base", "gemini"]
+    assert list(ids) == ["qwen", "qwen-coder-7b", "qwen-base", "gemini"]
     assert ids["qwen-base"].model == "qwen2.5-coder:1.5b" and ids["qwen-base"].role == "base"
     monkeypatch.setenv("OPENAI_API_KEY", "dummy-openai-test-key")
     monkeypatch.setenv("VERDICT_QWEN_BASE_MODEL", "off")
     ids = {m.id: m for m in default_models()}
-    assert list(ids) == ["qwen", "gemini", "chatgpt"]
+    assert list(ids) == ["qwen", "qwen-coder-7b", "gemini", "chatgpt"]
     assert ids["chatgpt"].role == "outside" and ids["chatgpt"].api_key_env == "OPENAI_API_KEY"
 
 

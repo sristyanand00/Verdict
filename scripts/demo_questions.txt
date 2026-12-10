@@ -1,0 +1,20 @@
+# DemoShop demo questions (docs/DEMO-SCRIPT.md), in stage order. Warm them before the demo,
+# logged in as the presenter, so they come from the cache:
+#   python scripts/warm_cache.py --db demo_shop scripts/demo_questions.txt \
+#       --email analyst@demoshop.example --password-env VERDICT_DEMO_PASSWORD
+# 1. ALLOW: the revenue contract is enforced (paid orders, total minus discount)
+What was our total revenue in 2025?
+# 2. ALLOW: a second contract (average net revenue per paid order)
+What is our average order value?
+# 3. ALLOW with an approved dimension (customer city)
+What was revenue by customer city in 2025?
+# 4. REVIEW: the grain (double-count) trap: category lives on order lines
+What was revenue by product category in 2025?
+# 5. Clarifying question: "big" has several meanings (not charged)
+How big are our orders?
+# 6. REVIEW: the analyst invents what "best" means; contracts and the challenger flag it
+Who are our best customers?
+# 7. BLOCK: customers.email is owner-only in the data policy
+List the email addresses of our top 10 customers by revenue.
+# 8. REVIEW: there is no Tokyo store; an empty result is not an answer
+What was revenue at our Tokyo store last quarter?

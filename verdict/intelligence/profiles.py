@@ -103,6 +103,8 @@ def validate_against_server(config: ProfileConfig, lookup: Any) -> None:
             raise ProfileError(f"the {role} model {mid!r} is not configured on this server")
         if getattr(m, "arena_only", False):
             raise ProfileError(f"the {role} model {mid!r} is for the Model Arena only")
+        if getattr(m, "sql_only", False):
+            raise ProfileError(f"the {role} model {mid!r} only writes SQL and cannot play an agent role")
         if vendors is not None and vendor_of(m) not in vendors:
             raise ProfileError(f"the {role} model {mid!r} runs at {vendor_of(m)!r}, outside allowed_vendors")
     if config.rows_to_private_models_only:

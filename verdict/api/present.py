@@ -244,7 +244,8 @@ def trust_ask_response(
             "challenger_view": res.challenger_view.model_dump() if res.challenger_view else None,
             "challenger_review": res.challenger_review.model_dump() if res.challenger_review else None,
             "verifier": res.verifier.model_dump() if res.verifier else None,
-            "calls": [{k: getattr(c, k) for k in ("agent", "provider", "prompt_version", "ok", "error")}
+            "calls": [{**{k: getattr(c, k) for k in ("agent", "provider", "prompt_version", "ok", "error")},
+                       "seconds": round(max(0.0, c.finished_at - c.started_at), 2)}
                       for c in res.calls],
             "dropped_contracts": list(res.dropped_contracts),
         },
