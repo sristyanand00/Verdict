@@ -38,9 +38,7 @@ BIRD_dataset.zip
 # The model registry is hand-curated and tracked, unlike other results/*.json
 !results/models.json
 
-# Local tool state: Serena's index and memories, Claude Code's per-user settings, linter caches.
-.serena/
-.claude/
+# Local tool state and linter caches.
 .ruff_cache/
 .mypy_cache/
 .DS_Store

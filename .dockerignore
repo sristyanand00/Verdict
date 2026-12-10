@@ -16,8 +16,6 @@ data/
 *.gguf
 # Local tool state and editor files: never in an image
 .DS_Store
-.claude/
-.serena/
 .ruff_cache/
 .mypy_cache/
 .github/
